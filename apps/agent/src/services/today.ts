@@ -35,7 +35,7 @@ function suggestion(counts: TodayOverview["counts"], projects: TodayOverview["pr
 /** Bounded event activity summary for Today. Deterministic SQL only; never triggers AI. */
 function buildTodayEvents(s: Services): TodayEventsSummary {
   const activeSources = s.eventSourcesRepo.countActive();
-  const failedCount = s.eventsRepo.countByStatus("failed");
+  const failedCount = s.eventsRepo.countByStatus("failed") + s.eventsRepo.countByStatus("partially_failed");
   const pendingApprovals = s.eventActionRunsRepo.countAwaitingApproval();
   const pendingEvents = s.eventsRepo.countPending();
 

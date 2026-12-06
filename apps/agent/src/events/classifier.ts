@@ -7,7 +7,7 @@ import {
   type TalorysEvent,
   eventAiClassificationSchema,
 } from "@talorys/shared";
-import type { AIProvider, Usage } from "../ai/provider";
+import { type AIProvider, estimatedUsage, type Usage, usageOfFailure } from "../ai/provider";
 import type { Database } from "../db/database";
 import type { SettingsService } from "../services/settings";
 import { UsageService } from "../services/usage";
@@ -30,6 +30,7 @@ export type EventAiProviderGetter = () => AIProvider | null;
  * Optional, off-by-default AI classification layer for incoming events.
  * - Uses the existing AIProvider abstraction (Workers AI / local mock) — never adds external providers.
  * - Enforces both an independent daily event-classification cap and the global daily AI request cap.
+ * - Meters failed calls via `usageOfFailure()` (consistent with chat and automations).
  * - Treats all event data as untrusted input with zero tools and no access to memories or secrets.
  * - Returns null gracefully if AI is unavailable, budget is exhausted, or output fails Zod validation.
  */
@@ -70,7 +71,6 @@ export class EventClassifier {
     if (!provider) return null;
     if (!this.reserveBudget()) return null;
 
-    // Deterministic, bounded representation of untrusted event data only (no secrets, no memories).
     const payloadExcerpt = JSON.stringify(event.payload).slice(0, 1000);
     const userMessage = [
       "<untrusted_event>",
@@ -86,7 +86,7 @@ export class EventClassifier {
       .slice(0, MAX_EVENT_INPUT_CHARS);
 
     let text = "";
-    let model = provider.id;
+    let model = provider.model;
     let usage: Usage | undefined;
     try {
       const response = await provider.generate({
@@ -100,14 +100,14 @@ export class EventClassifier {
       model = response.usage.model;
       this.usage.record(response.usage);
     } catch (error) {
-      const failedUsage = (error as { usage?: Usage } | null)?.usage;
-      if (failedUsage) this.usage.record(failedUsage);
+      // Reuse Talorys's standard failed-call usage mechanism (`usageOfFailure`), falling back to
+      // estimated input usage when the provider rejected without attaching usage.
+      const failedUsage = usageOfFailure(error) ?? estimatedUsage(provider, `${SYSTEM_PROMPT}\n${userMessage}`, "");
+      this.usage.record(failedUsage);
       this.usage.increment({ ai_errors: 1 });
       return null;
     }
 
-    // If running against MockAIProvider (local dev / demo), synthesize a safe deterministic JSON classification
-    // when the mock returns plain chat prose instead of JSON.
     const parsed = parseClassificationJson(text) ?? (provider.id === "mock" ? deterministicMockClassification(event) : null);
     if (!parsed) return null;
 

@@ -14,6 +14,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { BUILTIN_RULE_TEMPLATES } from "../../events/adapters/github";
 import { previewRule } from "../../events/rules";
+import { canManuallyRetryEvent } from "../../events/state";
 import type { AppEnv } from "../app";
 import { AppError, ValidationError } from "../errors";
 import { body, clientId, query } from "../middleware";
@@ -77,6 +78,11 @@ eventRoutes.post("/events/sources/:id/rotate", async (c) => {
   const input = await body(c, eventSourceRotateSchema);
   const { source, credential } = await c.env.agent.services.eventIngestion.rotateCredential(c.req.param("id"), input);
   return c.json({ source, credential });
+});
+
+eventRoutes.post("/events/sources/:id/verify", async (c) => {
+  const result = await c.env.agent.services.eventIngestion.verifySourceConnection(c.req.param("id"));
+  return c.json(result);
 });
 
 eventRoutes.post("/events/sources/:id/test", async (c) => {
@@ -166,7 +172,20 @@ eventRoutes.patch("/events/rules/:id", async (c) => {
       }
     }
   }
-  const rule = s.eventRulesRepo.update(id, patch);
+  const rule = s.db.transaction(() => {
+    const updated = s.eventRulesRepo.update(id, patch);
+    // Invalidate pending/awaiting approvals whenever a rule is disabled or materially modified.
+    if (patch.enabled === false && existing.enabled) {
+      const cancelled = s.eventActionRunsRepo.cancelUnfinishedForRule(id, "Originating rule was disabled by owner.");
+      s.eventExecutor.reconcileEventStatuses(cancelled.eventIds);
+    } else if (updated.version > existing.version) {
+      const cancelled = s.eventActionRunsRepo.cancelUnfinishedForRule(id, "Originating rule was modified since this action was planned.", {
+        belowVersion: updated.version,
+      });
+      s.eventExecutor.reconcileEventStatuses(cancelled.eventIds);
+    }
+    return updated;
+  });
   return c.json({ rule });
 });
 
@@ -191,7 +210,11 @@ eventRoutes.post("/events/rules/:id/duplicate", (c) => {
 eventRoutes.delete("/events/rules/:id", (c) => {
   const s = c.env.agent.services;
   const existing = s.eventRulesRepo.require(c.req.param("id"));
-  s.eventRulesRepo.delete(existing.id);
+  s.db.transaction(() => {
+    const cancelled = s.eventActionRunsRepo.cancelUnfinishedForRule(existing.id, "Originating rule was deleted by owner.");
+    s.eventExecutor.reconcileEventStatuses(cancelled.eventIds);
+    s.eventRulesRepo.delete(existing.id);
+  });
   s.activity.record("event_rule.deleted", `Deleted event rule “${existing.name}”`);
   return c.json({ deleted: true });
 });
@@ -277,8 +300,8 @@ eventRoutes.post("/events/:id/retry", async (c) => {
   if (existing.is_imported) {
     throw new AppError("FORBIDDEN", "Imported historical events cannot be replayed.");
   }
-  if (existing.status !== "failed" && existing.status !== "cancelled") {
-    throw new AppError("CONFLICT", `Only failed or cancelled events can be retried (current status: ${existing.status}).`);
+  if (!canManuallyRetryEvent(existing.status, existing.is_imported)) {
+    throw new AppError("CONFLICT", `Only failed, partially failed, or cancelled events can be retried (current status: ${existing.status}).`);
   }
   const source = s.eventSourcesRepo.get(existing.source_id);
   if (!source?.enabled) {

@@ -9,8 +9,10 @@ import type { SettingsService } from "../services/settings";
 import { type ActivityLog, UsageService } from "../services/usage";
 import type { EventActionExecutor } from "./actions";
 import type { EventClassifier } from "./classifier";
+import { matchesEventTypePattern } from "./normalization";
 import type { EventRetentionService } from "./retention";
 import { matchRule } from "./rules";
+import { computeAggregateEventStatus } from "./state";
 
 /**
  * Bridge to the Agents SDK scheduler (Durable Object alarms), coalesced to a single
@@ -28,10 +30,12 @@ const RETENTION_LAST_RUN_KEY = "events.retention_last_run";
 const RETENTION_INTERVAL_MS = 6 * 3600_000;
 const FAILURE_NOTIFY_COOLDOWN_MS = 15 * 60_000;
 const MAX_FAILURE_NOTIFICATIONS_PER_DAY = 5;
+const MIN_SCHEDULE_DELAY_MS = 200;
 
 interface StoredSchedule {
   id: string;
   at: number;
+  generation: number;
 }
 
 export interface DispatcherDeps {
@@ -53,6 +57,7 @@ export interface DispatcherDeps {
 export interface DispatchBatchResult {
   processed: number;
   completed: number;
+  partially_failed: number;
   ignored: number;
   awaiting_approval: number;
   retried: number;
@@ -62,58 +67,153 @@ export interface DispatchBatchResult {
 }
 
 /**
- * Persistent, coalesced, bounded event dispatcher.
- * - Claims pending / due-retry events atomically with a lease
- * - Prevents overlapping runs within the same Durable Object instance
- * - Recovers interrupted runs after restart via `reconcile()`
- * - Re-checks source & rule authorization before executing actions
- * - Supports bounded retries with backoff (1m, 5m, then failed)
- * - Runs bounded retention cleanup periodically
+ * Persistent, serialized, failure-isolated Durable Object event dispatcher.
+ * - Claims and processes ONE event at a time with a unique per-claim fencing token
+ * - Isolates unexpected exceptions per event so one bad event never strands the batch
+ * - Persists a stable execution plan BEFORE any side effect; retries resume the plan
+ *   without duplicating already-succeeded actions when rules change
+ * - Serializes all schedule mutations through a promise-chain coordinator with durable
+ *   generation metadata so concurrent scheduling and manual processing never orphan alarms
  */
 export class EventDispatcher {
   private dispatching = false;
-  private readonly leaseOwner = `do-${crypto.randomUUID().slice(0, 8)}`;
+  /** Currently executing claim fencing tokens in this DO instance. */
+  private readonly activeClaims = new Set<string>();
+  /** Serializes all schedule read/create/replace/cancel operations to avoid races. */
+  private scheduleChain: Promise<void> = Promise.resolve();
   /** Per-source timestamp of the last failure notification to prevent alert storms. */
   private readonly lastFailureNotifyAt = new Map<string, number>();
+  /** Optional test hook for deterministic failure injection during event processing. */
+  onBeforeProcessEvent?: (event: TalorysEvent) => Promise<void> | void;
 
   constructor(private readonly deps: DispatcherDeps) {}
 
+  /** Serializes a scheduling operation on the coordinator chain. */
+  private enqueueScheduleOp<T>(op: () => Promise<T>): Promise<T> {
+    const next = this.scheduleChain.then(op, op);
+    this.scheduleChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
   /**
-   * Ensures a single coalesced SDK schedule is armed for `at` (or sooner if one already exists earlier).
+   * Ensures a single authoritative coalesced SDK schedule is armed for `at` or earlier.
+   * Safe under concurrent calls: creates the replacement schedule BEFORE cancelling the old one,
+   * preserving the earliest needed time and never losing a schedule if creation fails.
    */
-  async ensureScheduled(at = new Date(Date.now() + 500)): Promise<void> {
-    const targetMs = Math.max(Date.now() + 100, at.getTime());
-    const stored = this.deps.settings.getJson<StoredSchedule>(DISPATCHER_SCHEDULE_KEY);
-    if (stored) {
-      const alive = await this.deps.scheduler.exists(stored.id).catch(() => false);
-      if (alive && stored.at <= targetMs + 250) return;
-      if (alive) await this.deps.scheduler.cancel(stored.id).catch(() => undefined);
-    }
-    const id = await this.deps.scheduler.schedule(new Date(targetMs));
-    this.deps.settings.setJson(DISPATCHER_SCHEDULE_KEY, { id, at: targetMs } satisfies StoredSchedule);
+  ensureScheduled(at = new Date(Date.now() + 500)): Promise<string> {
+    return this.enqueueScheduleOp(async () => {
+      const targetMs = Math.max(Date.now() + MIN_SCHEDULE_DELAY_MS, at.getTime());
+      const stored = this.deps.settings.getJson<StoredSchedule>(DISPATCHER_SCHEDULE_KEY);
+      if (stored) {
+        const alive = await this.deps.scheduler.exists(stored.id).catch(() => false);
+        if (alive && stored.at <= targetMs + 250) {
+          return stored.id;
+        }
+        // Create replacement FIRST so a scheduling failure never drops the existing alarm.
+        const newId = await this.deps.scheduler.schedule(new Date(targetMs));
+        const nextGen = (stored.generation ?? 0) + 1;
+        this.deps.settings.setJson(DISPATCHER_SCHEDULE_KEY, {
+          id: newId,
+          at: targetMs,
+          generation: nextGen,
+        } satisfies StoredSchedule);
+        if (alive && stored.id !== newId) {
+          await this.deps.scheduler.cancel(stored.id).catch(() => undefined);
+        }
+        return newId;
+      }
+      const newId = await this.deps.scheduler.schedule(new Date(targetMs));
+      this.deps.settings.setJson(DISPATCHER_SCHEDULE_KEY, {
+        id: newId,
+        at: targetMs,
+        generation: 1,
+      } satisfies StoredSchedule);
+      return newId;
+    });
+  }
+
+  /** Reconciles the single coalesced schedule with `nextDueAt()` (cancels orphaned alarm if idle). */
+  reconcileScheduling(firedScheduleId?: string): Promise<boolean> {
+    return this.enqueueScheduleOp(async () => {
+      const stored = this.deps.settings.getJson<StoredSchedule>(DISPATCHER_SCHEDULE_KEY);
+      // Clear marker ONLY if it corresponds to the callback that just fired.
+      if (firedScheduleId && stored?.id === firedScheduleId) {
+        this.deps.settings.delete(DISPATCHER_SCHEDULE_KEY);
+      }
+
+      const nextDue = this.deps.events.nextDueAt();
+      const current = this.deps.settings.getJson<StoredSchedule>(DISPATCHER_SCHEDULE_KEY);
+
+      if (!nextDue) {
+        if (current) {
+          await this.deps.scheduler.cancel(current.id).catch(() => undefined);
+          this.deps.settings.delete(DISPATCHER_SCHEDULE_KEY);
+        }
+        return false;
+      }
+
+      const targetMs = Math.max(Date.now() + MIN_SCHEDULE_DELAY_MS, Date.parse(nextDue));
+      if (current) {
+        const alive = await this.deps.scheduler.exists(current.id).catch(() => false);
+        if (alive && current.at <= targetMs + 250) {
+          this.deps.events.markScheduled();
+          return true;
+        }
+        const newId = await this.deps.scheduler.schedule(new Date(targetMs));
+        this.deps.settings.setJson(DISPATCHER_SCHEDULE_KEY, {
+          id: newId,
+          at: targetMs,
+          generation: (current.generation ?? 0) + 1,
+        } satisfies StoredSchedule);
+        if (alive && current.id !== newId) {
+          await this.deps.scheduler.cancel(current.id).catch(() => undefined);
+        }
+        this.deps.events.markScheduled();
+        return true;
+      }
+
+      const newId = await this.deps.scheduler.schedule(new Date(targetMs));
+      this.deps.settings.setJson(DISPATCHER_SCHEDULE_KEY, {
+        id: newId,
+        at: targetMs,
+        generation: 1,
+      } satisfies StoredSchedule);
+      this.deps.events.markScheduled();
+      return true;
+    });
   }
 
   /**
    * Called on Durable Object startup (`TalorysAgent.onStart`):
-   * recovers events whose processing was interrupted by a restart and ensures pending work is scheduled.
+   * recovers interrupted action runs, expired/abandoned event leases, expired approvals,
+   * and unscheduled pending events. Idempotent.
    */
-  async reconcile(): Promise<{ recovered: number; scheduled: boolean }> {
-    const recovered = this.deps.events.releaseExpiredLeases(this.dispatching ? this.leaseOwner : null);
-    this.maybeRunRetention();
-    const nextDue = this.deps.events.nextDueAt();
-    if (nextDue) {
-      const dueMs = Math.max(Date.now() + 500, Date.parse(nextDue));
-      await this.ensureScheduled(new Date(dueMs));
-      return { recovered, scheduled: true };
+  async reconcile(): Promise<{ recovered: number; recoveredRuns: number; scheduled: boolean }> {
+    const recoveredRuns = this.deps.executor.recoverInterruptedRuns();
+    const recovered = this.deps.events.releaseExpiredLeases(this.activeClaims, { startup: this.activeClaims.size === 0 });
+    const expiredApprovals = this.deps.actionRuns.expireStaleApprovals();
+    if (expiredApprovals.eventIds.length > 0) {
+      this.deps.executor.reconcileEventStatuses(expiredApprovals.eventIds);
     }
-    return { recovered, scheduled: false };
+    this.maybeRunRetention();
+    const scheduled = await this.reconcileScheduling();
+    return { recovered, recoveredRuns, scheduled };
   }
 
-  /** Processes up to one bounded batch of due events, then re-arms the coalesced schedule if more remain. */
-  async processBatch(maxBatch = EVENT_LIMITS.dispatcherBatchSize): Promise<DispatchBatchResult> {
+  /**
+   * Processes up to one bounded batch of due events, claiming ONE event at a time so an
+   * unexpected exception on one event never strands remaining events. Always reconciles
+   * pending work and scheduling before exiting.
+   */
+  async processBatch(opts: { maxBatch?: number; firedScheduleId?: string } = {}): Promise<DispatchBatchResult> {
+    const maxBatch = opts.maxBatch ?? EVENT_LIMITS.dispatcherBatchSize;
     const result: DispatchBatchResult = {
       processed: 0,
       completed: 0,
+      partially_failed: 0,
       ignored: 0,
       awaiting_approval: 0,
       retried: 0,
@@ -122,19 +222,48 @@ export class EventDispatcher {
       remaining: false,
     };
 
-    if (this.dispatching) return result;
+    // Ignore stale replaced alarm callbacks cleanly without touching the newer schedule marker.
+    if (opts.firedScheduleId) {
+      const stored = this.deps.settings.getJson<StoredSchedule>(DISPATCHER_SCHEDULE_KEY);
+      if (stored && stored.id !== opts.firedScheduleId) {
+        const newerAlive = await this.deps.scheduler.exists(stored.id).catch(() => false);
+        if (newerAlive) return result;
+      }
+    }
+
+    if (this.dispatching) {
+      // Another batch is already active in this DO; ensure follow-up work stays scheduled.
+      await this.reconcileScheduling(opts.firedScheduleId).catch(() => undefined);
+      return result;
+    }
+
     this.dispatching = true;
     try {
-      // Clear consumed schedule marker.
-      this.deps.settings.delete(DISPATCHER_SCHEDULE_KEY);
-      // Recover any expired leases from interrupted attempts.
-      this.deps.events.releaseExpiredLeases(this.leaseOwner);
+      // Recover expired leases (including abandoned claims from the same DO instance).
+      this.deps.events.releaseExpiredLeases(this.activeClaims);
+      const expiredApprovals = this.deps.actionRuns.expireStaleApprovals();
+      if (expiredApprovals.eventIds.length > 0) {
+        this.deps.executor.reconcileEventStatuses(expiredApprovals.eventIds);
+      }
 
-      const claimed = this.deps.events.claimDueBatch(maxBatch, this.leaseOwner, EVENT_LIMITS.processingLeaseMs);
-      for (const event of claimed) {
+      for (let i = 0; i < maxBatch; i++) {
+        const claimToken = `claim-${crypto.randomUUID()}`;
+        const event = this.deps.events.claimNextDue(claimToken, EVENT_LIMITS.processingLeaseMs);
+        if (!event) break;
+
+        this.activeClaims.add(claimToken);
         result.processed++;
-        const outcome = await this.processOne(event);
+        let outcome: TalorysEvent["status"];
+        try {
+          outcome = await this.processOneIsolated(event, claimToken);
+        } catch (unexpected) {
+          outcome = this.handleUnexpectedEventError(event, claimToken, unexpected);
+        } finally {
+          this.activeClaims.delete(claimToken);
+        }
+
         if (outcome === "completed") result.completed++;
+        else if (outcome === "partially_failed") result.partially_failed++;
         else if (outcome === "ignored") result.ignored++;
         else if (outcome === "awaiting_approval") result.awaiting_approval++;
         else if (outcome === "retry_scheduled") result.retried++;
@@ -143,210 +272,335 @@ export class EventDispatcher {
       }
 
       this.maybeRunRetention();
-      const nextDue = this.deps.events.nextDueAt();
-      if (nextDue) {
-        result.remaining = true;
-        const nextMs = Math.max(Date.now() + 500, Date.parse(nextDue));
-        await this.ensureScheduled(new Date(nextMs));
-      }
-      this.deps.onNotificationsChanged?.();
       return result;
     } finally {
       this.dispatching = false;
+      try {
+        result.remaining = await this.reconcileScheduling(opts.firedScheduleId);
+      } catch (err) {
+        console.error("Failed to reconcile event dispatcher schedule", err instanceof Error ? err.message : String(err));
+      }
+      this.deps.onNotificationsChanged?.();
     }
   }
 
-  private async processOne(event: TalorysEvent): Promise<TalorysEvent["status"]> {
+  private async processOneIsolated(event: TalorysEvent, claimToken: string): Promise<TalorysEvent["status"]> {
+    if (this.onBeforeProcessEvent) await this.onBeforeProcessEvent(event);
+
     // 1. Re-verify source authorization before touching rules or AI.
     const source = this.deps.sources.get(event.source_id);
     if (!source?.enabled) {
-      this.deps.events.updateProcessingOutcome(event.id, {
-        status: "cancelled",
-        processed_at: new Date().toISOString(),
-        last_error: source ? "Event source is disabled." : "Event source was deleted.",
-      });
+      this.deps.events.updateProcessingOutcome(
+        event.id,
+        {
+          status: "cancelled",
+          processed_at: new Date().toISOString(),
+          last_error: source ? "Event source is disabled." : "Event source was deleted.",
+        },
+        claimToken,
+      );
       return "cancelled";
     }
 
-    const enabledRules = this.deps.rules.listEnabled();
+    let currentEvent = event;
 
-    // 2. Optional AI classification (off by default, persisted once so retries don't re-infer).
-    const needsAi =
-      !event.ai_classification &&
-      (source.ai_classification_enabled ||
+    // 2. Build & persist stable execution plan ONCE before any irreversible action runs.
+    if (!currentEvent.plan_created_at) {
+      const enabledRules = this.deps.rules.listEnabled();
+
+      // Tight AI classification eligibility: rule-level AI only triggers if the event matches
+      // that rule's deterministic trigger (source_id, source_type, AND event_type pattern).
+      const aiPermittedBefore =
+        source.ai_classification_enabled ||
         enabledRules.some(
           (r) =>
             r.ai_classification_enabled &&
-            (!r.source_id || r.source_id === event.source_id) &&
-            (!r.source_type || r.source_type === event.source_type),
-        ));
+            (!r.source_id || r.source_id === currentEvent.source_id) &&
+            (!r.source_type || r.source_type === currentEvent.source_type) &&
+            matchesEventTypePattern(currentEvent.event_type, r.event_type),
+        );
 
-    let currentEvent = event;
-    if (needsAi) {
-      const classification = await this.deps.classifier.classify(currentEvent);
-      if (classification) {
-        this.deps.events.saveClassification(currentEvent.id, classification);
-        currentEvent = { ...currentEvent, ai_classification: classification };
-      }
-    }
-
-    // 3. Evaluate deterministic rules in deterministic order (priority ASC, created_at ASC, id ASC).
-    const matchedRules: EventMatchedRule[] = [];
-    let anySucceeded = false;
-    let anyAwaitingApproval = false;
-    let anyRetryableError: string | null = null;
-    let anyPermanentError: string | null = null;
-    let explicitlyIgnored = false;
-    let totalActionsExecuted = 0;
-    const maxActionsPerEvent = EVENT_LIMITS.maxActionsPerRule * 3; // bounded cap across overlapping rules
-
-    for (const rule of enabledRules) {
-      const { matched } = matchRule(rule, currentEvent);
-      if (!matched) continue;
-
-      matchedRules.push({ rule_id: rule.id, rule_name: rule.name, rule_version: rule.version });
-
-      let ruleFailed: string | null = null;
-      let ruleAwaiting = false;
-      for (const action of rule.actions) {
-        if (totalActionsExecuted >= maxActionsPerEvent) {
-          ruleFailed = `Action execution limit (${maxActionsPerEvent}) reached for this event.`;
-          anyPermanentError = ruleFailed;
-          break;
-        }
-        totalActionsExecuted++;
-        const outcome = this.deps.executor.executeRuleAction(currentEvent, rule, action);
-        if (outcome.ignored) {
-          explicitlyIgnored = true;
-          break;
-        }
-        if (outcome.awaitingApproval) {
-          anyAwaitingApproval = true;
-          ruleAwaiting = true;
-        } else if (outcome.run.status === "succeeded") {
-          anySucceeded = true;
-        } else if (outcome.run.status === "failed") {
-          ruleFailed = outcome.run.error ?? "Action execution failed.";
-          if (outcome.retryable) anyRetryableError = ruleFailed;
-          else anyPermanentError = ruleFailed;
-        } else if (outcome.run.status === "cancelled") {
-          // Source or rule changed mid-processing — re-check source state immediately.
-          const latestSource = this.deps.sources.get(currentEvent.source_id);
-          if (!latestSource?.enabled) {
-            this.deps.events.updateProcessingOutcome(currentEvent.id, {
+      if (!currentEvent.ai_classification && aiPermittedBefore) {
+        const classification = await this.deps.classifier.classify(currentEvent);
+        // Revalidate source & AI permission after asynchronous inference returns!
+        const freshSource = this.deps.sources.get(currentEvent.source_id);
+        if (!freshSource?.enabled) {
+          this.deps.events.updateProcessingOutcome(
+            currentEvent.id,
+            {
               status: "cancelled",
               processed_at: new Date().toISOString(),
-              last_error: "Event source was disabled during processing.",
-              matched_rules: matchedRules,
-            });
-            return "cancelled";
-          }
+              last_error: "Event source was disabled or deleted during AI classification.",
+            },
+            claimToken,
+          );
+          return "cancelled";
+        }
+        const aiStillPermitted =
+          freshSource.ai_classification_enabled ||
+          this.deps.rules
+            .listEnabled()
+            .some(
+              (r) =>
+                r.ai_classification_enabled &&
+                (!r.source_id || r.source_id === currentEvent.source_id) &&
+                (!r.source_type || r.source_type === currentEvent.source_type) &&
+                matchesEventTypePattern(currentEvent.event_type, r.event_type),
+            );
+        if (classification && aiStillPermitted) {
+          const saved = this.deps.events.saveClassification(currentEvent.id, classification, claimToken);
+          if (!saved) return this.deps.events.get(currentEvent.id)?.status ?? "cancelled";
+          currentEvent = { ...currentEvent, ai_classification: classification };
         }
       }
 
-      this.deps.rules.recordExecution(
-        rule.id,
-        ruleFailed ? "failed" : ruleAwaiting ? "awaiting_approval" : "succeeded",
-        ruleFailed,
-      );
-
-      if (explicitlyIgnored) break;
+      // Persist the entire execution plan in one synchronous SQLite transaction BEFORE side effects.
+      const planned = this.persistExecutionPlan(currentEvent, claimToken);
+      if (!planned) {
+        return this.deps.events.get(currentEvent.id)?.status ?? "cancelled";
+      }
+      currentEvent = this.deps.events.require(currentEvent.id);
     }
 
-    // 4. If no rule matched, check whether optional AI classification suggested a reviewable action.
-    if (matchedRules.length === 0) {
-      const ai = currentEvent.ai_classification;
-      if (
-        ai &&
-        (ai.suggested_action === "create_task" ||
-          ai.suggested_action === "create_note" ||
-          ai.suggested_action === "send_notification" ||
-          ai.suggested_action === "propose_memory")
-      ) {
-        this.deps.executor.queueAiSuggestion(currentEvent, ai.suggested_action, ai.summary);
-        anyAwaitingApproval = true;
-      } else {
-        this.deps.events.updateProcessingOutcome(currentEvent.id, {
+    // 3. Execute ONLY eligible unfinished runs from the persisted execution plan.
+    const plannedRuns = this.deps.actionRuns.listInternalForEvent(currentEvent.id);
+    if (plannedRuns.length === 0) {
+      this.deps.events.updateProcessingOutcome(
+        currentEvent.id,
+        {
           status: "ignored",
           processed_at: new Date().toISOString(),
-          matched_rules: [],
           last_error: null,
-        });
-        this.deps.sources.recordDelivery(source.id, "healthy", null);
-        return "ignored";
-      }
-    }
-
-    // 5. Determine final event status, retry backoff, and bounded notifications.
-    const nowIso = new Date().toISOString();
-    if (explicitlyIgnored) {
-      this.deps.events.updateProcessingOutcome(currentEvent.id, {
-        status: "ignored",
-        processed_at: nowIso,
-        matched_rules: matchedRules,
-        last_error: null,
-      });
+        },
+        claimToken,
+      );
       this.deps.sources.recordDelivery(source.id, "healthy", null);
       return "ignored";
     }
 
-    if (anyRetryableError) {
-      const attempts = currentEvent.attempts;
-      if (attempts < EVENT_LIMITS.maxProcessingAttempts) {
-        const baseDelay = EVENT_LIMITS.retryDelaysMs[Math.min(attempts - 1, EVENT_LIMITS.retryDelaysMs.length - 1)] ?? 300_000;
-        const jitter = Math.floor(Math.random() * 5_000);
-        const nextAttempt = new Date(Date.now() + baseDelay + jitter).toISOString();
-        this.deps.events.updateProcessingOutcome(currentEvent.id, {
+    let anyRetryableError: string | null = null;
+    let explicitlyIgnored = false;
+    const touchedRuleResults = new Map<string, { failed: string | null; awaiting: boolean; succeeded: boolean }>();
+
+    for (const run of plannedRuns) {
+      if (run.status === "succeeded") {
+        if (run.action_type === "ignore_event") {
+          explicitlyIgnored = true;
+          break;
+        }
+        continue;
+      }
+      if (run.status === "skipped" || run.status === "cancelled" || run.status === "awaiting_approval") {
+        continue;
+      }
+
+      const outcome = this.deps.executor.executePlannedRun(currentEvent, run);
+      if (run.rule_id) {
+        const entry = touchedRuleResults.get(run.rule_id) ?? { failed: null, awaiting: false, succeeded: false };
+        if (outcome.run.status === "failed") entry.failed = outcome.run.error ?? "Action failed.";
+        if (outcome.awaitingApproval) entry.awaiting = true;
+        if (outcome.run.status === "succeeded") entry.succeeded = true;
+        touchedRuleResults.set(run.rule_id, entry);
+      }
+
+      if (outcome.sourceRevoked) {
+        this.deps.events.updateProcessingOutcome(
+          currentEvent.id,
+          {
+            status: "cancelled",
+            processed_at: new Date().toISOString(),
+            last_error: outcome.run.error ?? "Event source was disabled during processing.",
+          },
+          claimToken,
+        );
+        return "cancelled";
+      }
+      if (outcome.ignored) {
+        explicitlyIgnored = true;
+        break;
+      }
+      if (outcome.run.status === "failed" && outcome.retryable) {
+        anyRetryableError = outcome.run.error ?? "Retryable action failure.";
+      }
+    }
+
+    for (const [ruleId, r] of touchedRuleResults) {
+      if (this.deps.rules.get(ruleId)) {
+        this.deps.rules.recordExecution(ruleId, r.failed ? "failed" : r.awaiting ? "awaiting_approval" : "succeeded", r.failed);
+      }
+    }
+
+    // 4. Compute authoritative aggregate event status via centralized state machine.
+    const latestRuns = this.deps.actionRuns.listForEvent(currentEvent.id);
+    const nowIso = new Date().toISOString();
+
+    if (explicitlyIgnored) {
+      this.deps.events.updateProcessingOutcome(
+        currentEvent.id,
+        { status: "ignored", processed_at: nowIso, last_error: null },
+        claimToken,
+      );
+      this.deps.sources.recordDelivery(source.id, "healthy", null);
+      return "ignored";
+    }
+
+    if (anyRetryableError && currentEvent.attempts < EVENT_LIMITS.maxProcessingAttempts) {
+      const baseDelay =
+        EVENT_LIMITS.retryDelaysMs[Math.min(currentEvent.attempts - 1, EVENT_LIMITS.retryDelaysMs.length - 1)] ?? 300_000;
+      const jitter = Math.floor(Math.random() * 5_000);
+      const nextAttempt = new Date(Date.now() + baseDelay + jitter).toISOString();
+      this.deps.events.updateProcessingOutcome(
+        currentEvent.id,
+        {
           status: "retry_scheduled",
           next_attempt_at: nextAttempt,
           last_error: anyRetryableError,
-          matched_rules: matchedRules,
-        });
-        this.deps.sources.recordDelivery(source.id, "error", anyRetryableError);
-        return "retry_scheduled";
-      }
-      this.deps.events.updateProcessingOutcome(currentEvent.id, {
-        status: "failed",
-        processed_at: nowIso,
-        last_error: anyRetryableError,
-        matched_rules: matchedRules,
-      });
+          scheduling_state: "needed",
+        },
+        claimToken,
+      );
       this.deps.sources.recordDelivery(source.id, "error", anyRetryableError);
-      this.maybeNotifyFailure(source.id, source.name, currentEvent.title, anyRetryableError);
-      return "failed";
+      return "retry_scheduled";
     }
 
-    if (anyPermanentError && !anySucceeded && !anyAwaitingApproval) {
-      this.deps.events.updateProcessingOutcome(currentEvent.id, {
-        status: "failed",
+    const agg = computeAggregateEventStatus(latestRuns);
+    const updated = this.deps.events.updateProcessingOutcome(
+      currentEvent.id,
+      {
+        status: agg.status,
         processed_at: nowIso,
-        last_error: anyPermanentError,
-        matched_rules: matchedRules,
-      });
-      this.deps.sources.recordDelivery(source.id, "error", anyPermanentError);
-      this.maybeNotifyFailure(source.id, source.name, currentEvent.title, anyPermanentError);
-      return "failed";
-    }
+        last_error: agg.lastError,
+      },
+      claimToken,
+    );
+    if (!updated) return this.deps.events.get(currentEvent.id)?.status ?? "cancelled";
 
-    if (anyAwaitingApproval) {
-      this.deps.events.updateProcessingOutcome(currentEvent.id, {
-        status: "awaiting_approval",
-        processed_at: nowIso,
-        last_error: anyPermanentError,
-        matched_rules: matchedRules,
-      });
+    if (agg.status === "failed" || agg.status === "partially_failed") {
+      this.deps.sources.recordDelivery(source.id, "error", agg.lastError);
+      if (agg.lastError) this.maybeNotifyFailure(source.id, source.name, currentEvent.title, agg.lastError);
+    } else {
       this.deps.sources.recordDelivery(source.id, "healthy", null);
-      return "awaiting_approval";
     }
+    return agg.status;
+  }
 
-    this.deps.events.updateProcessingOutcome(currentEvent.id, {
-      status: "completed",
-      processed_at: nowIso,
-      last_error: anyPermanentError,
-      matched_rules: matchedRules,
+  /**
+   * Builds and persists the event's stable execution plan inside one synchronous SQLite transaction
+   * BEFORE any side effect runs. Uses stable `eventId:ruleId:actionId` keys (independent of rule version).
+   */
+  private persistExecutionPlan(event: TalorysEvent, claimToken: string): boolean {
+    return this.deps.db.transaction(() => {
+      const source = this.deps.sources.get(event.source_id);
+      if (!source?.enabled) {
+        this.deps.events.updateProcessingOutcome(
+          event.id,
+          {
+            status: "cancelled",
+            processed_at: new Date().toISOString(),
+            last_error: source ? "Event source is disabled." : "Event source was deleted.",
+          },
+          claimToken,
+        );
+        return false;
+      }
+
+      const enabledRules = this.deps.rules.listEnabled();
+      const matchedRules: EventMatchedRule[] = [];
+      const maxActionsPerEvent = EVENT_LIMITS.maxActionsPerRule * 3;
+      let plannedCount = 0;
+
+      for (const rule of enabledRules) {
+        const { matched } = matchRule(rule, event);
+        if (!matched) continue;
+        matchedRules.push({ rule_id: rule.id, rule_name: rule.name, rule_version: rule.version });
+
+        for (const action of rule.actions) {
+          if (plannedCount >= maxActionsPerEvent) break;
+          plannedCount++;
+          // Stable execution identity: independent of rule version so rule edits never duplicate completed actions.
+          const idempotencyKey = `${event.id}:${rule.id}:${action.id}`;
+          this.deps.actionRuns.ensureRun({
+            event_id: event.id,
+            rule_id: rule.id,
+            rule_name: rule.name,
+            rule_version: rule.version,
+            action_id: action.id,
+            action_type: action.type,
+            action_config: action,
+            source_auth_revision: source.authorization_revision,
+            status: "pending",
+            idempotency_key: idempotencyKey,
+          });
+          if (action.type === "ignore_event") break;
+        }
+      }
+
+      // If no deterministic rule matched and AI suggested a reviewable action, persist an approval request.
+      if (matchedRules.length === 0 && event.ai_classification) {
+        const ai = event.ai_classification;
+        if (
+          (ai.suggested_action === "create_task" ||
+            ai.suggested_action === "create_note" ||
+            ai.suggested_action === "send_notification" ||
+            ai.suggested_action === "propose_memory") &&
+          source.ai_classification_enabled
+        ) {
+          const preview = this.deps.executor.buildAiSuggestionPreview(event, ai.suggested_action, ai.summary);
+          const expiresAt = new Date(Date.now() + EVENT_LIMITS.approvalExpiryMs).toISOString();
+          this.deps.actionRuns.ensureRun({
+            event_id: event.id,
+            rule_id: null,
+            rule_name: "AI suggestion",
+            rule_version: 0,
+            action_id: `ai-${ai.suggested_action}`,
+            action_type: ai.suggested_action,
+            source_auth_revision: source.authorization_revision,
+            approval_expires_at: expiresAt,
+            status: "awaiting_approval",
+            idempotency_key: `${event.id}:ai:${ai.suggested_action}`,
+            rendered_preview: preview,
+          });
+        }
+      }
+
+      return this.deps.events.markPlanCreated(event.id, matchedRules, claimToken);
     });
-    this.deps.sources.recordDelivery(source.id, "healthy", null);
-    return "completed";
+  }
+
+  /** Isolates unexpected exceptions to the failing event, bounded by maxProcessingAttempts. */
+  private handleUnexpectedEventError(event: TalorysEvent, claimToken: string, error: unknown): TalorysEvent["status"] {
+    const message = error instanceof Error ? error.message : String(error);
+    if (event.attempts < EVENT_LIMITS.maxProcessingAttempts) {
+      const baseDelay =
+        EVENT_LIMITS.retryDelaysMs[Math.min(event.attempts - 1, EVENT_LIMITS.retryDelaysMs.length - 1)] ?? 300_000;
+      const nextAttempt = new Date(Date.now() + baseDelay).toISOString();
+      this.deps.events.updateProcessingOutcome(
+        event.id,
+        {
+          status: "retry_scheduled",
+          next_attempt_at: nextAttempt,
+          last_error: `Unexpected processing error: ${message}`,
+          scheduling_state: "needed",
+        },
+        claimToken,
+      );
+      return "retry_scheduled";
+    }
+    this.deps.events.updateProcessingOutcome(
+      event.id,
+      {
+        status: "failed",
+        processed_at: new Date().toISOString(),
+        last_error: `Unexpected processing error: ${message}`,
+      },
+      claimToken,
+    );
+    const source = this.deps.sources.get(event.source_id);
+    if (source) {
+      this.deps.sources.recordDelivery(source.id, "error", message);
+      this.maybeNotifyFailure(source.id, source.name, event.title, message);
+    }
+    return "failed";
   }
 
   /** Bounded failure notification policy: cooldown per source + daily cap to avoid alert storms. */
@@ -372,11 +626,15 @@ export class EventDispatcher {
     });
   }
 
-  private maybeRunRetention(): void {
+  /** Throttled periodic retention cleanup (also callable from ingestion/ping paths). */
+  maybeRunRetention(): void {
     const lastRun = this.deps.settings.getJson<number>(RETENTION_LAST_RUN_KEY) ?? 0;
     if (Date.now() - lastRun < RETENTION_INTERVAL_MS) return;
     try {
-      this.deps.retention.cleanup();
+      const report = this.deps.retention.cleanup();
+      if (report.expired_approval_event_ids.length > 0) {
+        this.deps.executor.reconcileEventStatuses(report.expired_approval_event_ids);
+      }
       this.deps.settings.setJson(RETENTION_LAST_RUN_KEY, Date.now());
     } catch (error) {
       console.warn("Event retention cleanup skipped", error instanceof Error ? error.message : String(error));

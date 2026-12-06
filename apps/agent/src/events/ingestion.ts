@@ -18,6 +18,7 @@ import type { EventRuleRepository } from "../db/repositories/event-rules";
 import type { EventSourceRepository, EventSourceRow } from "../db/repositories/event-sources";
 import type { EventRepository } from "../db/repositories/events";
 import { type ActivityLog, UsageService } from "../services/usage";
+import type { EventActionExecutor } from "./actions";
 import { normalizeGenericWebhook, type NormalizedIncomingEvent } from "./adapters/generic";
 import { normalizeGithubWebhook } from "./adapters/github";
 import {
@@ -32,6 +33,7 @@ import type { EventClassifier } from "./classifier";
 import type { EventCredentials } from "./credentials";
 import type { EventDispatcher } from "./dispatcher";
 import { isEventTypeAllowed, readRawBodyLimited } from "./normalization";
+import { isTerminalEventStatus } from "./state";
 
 const SOURCE_RATE_WINDOW_MS = 60_000;
 const UNAUTHORIZED_MSG = "Invalid or unauthorized event credentials.";
@@ -44,6 +46,7 @@ export interface EventIngestionDeps {
   actionRuns: EventActionRunRepository;
   credentials: EventCredentials;
   dispatcher: EventDispatcher;
+  executor: EventActionExecutor;
   classifier: EventClassifier;
   activity: ActivityLog;
   sessionSecret: string | undefined;
@@ -51,11 +54,17 @@ export interface EventIngestionDeps {
 
 /**
  * Manages event sources, credentials, rate limits, deduplication, and webhook ingestion.
+ * - Revalidates authoritative source state & `credential_revision` inside the synchronous
+ *   commit transaction to eliminate TOCTOU races with rotation/disable/delete
+ * - Treats GitHub `ping` as a rate-limited connection check without growing event storage
+ * - Recovers missing dispatcher schedules on duplicate deliveries of unfinished events
  */
 export class EventIngestionService {
-  private readonly authThrottler = new EventAuthThrottler();
+  readonly authThrottler = new EventAuthThrottler();
   /** Per-source per-minute ingestion rate window (in-memory in the single DO). */
   private readonly sourceWindows = new Map<string, { start: number; count: number }>();
+  /** Optional controllable hook for deterministic concurrency tests (runs after auth, before commit). */
+  beforeAuthCommit?: (sourceId: string) => Promise<void> | void;
 
   constructor(private readonly deps: EventIngestionDeps) {}
 
@@ -139,20 +148,27 @@ export class EventIngestionService {
       }
     }
 
-    const updated = this.deps.sources.update(id, patch);
+    return this.deps.db.transaction(() => {
+      const updated = this.deps.sources.update(id, patch);
 
-    // Disabling a source immediately prevents its pending events from executing actions.
-    if (patch.enabled === false && existing.enabled) {
-      const cancelled = this.deps.events.cancelUnprocessedForSource(id, "Event source was disabled by owner.");
-      this.deps.actionRuns.cancelPendingForSource(id, "Event source was disabled by owner.");
-      this.sourceWindows.delete(id);
-      this.deps.activity.record(
-        "event_source.disabled",
-        `Disabled event source “${updated.name}”${cancelled > 0 ? ` (cancelled ${cancelled} pending event(s))` : ""}`,
-      );
-    }
+      // Disabling a source immediately cancels pending, running, AND awaiting_approval actions.
+      if (patch.enabled === false && existing.enabled) {
+        const cancelledEvents = this.deps.events.cancelUnprocessedForSource(id, "Event source was disabled by owner.");
+        const cancelledRuns = this.deps.actionRuns.cancelUnfinishedForSource(id, "Event source was disabled by owner.");
+        this.deps.executor.reconcileEventStatuses(cancelledRuns.eventIds);
+        this.sourceWindows.delete(id);
+        this.deps.activity.record(
+          "event_source.disabled",
+          `Disabled event source “${updated.name}”${cancelledEvents > 0 || cancelledRuns.count > 0 ? ` (cancelled ${cancelledEvents} event(s), ${cancelledRuns.count} action(s))` : ""}`,
+        );
+      } else if (patch.ai_classification_enabled === false && existing.ai_classification_enabled) {
+        // Turning off AI classification invalidates outstanding AI-generated approvals for this source.
+        const cancelledAi = this.deps.actionRuns.cancelAiApprovalsForSource(id, "AI classification was disabled for this source.");
+        this.deps.executor.reconcileEventStatuses(cancelledAi.eventIds);
+      }
 
-    return updated;
+      return updated;
+    });
   }
 
   async rotateCredential(
@@ -171,6 +187,7 @@ export class EventIngestionService {
       credential_hash: credentialHash,
       credential_encrypted: credentialEncrypted,
       credential_hint: credentialHint,
+      bump_credential_revision: true,
     });
     this.deps.activity.record("event_source.credential_rotated", `Rotated credentials for event source “${source.name}”`);
     return { source, credential };
@@ -178,44 +195,101 @@ export class EventIngestionService {
 
   /**
    * Deletes an event source: revokes credentials immediately, disables associated rules,
-   * cancels unprocessed events, and retains historical events for inspection.
+   * cancels unprocessed events AND pending approvals, reconciles event statuses, and retains history.
    */
-  deleteSource(id: string): { disabled_rules: number; cancelled_events: number } {
+  deleteSource(id: string): { disabled_rules: number; cancelled_events: number; cancelled_approvals: number } {
     const existing = this.deps.sources.require(id);
     const result = this.deps.db.transaction(() => {
       const disabledRules = this.deps.rules.disableForSource(id);
       const cancelledEvents = this.deps.events.cancelUnprocessedForSource(id, "Event source was deleted by owner.");
-      this.deps.actionRuns.cancelPendingForSource(id, "Event source was deleted by owner.");
+      const cancelledRuns = this.deps.actionRuns.cancelUnfinishedForSource(id, "Event source was deleted by owner.");
+      this.deps.executor.reconcileEventStatuses(cancelledRuns.eventIds);
       this.deps.sources.delete(id);
-      return { disabled_rules: disabledRules, cancelled_events: cancelledEvents };
+      return {
+        disabled_rules: disabledRules,
+        cancelled_events: cancelledEvents,
+        cancelled_approvals: cancelledRuns.count,
+      };
     });
     this.sourceWindows.delete(id);
     this.deps.activity.record("event_source.deleted", `Deleted event source “${existing.name}”`);
     return result;
   }
 
-  /** Sends a safe owner-initiated test event for a source and schedules processing. */
+  /**
+   * Side-effect-free connection verification: checks source configuration and credential storage
+   * without persisting an event, running rules, or calling AI.
+   */
+  async verifySourceConnection(id: string): Promise<{ ok: boolean; status: EventSource["last_status"]; detail: string }> {
+    const row = this.deps.sources.requireRow(id);
+    if (row.enabled !== 1) {
+      return { ok: false, status: row.last_status, detail: "Source is disabled." };
+    }
+    if (row.auth_type === "github_hmac") {
+      if (!row.credential_encrypted) {
+        return { ok: false, status: "error", detail: "No GitHub signing secret is configured. Rotate credentials to generate one." };
+      }
+      if (!this.deps.credentials.available) {
+        return { ok: false, status: "error", detail: "EVENT_CREDENTIAL_KEY is not configured on this deployment." };
+      }
+      const secret = await this.deps.credentials.decrypt(row.id, row.credential_encrypted);
+      if (!secret) {
+        return { ok: false, status: "error", detail: "Stored GitHub signing secret could not be decrypted. Rotate credentials." };
+      }
+    } else if (!row.credential_hash) {
+      return { ok: false, status: "error", detail: "No bearer token is configured. Rotate credentials to generate one." };
+    }
+    this.deps.sources.recordDelivery(row.id, "healthy", null);
+    return { ok: true, status: "healthy", detail: "Source configuration and credentials are ready to receive webhooks." };
+  }
+
+  /**
+   * Sends an explicit owner-initiated live test event through the rule pipeline.
+   * Respects the same per-source rate limit, global daily cap, pending queue cap, and enabled
+   * source check as external webhook deliveries.
+   */
   async sendTestEvent(id: string): Promise<{ event: TalorysEvent }> {
-    const source = this.deps.sources.require(id);
-    if (!source.enabled) {
+    const row = this.deps.sources.requireRow(id);
+    if (row.enabled !== 1) {
       throw new ValidationError("Enable this event source before sending a test event.");
     }
+    const source = this.deps.sources.require(id);
     const sample = buildSampleEventForSource(source);
-    const { event } = this.deps.events.insertOrDedupe({
-      source_id: source.id,
-      source_name: source.name,
-      source_type: source.source_type,
-      event_type: sample.event_type,
-      external_id: `test-${crypto.randomUUID()}`,
-      title: sample.title,
-      description: sample.description,
-      payload: sample.payload,
-      occurred_at: now(),
-      is_test: true,
+    const day = UsageService.day();
+
+    const { event } = this.deps.db.transaction(() => {
+      const current = this.deps.sources.requireRow(id);
+      if (current.enabled !== 1) {
+        throw new ValidationError("Enable this event source before sending a test event.");
+      }
+      this.assertSourceRateLimit(current);
+      this.assertGlobalAndQueueLimits(current.id, day);
+
+      const inserted = this.deps.events.insertOrDedupe({
+        source_id: current.id,
+        source_name: current.name,
+        source_type: current.source_type,
+        event_type: sample.event_type,
+        external_id: `test-${crypto.randomUUID()}`,
+        title: sample.title,
+        description: sample.description,
+        payload: sample.payload,
+        occurred_at: now(),
+        is_test: true,
+        retention_days: current.retention_days,
+      });
+
+      this.deps.db.run(
+        `INSERT INTO tal_event_daily_counts (day, accepted_events) VALUES (?, 1)
+         ON CONFLICT(day) DO UPDATE SET accepted_events = accepted_events + 1`,
+        day,
+      );
+      this.deps.sources.recordDelivery(current.id, "healthy", null, inserted.event.received_at);
+      return inserted;
     });
-    this.deps.sources.recordDelivery(source.id, "healthy", null, event.received_at);
-    await this.deps.dispatcher.ensureScheduled(new Date(Date.now() + 200));
-    return { event };
+
+    await this.scheduleAcceptedEvent(event.id);
+    return { event: this.deps.events.require(event.id) };
   }
 
   private async mintCredential(
@@ -254,41 +328,42 @@ export class EventIngestionService {
 
   /**
    * Authenticates, validates, rate-limits, deduplicates, persists, and schedules an incoming webhook.
-   * Never waits for AI inference or slow rule execution before returning HTTP 202.
+   * Re-reads authoritative source state and `credential_revision` inside the synchronous commit
+   * transaction so in-flight requests cannot bypass concurrent rotation, disabling, or deletion.
    */
   async ingestWebhook(sourceId: string, request: Request, clientKey: string): Promise<EventIngestResponse> {
     // 1. Auth-failure throttling per client IP before any credential work.
     this.authThrottler.assertAllowed(clientKey);
 
-    // 2. Look up source without disclosing whether sourceId exists on failure.
-    const row = this.deps.sources.getRow(sourceId);
-    if (!row) {
+    // 2. Snapshot source without disclosing whether sourceId exists on failure.
+    const initialRow = this.deps.sources.getRow(sourceId);
+    if (!initialRow) {
       this.recordAuthFailure(clientKey);
       throw new AppError("UNAUTHORIZED", UNAUTHORIZED_MSG);
     }
 
     // 3. Enforce raw body size limit BEFORE parsing or verifying HMAC.
     const maxBytes =
-      row.source_type === "github" ? EVENT_LIMITS.maxBodyBytesGithub : EVENT_LIMITS.maxBodyBytesGeneric;
+      initialRow.source_type === "github" ? EVENT_LIMITS.maxBodyBytesGithub : EVENT_LIMITS.maxBodyBytesGeneric;
     const rawBytes = await readRawBodyLimited(request, maxBytes);
 
     // 4. Verify source-specific credentials BEFORE parsing JSON.
-    const authenticated = await this.authenticateRequest(row, rawBytes, request);
+    const authenticated = await this.authenticateRequest(initialRow, rawBytes, request);
     if (!authenticated) {
       this.recordAuthFailure(clientKey);
       throw new AppError("UNAUTHORIZED", UNAUTHORIZED_MSG);
     }
 
-    // 5. Reject disabled sources immediately (only after caller proved credential ownership).
-    if (row.enabled !== 1) {
-      throw new AppError("FORBIDDEN", "This event source is currently disabled.");
+    // Optional concurrency test hook (simulates rotation/disable/delete completing mid-flight).
+    if (this.beforeAuthCommit) {
+      await this.beforeAuthCommit(sourceId);
     }
 
-    // 6. Normalize & validate payload with the source-specific adapter.
+    // 5. Normalize & validate payload with the source-specific adapter.
     let normalized: NormalizedIncomingEvent;
     try {
       normalized =
-        row.source_type === "github"
+        initialRow.source_type === "github"
           ? normalizeGithubWebhook(rawBytes, request)
           : normalizeGenericWebhook(rawBytes, request);
     } catch (error) {
@@ -296,116 +371,148 @@ export class EventIngestionService {
       throw new ValidationError("Malformed event payload.");
     }
 
-    // 7. Handle GitHub ping events cleanly without firing rules, tasks, or notifications.
+    // 6. GitHub ping: connection verification only (rate-limited, never grows tal_events).
     if (normalized.ping) {
-      const { event, duplicate } = this.deps.events.insertOrDedupe({
-        source_id: row.id,
-        source_name: row.name,
-        source_type: row.source_type,
-        event_type: normalized.event_type,
-        external_id: normalized.external_id,
-        title: normalized.title,
-        description: normalized.description,
-        payload: normalized.payload,
-        occurred_at: normalized.occurred_at,
-        status: "ignored",
+      this.deps.db.transaction(() => {
+        const current = this.assertAuthoritativeSourceForCommit(sourceId, initialRow.credential_revision);
+        this.assertSourceRateLimit(current);
+        this.deps.sources.recordDelivery(current.id, "healthy", null, now());
       });
-      this.deps.sources.recordDelivery(row.id, "healthy", null, event.received_at);
+      this.deps.dispatcher.maybeRunRetention();
       return {
         accepted: true,
-        event_id: event.id,
-        status: event.status,
-        duplicate,
+        event_id: "",
+        status: "ignored",
+        duplicate: false,
         ping: true,
       };
     }
 
-    // 8. Enforce source's allowed_event_types filter if configured.
-    const allowedTypes = parseAllowedEventTypes(row.allowed_event_types);
-    if (!isEventTypeAllowed(normalized.event_type, allowedTypes)) {
-      throw new AppError("FORBIDDEN", `Event type "${normalized.event_type}" is not permitted for this source.`);
-    }
-
-    // 9. Fast duplicate check BEFORE consuming rate limits or pending queue capacity.
-    const existing = this.deps.events.findByExternalId(row.id, normalized.external_id);
-    if (existing) {
-      return {
-        accepted: true,
-        event_id: existing.id,
-        status: existing.status,
-        duplicate: true,
-      };
-    }
-
-    // 10. Per-source rate limit (events/min).
-    this.assertSourceRateLimit(row);
-
-    // 11. Global daily cap + pending queue ceiling + atomic insert/dedupe.
+    // 7. Authoritative synchronous commit: re-check source existence, credential_revision,
+    //    enabled state, allowed_event_types, dedup (live + tombstones), rate limits, and caps.
     const day = UsageService.day();
-    const { event, duplicate } = this.deps.db.transaction(() => {
-      // Re-check inside transaction for concurrent duplicate race safety.
-      const raced = this.deps.events.findByExternalId(row.id, normalized.external_id);
-      if (raced) {
-        return { event: this.deps.events.require(raced.id), duplicate: true };
+    const commitOutcome = this.deps.db.transaction(():
+      | { kind: "inserted"; event: TalorysEvent }
+      | { kind: "duplicate_live"; event: TalorysEvent }
+      | { kind: "duplicate_tombstone"; eventId: string } => {
+      const current = this.assertAuthoritativeSourceForCommit(sourceId, initialRow.credential_revision);
+
+      const allowedTypes = parseAllowedEventTypes(current.allowed_event_types);
+      if (!isEventTypeAllowed(normalized.event_type, allowedTypes)) {
+        throw new AppError("FORBIDDEN", `Event type "${normalized.event_type}" is not permitted for this source.`);
       }
 
-      const acceptedToday =
-        this.deps.db.one<{ n: number }>(`SELECT accepted_events AS n FROM tal_event_daily_counts WHERE day = ?`, day)?.n ?? 0;
-      if (acceptedToday >= EVENT_LIMITS.maxEventsPerDayGlobal) {
-        this.deps.sources.recordDelivery(row.id, "rate_limited", "Global daily event ingestion limit reached.");
-        throw new AppError(
-          "RATE_LIMITED",
-          `Daily global event limit (${EVENT_LIMITS.maxEventsPerDayGlobal}) reached.`,
-          { limit: EVENT_LIMITS.maxEventsPerDayGlobal },
-          { "retry-after": "3600" },
-        );
+      // Check existing live row first (duplicate deliveries must not burn rate limits or queue caps).
+      const existing = this.deps.events.findByExternalId(current.id, normalized.external_id);
+      if (existing) {
+        return { kind: "duplicate_live", event: this.deps.events.require(existing.id) };
       }
 
-      const pendingCount = this.deps.events.countPending();
-      if (pendingCount >= EVENT_LIMITS.maxPendingEvents) {
-        this.deps.sources.recordDelivery(row.id, "rate_limited", "Pending event queue is full.");
-        throw new AppError(
-          "RATE_LIMITED",
-          `Pending event queue limit (${EVENT_LIMITS.maxPendingEvents}) reached. Try again shortly.`,
-          { max_pending: EVENT_LIMITS.maxPendingEvents },
-          { "retry-after": "60" },
-        );
+      // Check bounded deduplication tombstones (prevents immediate replay after manual history deletion).
+      const dedup = this.deps.events.findActiveDedup(current.id, normalized.external_id);
+      if (dedup) {
+        return { kind: "duplicate_tombstone", eventId: dedup.event_id };
       }
+
+      this.assertSourceRateLimit(current);
+      this.assertGlobalAndQueueLimits(current.id, day);
 
       const inserted = this.deps.events.insertOrDedupe({
-        source_id: row.id,
-        source_name: row.name,
-        source_type: row.source_type,
+        source_id: current.id,
+        source_name: current.name,
+        source_type: current.source_type,
         event_type: normalized.event_type,
         external_id: normalized.external_id,
         title: normalized.title,
         description: normalized.description,
         payload: normalized.payload,
         occurred_at: normalized.occurred_at,
+        retention_days: current.retention_days,
       });
 
-      if (!inserted.duplicate) {
-        this.deps.db.run(
-          `INSERT INTO tal_event_daily_counts (day, accepted_events) VALUES (?, 1)
-           ON CONFLICT(day) DO UPDATE SET accepted_events = accepted_events + 1`,
-          day,
-        );
-        this.deps.sources.recordDelivery(row.id, "healthy", null, inserted.event.received_at);
+      if (inserted.duplicate) {
+        return { kind: "duplicate_live", event: inserted.event };
       }
-      return inserted;
+
+      this.deps.db.run(
+        `INSERT INTO tal_event_daily_counts (day, accepted_events) VALUES (?, 1)
+         ON CONFLICT(day) DO UPDATE SET accepted_events = accepted_events + 1`,
+        day,
+      );
+      this.deps.sources.recordDelivery(current.id, "healthy", null, inserted.event.received_at);
+      return { kind: "inserted", event: inserted.event };
     });
 
-    // 12. Ensure coalesced dispatcher is scheduled BEFORE returning HTTP 202 so the event is never stranded.
-    if (!duplicate) {
-      await this.deps.dispatcher.ensureScheduled(new Date(Date.now() + 250));
+    if (commitOutcome.kind === "duplicate_tombstone") {
+      return {
+        accepted: true,
+        event_id: commitOutcome.eventId,
+        status: "completed",
+        duplicate: true,
+      };
     }
+
+    if (commitOutcome.kind === "duplicate_live") {
+      const ev = commitOutcome.event;
+      // Recover missing scheduling if this duplicate corresponds to an unfinished/unscheduled event!
+      if (!isTerminalEventStatus(ev.status) && ev.status !== "awaiting_approval" && ev.scheduling_state === "needed") {
+        await this.scheduleAcceptedEvent(ev.id);
+      }
+      return {
+        accepted: true,
+        event_id: ev.id,
+        status: ev.status,
+        duplicate: true,
+      };
+    }
+
+    // 8. Newly persisted event: arm coalesced dispatcher; if scheduling fails, report retryable 503
+    //    while keeping the event safely persisted (duplicate retry will recover scheduling!).
+    await this.scheduleAcceptedEvent(commitOutcome.event.id);
+    this.deps.dispatcher.maybeRunRetention();
 
     return {
       accepted: true,
-      event_id: event.id,
-      status: event.status,
-      duplicate,
+      event_id: commitOutcome.event.id,
+      status: commitOutcome.event.status,
+      duplicate: false,
     };
+  }
+
+  /**
+   * Re-reads authoritative source inside the commit transaction, rejecting stale credential
+   * revisions (rotated mid-flight), deleted sources, or disabled sources.
+   */
+  private assertAuthoritativeSourceForCommit(sourceId: string, authenticatedCredRev: number): EventSourceRow {
+    const current = this.deps.sources.getRow(sourceId);
+    if (!current || current.credential_revision !== authenticatedCredRev) {
+      throw new AppError("UNAUTHORIZED", UNAUTHORIZED_MSG);
+    }
+    if (current.enabled !== 1) {
+      throw new AppError("FORBIDDEN", "This event source is currently disabled.");
+    }
+    return current;
+  }
+
+  /**
+   * Ensures the coalesced dispatcher schedule is created for an accepted event.
+   * On failure, persists `last_schedule_error` and throws a retryable 503 so clients never
+   * receive a false 202 "scheduled" confirmation while the event remains durably stored.
+   */
+  private async scheduleAcceptedEvent(eventId: string): Promise<void> {
+    try {
+      await this.deps.dispatcher.ensureScheduled(new Date(Date.now() + 250));
+      this.deps.events.markScheduled(eventId);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.deps.events.markScheduleFailed(eventId, msg);
+      throw new AppError(
+        "SERVICE_UNAVAILABLE",
+        "Event was persisted, but background scheduling failed temporarily. Retry with the same external_id.",
+        { event_id: eventId, persisted: true, scheduled: false },
+        { "retry-after": "5" },
+      );
+    }
   }
 
   private async authenticateRequest(row: EventSourceRow, rawBytes: Uint8Array, request: Request): Promise<boolean> {
@@ -440,16 +547,43 @@ export class EventIngestionService {
     );
   }
 
+  private assertGlobalAndQueueLimits(sourceId: string, day: string): void {
+    const acceptedToday =
+      this.deps.db.one<{ n: number }>(`SELECT accepted_events AS n FROM tal_event_daily_counts WHERE day = ?`, day)?.n ?? 0;
+    if (acceptedToday >= EVENT_LIMITS.maxEventsPerDayGlobal) {
+      this.deps.sources.recordDelivery(sourceId, "rate_limited", "Global daily event ingestion limit reached.");
+      throw new AppError(
+        "RATE_LIMITED",
+        `Daily global event limit (${EVENT_LIMITS.maxEventsPerDayGlobal}) reached.`,
+        { limit: EVENT_LIMITS.maxEventsPerDayGlobal },
+        { "retry-after": "3600" },
+      );
+    }
+
+    const pendingCount = this.deps.events.countPending();
+    if (pendingCount >= EVENT_LIMITS.maxPendingEvents) {
+      this.deps.sources.recordDelivery(sourceId, "rate_limited", "Pending event queue is full.");
+      throw new AppError(
+        "RATE_LIMITED",
+        `Pending event queue limit (${EVENT_LIMITS.maxPendingEvents}) reached. Try again shortly.`,
+        { max_pending: EVENT_LIMITS.maxPendingEvents },
+        { "retry-after": "60" },
+      );
+    }
+  }
+
   private recordAuthFailure(clientKey: string): void {
-    const first = this.authThrottler.recordFailure(clientKey);
-    // Bounded single-row-per-day counter; never creates unbounded rows on auth attacks.
-    const day = UsageService.day();
-    this.deps.db.run(
-      `INSERT INTO tal_event_daily_counts (day, auth_failures) VALUES (?, 1)
-       ON CONFLICT(day) DO UPDATE SET auth_failures = auth_failures + 1`,
-      day,
-    );
-    if (first) {
+    const { shouldLogActivity, flushDbDelta } = this.authThrottler.recordFailure(clientKey);
+    if (flushDbDelta > 0) {
+      const day = UsageService.day();
+      this.deps.db.run(
+        `INSERT INTO tal_event_daily_counts (day, auth_failures) VALUES (?, ?)
+         ON CONFLICT(day) DO UPDATE SET auth_failures = auth_failures + excluded.auth_failures`,
+        day,
+        flushDbDelta,
+      );
+    }
+    if (shouldLogActivity) {
       this.deps.activity.record("event.auth_failed", `Rejected webhook delivery from client ${clientKey}`);
     }
   }
@@ -468,6 +602,7 @@ export class EventIngestionService {
       pending_count: this.deps.events.countPending(),
       max_pending: EVENT_LIMITS.maxPendingEvents,
       failed_count: this.deps.events.countByStatus("failed"),
+      partially_failed_count: this.deps.events.countByStatus("partially_failed"),
       awaiting_approval_count: this.deps.actionRuns.countAwaitingApproval(),
       ai_classifications_today: row?.ai_classifications ?? 0,
       ai_daily_limit: EVENT_LIMITS.maxAiClassificationsPerDay,

@@ -158,8 +158,8 @@ export class TalorysAgent extends Agent<Env, AgentState> {
   }
 
   /** Coalesced scheduled callback invoked by the Agents SDK for event batch processing. */
-  async runEventDispatcher(): Promise<void> {
-    await this.services.eventDispatcher.processBatch();
+  async runEventDispatcher(_payload?: EventDispatcherPayload, schedule?: { id: string }): Promise<void> {
+    await this.services.eventDispatcher.processBatch({ firedScheduleId: schedule?.id });
     this.refreshUnread();
   }
 

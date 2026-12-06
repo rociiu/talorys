@@ -356,28 +356,53 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
       });
       eventRules++;
     }
-    // Historical events are stored with is_imported = 1 and terminal status; they are NEVER replayed.
+    // Historical events are stored with is_imported = 1, scheduling_state = 'not_needed', and terminal
+    // status; they are NEVER replayed, NEVER overwrite live events, and NEVER shadow live dedup keys.
+    const encoder = new TextEncoder();
+    const safeBoundedJson = (value: unknown, maxBytes: number, fallback: string): string => {
+      const encoded = JSON.stringify(value);
+      return encoder.encode(encoded).byteLength <= maxBytes ? encoded : fallback;
+    };
     let importedEvents = 0;
     for (const ev of d.events) {
+      const externalId = ev.external_id.slice(0, EVENT_LIMITS.maxExternalIdLength);
+      // Protect existing rows and prevent duplicating an already-present live event.
+      if (
+        db.one(
+          `SELECT 1 AS x FROM tal_events WHERE id = ? OR (source_id = ? AND external_id = ? AND is_imported = 0)`,
+          ev.id,
+          ev.source_id,
+          externalId,
+        )
+      ) {
+        continue;
+      }
       const rawStatus = pick(ev.status, EVENT_STATUSES, "completed");
       const safeStatus =
         rawStatus === "pending" || rawStatus === "processing" || rawStatus === "retry_scheduled" || rawStatus === "awaiting_approval"
           ? "cancelled"
           : rawStatus;
-      const payloadStr = JSON.stringify(typeof ev.payload === "object" && ev.payload !== null && !Array.isArray(ev.payload) ? ev.payload : {}).slice(0, EVENT_LIMITS.maxNormalizedPayloadBytes);
+      const payloadObj = typeof ev.payload === "object" && ev.payload !== null && !Array.isArray(ev.payload) ? ev.payload : {};
+      const payloadStr = safeBoundedJson(payloadObj, EVENT_LIMITS.maxNormalizedPayloadBytes, JSON.stringify({ _truncated: true }));
+      const aiStr =
+        ev.ai_classification && typeof ev.ai_classification === "object" && !Array.isArray(ev.ai_classification)
+          ? safeBoundedJson(ev.ai_classification, 2000, "{}")
+          : null;
+      const matchedStr = Array.isArray(ev.matched_rules) ? safeBoundedJson(ev.matched_rules, 4000, "[]") : "[]";
       const { changes } = db.run(
         `INSERT INTO tal_events (
           id, source_id, source_name, source_type, event_type, external_id, title, description, payload,
           occurred_at, received_at, processed_at, status, attempts, next_attempt_at, lease_owner, lease_expires_at,
-          last_error, ai_classification, matched_rule_ids, is_test, is_imported
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, 1)
-        ON CONFLICT DO NOTHING`,
+          last_error, scheduling_state, last_schedule_error, plan_created_at, ai_classification, matched_rule_ids,
+          is_test, is_imported
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, 'not_needed', NULL, NULL, ?, ?, ?, 1)
+        ON CONFLICT(id) DO NOTHING`,
         ev.id,
         ev.source_id,
         str(ev.source_name, "Imported source").slice(0, 80),
         pick(ev.source_type, EVENT_SOURCE_TYPES, "generic"),
         ev.event_type.slice(0, EVENT_LIMITS.maxEventTypeLength),
-        ev.external_id.slice(0, EVENT_LIMITS.maxExternalIdLength),
+        externalId,
         ev.title.slice(0, EVENT_LIMITS.maxTitleLength),
         str(ev.description).slice(0, EVENT_LIMITS.maxDescriptionLength),
         payloadStr,
@@ -387,24 +412,29 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
         safeStatus,
         typeof ev.attempts === "number" && Number.isInteger(ev.attempts) ? Math.max(0, ev.attempts) : 0,
         strOrNull(ev.last_error),
-        ev.ai_classification && typeof ev.ai_classification === "object" ? JSON.stringify(ev.ai_classification).slice(0, 2000) : null,
-        Array.isArray(ev.matched_rules) ? JSON.stringify(ev.matched_rules).slice(0, 4000) : "[]",
+        aiStr,
+        matchedStr,
         ev.is_test === true ? 1 : 0,
       );
       if (changes > 0) importedEvents++;
     }
+    // Action runs may ONLY attach to imported events (is_imported = 1). Live events are strictly
+    // isolated from backup imports, and imported idempotency keys are namespaced so they can
+    // never collide with live action execution keys.
     for (const run of d.event_action_runs) {
-      if (!db.one(`SELECT 1 AS x FROM tal_events WHERE id = ?`, run.event_id)) continue;
+      if (!db.one(`SELECT 1 AS x FROM tal_events WHERE id = ? AND is_imported = 1`, run.event_id)) continue;
       const rawRunStatus = pick(run.status, EVENT_ACTION_RUN_STATUSES, "succeeded");
       const safeRunStatus =
         rawRunStatus === "pending" || rawRunStatus === "running" || rawRunStatus === "awaiting_approval"
           ? "cancelled"
           : rawRunStatus;
+      const namespacedKey = `import:${run.event_id}:${run.id}`.slice(0, 256);
       db.run(
         `INSERT INTO tal_event_action_runs (
-          id, event_id, rule_id, rule_name, rule_version, action_id, action_type, status, idempotency_key,
+          id, event_id, rule_id, rule_name, rule_version, action_id, action_type, action_config,
+          source_auth_revision, approval_expires_at, is_imported, status, idempotency_key,
           attempts, target_entity_type, target_entity_id, rendered_preview, error, created_at, started_at, finished_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, 1, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
         ON CONFLICT DO NOTHING`,
         run.id,
         run.event_id,
@@ -414,7 +444,7 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
         run.action_id.slice(0, 64),
         pick(run.action_type, EVENT_ACTION_TYPES, "record_activity"),
         safeRunStatus,
-        run.idempotency_key.slice(0, 256),
+        namespacedKey,
         typeof run.attempts === "number" && Number.isInteger(run.attempts) ? Math.max(0, run.attempts) : 0,
         strOrNull(run.target_entity_type),
         strOrNull(run.target_entity_id),

@@ -104,7 +104,7 @@ export function createServices(
   const eventRulesRepo = new EventRuleRepository(db);
   const eventActionRunsRepo = new EventActionRunRepository(db);
   const eventCredentials = new EventCredentials(env.EVENT_CREDENTIAL_KEY);
-  const eventRetention = new EventRetentionService(db, eventSourcesRepo);
+  const eventRetention = new EventRetentionService(db, eventSourcesRepo, eventActionRunsRepo);
   const eventClassifier = new EventClassifier(db, settings, usage, eventHooks.aiProvider ?? (() => null));
   const eventExecutor = new EventActionExecutor({
     db,
@@ -143,6 +143,7 @@ export function createServices(
     actionRuns: eventActionRunsRepo,
     credentials: eventCredentials,
     dispatcher: eventDispatcher,
+    executor: eventExecutor,
     classifier: eventClassifier,
     activity,
     sessionSecret: env.SESSION_SECRET,
