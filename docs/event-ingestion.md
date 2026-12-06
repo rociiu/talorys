@@ -51,10 +51,11 @@ Supported source types:
 
 ### Source lifecycle
 
-- **Disable**: immediately rejects new incoming deliveries (`403` for authenticated callers) and cancels pending/retry events for that source.
-- **Rotate credential**: mints a new 256-bit secret immediately, revoking the old one. The new credential is shown once.
-- **Delete**: deletes the source (immediately revoking credentials), disables rules scoped to that source, cancels unprocessed events, and retains historical events for inspection.
-- **Test event**: sends a safe, marked (`Test`) sample event through your live rule pipeline.
+- **Disable**: immediately rejects new incoming deliveries (`403` for authenticated callers), cancels pending, running, and awaiting-approval actions for that source, and reconciles affected events without deleting already created data.
+- **Rotate credential**: increments the source's `credential_revision` and mints a new 256-bit secret immediately, revoking the old one (even for in-flight deliveries verified before rotation). The new credential is shown once.
+- **Delete**: deletes the source (immediately revoking credentials), disables rules scoped to that source, cancels unfinished actions and outstanding approvals, and retains historical events for inspection.
+- **Test connection**: verifies that a source is enabled and has a valid credential without inserting events, matching rules, or creating tasks/notes/notifications.
+- **Send test event**: requires explicit confirmation and sends a real `test.event` marked (`Test`) through the live pipeline (subject to normal rate/queue limits), executing any enabled matching rules.
 
 ---
 
@@ -72,7 +73,7 @@ Supported source types:
 
 - Verifies `X-Hub-Signature-256` (`sha256=<64 hex>`) against the **original raw request bytes** before parsing JSON, using timing-safe comparison.
 - Uses `X-GitHub-Delivery` for deduplication and `X-GitHub-Event` to determine the normalized event type.
-- Handles `ping` deliveries cleanly (stored as `ignored` to confirm connectivity without creating tasks or notifications).
+- Handles `ping` deliveries as connection verification without persisting rows to `tal_events`, invoking rules/AI, or growing history, while still enforcing per-source rate limits.
 - Signing secrets are AES-256-GCM encrypted at rest under `EVENT_CREDENTIAL_KEY` (bound to `sourceId` as associated data). Run `npx create-talorys update` if an older installation is missing `EVENT_CREDENTIAL_KEY`.
 
 ### Non-enumeration & privacy
@@ -124,6 +125,7 @@ Responses:
 | `401 Unauthorized` | Missing, invalid, rotated, or revoked credential, or unknown source ID. |
 | `403 Forbidden` | Authenticated source is disabled, or event type is not in `allowed_event_types`. |
 | `429 Too Many Requests` | Per-source rate limit, global daily limit, pending queue ceiling, or failed-auth throttle (`Retry-After` header included). |
+| `503 Service Unavailable` | Event was persisted to SQLite, but background alarm scheduling failed temporarily (`Retry-After` included). Retrying with the same `external_id` recovers scheduling without duplicating the event or actions. |
 
 Example `202` response:
 
@@ -354,7 +356,7 @@ Rules run without AI using a **Trigger → Conditions → Ordered Actions** mode
   - **Record activity** — logs an activity summary without creating entities or sending notifications.
   - **Ignore event** — marks the event intentionally ignored.
 - **Safe template syntax**: `{{title}}`, `{{description}}`, `{{source_name}}`, `{{source_type}}`, `{{event_type}}`, `{{external_id}}`, `{{occurred_at}}`, `{{received_at}}`, `{{payload.field}}`, `{{payload.nested.0}}`. Substitutes strings, numbers, and booleans only; missing fields render empty; prototype properties are blocked; outputs are length-bounded and validated with entity Zod schemas.
-- **Rule versions & preview**: editing a rule's trigger, conditions, or actions increments its `version`. Pending retries verify both source enabled status and rule version before executing. **Preview rule** tests matching and template rendering with zero side effects.
+- **Rule versions, stable execution plans & preview**: editing a rule's trigger, conditions, or actions increments its `version` and invalidates outstanding approvals from earlier versions. Each event persists its action execution plan once (`eventId:ruleId:actionId`) before side effects run; retries execute remaining planned actions without duplicating already-succeeded actions or applying newly added rule edits retroactively, while cancelling actions whose source or rule version was revoked. **Preview rule** tests matching and template rendering with zero side effects.
 
 ---
 
@@ -362,14 +364,17 @@ Rules run without AI using a **Trigger → Conditions → Ordered Actions** mode
 
 ### Event statuses
 
-`pending` → `processing` → `completed` | `ignored` | `awaiting_approval` | `retry_scheduled` | `failed` | `cancelled`
+`pending` → `processing` → `completed` | `partially_failed` | `ignored` | `awaiting_approval` | `retry_scheduled` | `failed` | `cancelled`
+
+When a multi-action event succeeds on some actions and permanently fails on another, its status is `partially_failed` (distinct from `completed` and full `failed`). Retrying a `partially_failed` event preserves already-succeeded actions without duplicating them.
 
 ### Retries & crash recovery
 
-- Retryable failures reschedule with backoff: **1 minute** after attempt 1, **5 minutes** after attempt 2, then **failed** on attempt 3.
-- Every action execution uses a unique idempotency key (`eventId:ruleId:vVersion:actionId`) and commits DB-local side effects transactionally so retries never duplicate tasks, notes, or notifications.
-- Note on Web Push: the persisted notification row is the authoritative idempotent effect; external push relay timeouts cannot cause duplicate internal notifications, though standard Web Push at-least-once network delivery applies.
-- `TalorysAgent.onStart()` releases expired processing leases and reconciles pending work after Worker restarts without interfering with `AutomationService` schedules.
+- Retryable failures reschedule with backoff: **1 minute** after attempt 1, **5 minutes** after attempt 2, then **failed** (or `partially_failed`) on attempt 3.
+- Every action execution uses a stable execution identity (`eventId:ruleId:actionId`) separate from its authorization version (`rule_version` + `source_auth_revision`) and commits DB-local side effects (including memory approvals) atomically inside one SQLite transaction.
+- **Post-commit Web Push**: notification rows commit inside the SQLite transaction first; external Web Push delivery is triggered strictly after commit as best-effort at-least-once delivery so rolled-back transactions never send push notifications and relay failures never duplicate internal notifications.
+- **Coalesced scheduling & recovery**: a serialized scheduler ensures at most one active event dispatcher alarm, creates a replacement alarm before cancelling the old one, ignores stale fired alarm IDs, and recovers expired processing leases both on `TalorysAgent.onStart()` and during normal alarm ticks without interfering with `AutomationService` schedules.
+- **Deduplication & retention**: `tal_event_dedup` keeps bounded deduplication tombstones so manually deleting history does not allow immediate replay; retention enforces UTF-8 byte ceilings (`length(cast(payload AS BLOB))`) and expires stale approvals after 7 days.
 - Failure notifications are rate-limited (15-minute per-source cooldown, max 5/day) to prevent alert storms.
 
 ### Default resource ceilings (Free-tier safe)
@@ -402,7 +407,7 @@ Disabled by default. Enable per source or per rule when desired.
 
 ## 10. Backups & Troubleshooting
 
-- **Backups**: export event source metadata, rules, history, and non-sensitive action runs — **never** bearer tokens, signing secrets, hashes, encryption keys, or active leases. Imported sources and rules arrive disabled; imported historical events are marked `is_imported = 1` and are never replayed.
+- **Backups**: export event source metadata, rules, history, and non-sensitive action runs — **never** bearer tokens, signing secrets, hashes, encryption keys, or active leases. Imported sources and rules arrive disabled; imported historical events are marked `is_imported = 1` with `scheduling_state = 'not_needed'` and never overwrite live events or block live deduplication; imported action runs may only reference imported events (`is_imported = 1`) and receive namespaced `import:` idempotency keys so untrusted backups cannot interfere with live events.
 - **401 Unauthorized on webhook**: verify the URL matches the exact source ID, the token starts with `tev_` (not `tal_`), or for GitHub that the webhook secret matches and Content-Type is `application/json`.
 - **403 Forbidden**: the source is disabled or the event type is filtered out by `allowed_event_types`.
 - **GitHub source creation says `EVENT_CREDENTIAL_KEY` is missing**: run `npx create-talorys@latest update` from your `talorys/` directory to provision the key safely without touching existing secrets.

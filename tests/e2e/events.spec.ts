@@ -52,10 +52,12 @@ test.describe("Event Ingestion Pipeline", () => {
     await page.getByRole("button", { name: "Save" }).click();
     await expect(page.getByText(ruleName)).toBeVisible();
 
-    // 5. Send a safe test event from Sources
+    // 5. Verify source connection without side effects, then confirm and send a live test event
     await page.getByRole("tab", { name: "Sources" }).click();
     const sourceRow = page.locator("li", { hasText: sourceName });
+    await sourceRow.getByRole("button", { name: "Test connection" }).click();
     await sourceRow.getByRole("button", { name: "Send test event" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Send test event" }).click();
 
     // 6. Inspect the event in Activity history and open details
     await page.getByRole("tab", { name: "Activity" }).click();

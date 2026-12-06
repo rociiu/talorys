@@ -14,7 +14,7 @@ All notable changes to Talorys are listed here. Versions match the `create-talor
 
 ### Upgrading
 
-- Migration 13 adds `tal_event_sources`, `tal_events`, `tal_event_rules`, `tal_event_action_runs`, and `tal_event_daily_counts`. Existing data is untouched. Run `npx create-talorys@latest update` to provision `EVENT_CREDENTIAL_KEY` (required for GitHub webhook signing secrets; generic bearer-token sources continue working with `SESSION_SECRET`).
+- Migration 13 adds `tal_event_sources`, `tal_events`, `tal_event_rules`, `tal_event_action_runs`, `tal_event_dedup`, and `tal_event_daily_counts`. Existing data is untouched. Run `npx create-talorys@latest update` to provision `EVENT_CREDENTIAL_KEY` (required for GitHub webhook signing secrets; generic bearer-token sources continue working with `SESSION_SECRET`).
 
 ## 0.3.0 — 2026-11-23
 

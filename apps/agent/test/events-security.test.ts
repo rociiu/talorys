@@ -211,13 +211,26 @@ describe("Event ingestion security regressions", () => {
         payload: {},
         occurred_at: null,
       });
+      // Persist execution plan at rule v1 before editing
+      const sourceRow = s.eventSourcesRepo.getRow(src.source.id)!;
+      const planned = s.eventActionRunsRepo.ensureRun({
+        event_id: event.id,
+        rule_id: rule.id,
+        rule_name: rule.name,
+        rule_version: rule.version,
+        action_id: rule.actions[0]!.id,
+        action_type: rule.actions[0]!.type,
+        action_config: rule.actions[0]!,
+        source_auth_revision: sourceRow.authorization_revision,
+        idempotency_key: `${event.id}:${rule.id}:${rule.actions[0]!.id}`,
+      });
       // Materially edit rule -> bumps version from 1 to 2
       const updated = s.eventRulesRepo.update(rule.id, {
         actions: [{ id: "v2", type: "record_activity", summary: "New action" }],
       });
       expect(updated.version).toBe(2);
-      // Attempting to execute stale v1 rule object must cancel rather than create a task
-      const outcome = s.eventExecutor.executeRuleAction(event, rule, rule.actions[0]!);
+      // Attempting to execute stale v1 planned run must cancel rather than create a task
+      const outcome = s.eventExecutor.executePlannedRun(event, planned);
       expect(outcome.run.status).toBe("cancelled");
       s.eventRulesRepo.delete(rule.id);
     });

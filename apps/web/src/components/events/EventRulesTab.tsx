@@ -48,7 +48,7 @@ export function EventRulesTab() {
 
   const toggle = useApiMutation(
     (r: EventRule) => api(`/events/rules/${r.id}`, { method: "PATCH", body: { enabled: !r.enabled } }),
-    { invalidate: [keys.eventRules] },
+    { invalidate: [keys.eventRules, keys.eventApprovals, keys.events, keys.eventStats, keys.today] },
   );
 
   const duplicate = useApiMutation((id: string) => api(`/events/rules/${id}/duplicate`, { method: "POST", body: {} }), {
@@ -57,7 +57,7 @@ export function EventRulesTab() {
   });
 
   const remove = useApiMutation((id: string) => api(`/events/rules/${id}`, { method: "DELETE" }), {
-    invalidate: [keys.eventRules],
+    invalidate: [keys.eventRules, keys.eventApprovals, keys.events, keys.eventStats, keys.today],
     success: t("events.ruleDeleted"),
     onSuccess: () => setDeleting(null),
   });
@@ -370,7 +370,7 @@ function RuleEditorDialog({
   });
 
   const update = useApiMutation((payload: ReturnType<typeof buildPayload>) => api(`/events/rules/${editing!.id}`, { method: "PATCH", body: payload }), {
-    invalidate: [keys.eventRules],
+    invalidate: [keys.eventRules, keys.eventApprovals, keys.events, keys.eventStats, keys.today],
     success: t("events.ruleUpdated"),
     onSuccess: onClose,
   });

@@ -15,6 +15,7 @@ export function eventStatusTone(status: EventStatus): "neutral" | "accent" | "da
       return "success";
     case "failed":
       return "danger";
+    case "partially_failed":
     case "awaiting_approval":
     case "retry_scheduled":
       return "warning";
@@ -34,6 +35,8 @@ export function eventStatusKey(status: EventStatus) {
       return "events.statusProcessing" as const;
     case "completed":
       return "events.statusCompleted" as const;
+    case "partially_failed":
+      return "events.statusPartiallyFailed" as const;
     case "ignored":
       return "events.statusIgnored" as const;
     case "awaiting_approval":

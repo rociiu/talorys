@@ -206,7 +206,7 @@ confirming. A turn the owner stops withdraws any plan it proposed.
 `tal_automation_runs`, `tal_notifications`, `tal_activity`, `tal_sessions`,
 `tal_login_attempts`, `tal_usage_daily`, `tal_model_usage_daily`,
 `tal_memory_reviews`, `tal_push_subscriptions`, `tal_event_sources`,
-`tal_events`, `tal_event_rules`, `tal_event_action_runs`,
+`tal_events`, `tal_event_rules`, `tal_event_action_runs`, `tal_event_dedup`,
 `tal_event_daily_counts`, plus FTS tables. Migration 3
 added `tal_messages.source` (chat or import); migration 4 added memory lifecycle
 columns (`status`, `superseded_by`, `valid_from`, `valid_until`) and the
@@ -218,9 +218,9 @@ leaving legacy chat tokens untouched. Existing semantic embedding counters are
 copied into its legacy token bucket without creating semantic tables when the
 feature has never been enabled. Migrations 8–10 add remote access tokens and
 their counters; migration 11 adds `tal_task_plan_drafts` for proposed task plans;
-migration 12 adds remote MCP server and tool tables; migration 13 adds the Event
-Ingestion Pipeline tables (`tal_event_sources`, `tal_events`, `tal_event_rules`,
-`tal_event_action_runs`, `tal_event_daily_counts`).
+migration 12 adds remote MCP server and tool tables; migration 13 adds the Event Ingestion Pipeline tables (`tal_event_sources`,
+`tal_events`, `tal_event_rules`, `tal_event_action_runs`, `tal_event_dedup`,
+`tal_event_daily_counts`).
 
 ## Event Ingestion Pipeline
 
@@ -229,19 +229,25 @@ Ingestion Pipeline tables (`tal_event_sources`, `tal_events`, `tal_event_rules`,
 - **Ingestion (`POST /api/events/ingest/:sourceId`)**: isolated from owner session,
   CSRF, and personal access token middleware. Enforces streaming raw body size limits
   before parsing, authenticates via source-scoped Bearer HMAC (`tev_…`) or GitHub
-  `X-Hub-Signature-256` HMAC-SHA256, normalizes and redacts payloads, deduplicates
-  atomically on `(source_id, external_id)`, persists to SQLite, arms one coalesced
-  Agents SDK schedule (`runEventDispatcher`), and returns HTTP `202` without waiting
-  for rules or AI.
-- **Coalesced Dispatcher (`events/dispatcher.ts`)**: processes bounded batches (10
-  events) using lease-based claims, recovers expired leases on `TalorysAgent.onStart`,
-  coexists cleanly with `AutomationService` SDK schedules, retries retryable errors
-  with backoff (1 min, 5 min, fail), and runs periodic retention cleanup.
-- **Rules & Actions (`events/rules.ts`, `events/templates.ts`, `events/actions.ts`)**:
+  `X-Hub-Signature-256` HMAC-SHA256 with bounded auth-failure throttling, re-validates
+  authoritative source enabled state and `credential_revision` inside the commit
+  transaction, deduplicates atomically on `(source_id, external_id)` (plus bounded
+  `tal_event_dedup` tombstones), persists to SQLite, arms one coalesced Agents SDK
+  schedule (`runEventDispatcher`), and returns HTTP `202` (or retryable `503` if
+  scheduling fails temporarily) without waiting for rules or AI.
+- **Coalesced Dispatcher (`events/dispatcher.ts`)**: serializes scheduling with
+  create-before-cancel semantics and stale-schedule guards, claims events one at a
+  time with unique lease tokens, isolates per-event exceptions, recovers expired
+  leases both on `TalorysAgent.onStart` and during alarm ticks, coexists cleanly with
+  `AutomationService` SDK schedules, retries retryable errors with backoff (1 min,
+  5 min, fail/partially_failed), and runs periodic UTF-8-byte-bounded retention cleanup.
+- **Rules & Actions (`events/rules.ts`, `events/templates.ts`, `events/actions.ts`, `events/state.ts`)**:
   deterministic Trigger → Conditions → Actions engine with safe `{{path}}` template
-  substitution (no eval, regex, or prototype traversal), rule versioning, atomic
-  idempotent DB transactions, and explicit approval gates for `propose_memory` and
-  optional AI suggestions.
+  substitution (no eval, regex, or prototype traversal), persisted stable execution
+  plans (`eventId:ruleId:actionId`) separated from authorization versions, atomic
+  SQLite transactions (including memory approvals), post-commit best-effort Web Push,
+  and immediate revocation of pending/awaiting-approval runs when sources or rules
+  are disabled, modified, or deleted.
 
 ## Free-tier choices
 

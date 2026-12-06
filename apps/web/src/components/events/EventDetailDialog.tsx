@@ -1,4 +1,5 @@
 import { Link } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Check, RotateCw, Sparkles, Trash2, X } from "lucide-react";
 import { Badge, Button, Dialog, ErrorNotice, Spinner } from "../ui";
 import { keys, taskDataKeys, useApiMutation, useEventDetail, useTimezone } from "../../hooks/queries";
@@ -8,6 +9,7 @@ import { useI18n } from "../../lib/i18n";
 import { actionTypeKey, EventStatusBadge, sourceTypeKey } from "./EventLabels";
 
 export function EventDetailDialog({ eventId, onClose }: { eventId: string | null; onClose: () => void }) {
+  const qc = useQueryClient();
   const i18n = useI18n();
   const { t } = i18n;
   const tz = useTimezone();
@@ -27,6 +29,12 @@ export function EventDetailDialog({ eventId, onClose }: { eventId: string | null
   const approve = useApiMutation((runId: string) => api(`/events/approvals/${runId}/approve`, { method: "POST", body: {} }), {
     invalidate: [keys.events, keys.eventStats, keys.eventApprovals, keys.today, keys.notifications, ...taskDataKeys],
     success: t("events.approved"),
+    onError: () => {
+      void qc.invalidateQueries({ queryKey: keys.eventApprovals });
+      void qc.invalidateQueries({ queryKey: keys.events });
+      void qc.invalidateQueries({ queryKey: keys.eventStats });
+      if (eventId) void qc.invalidateQueries({ queryKey: keys.eventDetail(eventId) });
+    },
   });
 
   const reject = useApiMutation((runId: string) => api(`/events/approvals/${runId}/reject`, { method: "POST", body: {} }), {
@@ -36,7 +44,7 @@ export function EventDetailDialog({ eventId, onClose }: { eventId: string | null
 
   const data = detail.data;
   const ev = data?.event;
-  const canRetry = !!ev && !ev.is_imported && (ev.status === "failed" || ev.status === "cancelled");
+  const canRetry = !!ev && !ev.is_imported && (ev.status === "failed" || ev.status === "partially_failed" || ev.status === "cancelled");
 
   return (
     <Dialog
@@ -86,6 +94,13 @@ export function EventDetailDialog({ eventId, onClose }: { eventId: string | null
             <div role="alert" className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">
               <span className="font-semibold">{t("events.detailError")}: </span>
               {ev.last_error}
+            </div>
+          )}
+
+          {ev.last_schedule_error && (
+            <div role="alert" className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-fg">
+              <span className="font-semibold">{t("events.detailScheduleError")}: </span>
+              {ev.last_schedule_error}
             </div>
           )}
 

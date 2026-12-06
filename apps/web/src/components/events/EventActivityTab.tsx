@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { EVENT_STATUSES, type EventStatus, type EventSummary } from "@talorys/shared";
 import { Activity, Check, RotateCw, Search, ShieldAlert, Trash2, X } from "lucide-react";
 import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorNotice, Input, Select, Spinner } from "../ui";
@@ -19,6 +20,7 @@ import { actionTypeKey, EventStatusBadge, eventStatusKey } from "./EventLabels";
 const PAGE_SIZE = 20;
 
 export function EventActivityTab({ onGoToSources }: { onGoToSources: () => void }) {
+  const qc = useQueryClient();
   const i18n = useI18n();
   const { t } = i18n;
   const [sourceId, setSourceId] = useState("");
@@ -62,6 +64,11 @@ export function EventActivityTab({ onGoToSources }: { onGoToSources: () => void 
   const approve = useApiMutation((runId: string) => api(`/events/approvals/${runId}/approve`, { method: "POST", body: {} }), {
     invalidate: [keys.events, keys.eventStats, keys.eventApprovals, keys.today, keys.notifications, ...taskDataKeys],
     success: t("events.approved"),
+    onError: () => {
+      void qc.invalidateQueries({ queryKey: keys.eventApprovals });
+      void qc.invalidateQueries({ queryKey: keys.events });
+      void qc.invalidateQueries({ queryKey: keys.eventStats });
+    },
   });
 
   const reject = useApiMutation((runId: string) => api(`/events/approvals/${runId}/reject`, { method: "POST", body: {} }), {
@@ -274,7 +281,7 @@ function EventRow({
 }) {
   const i18n = useI18n();
   const { t } = i18n;
-  const canRetry = !event.is_imported && (event.status === "failed" || event.status === "cancelled");
+  const canRetry = !event.is_imported && (event.status === "failed" || event.status === "partially_failed" || event.status === "cancelled");
   return (
     <li className="flex flex-wrap items-start gap-3 px-4 py-3 hover:bg-subtle/60 sm:flex-nowrap">
       <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left">

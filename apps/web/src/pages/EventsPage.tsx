@@ -46,6 +46,9 @@ export default function EventsPage() {
           <Badge>{t("events.statsToday", { count: s.accepted_today, limit: s.daily_limit })}</Badge>
           {s.pending_count > 0 && <Badge tone="accent">{t("events.statsPending", { count: s.pending_count })}</Badge>}
           {s.failed_count > 0 && <Badge tone="danger">{t("events.statsFailed", { count: s.failed_count })}</Badge>}
+          {s.partially_failed_count > 0 && (
+            <Badge tone="warning">{t("events.statsPartiallyFailed", { count: s.partially_failed_count })}</Badge>
+          )}
           {s.awaiting_approval_count > 0 && (
             <Badge tone="warning">{t("events.statsApprovals", { count: s.awaiting_approval_count })}</Badge>
           )}

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { EVENT_LIMITS, EVENT_SOURCE_TYPES, type EventSource, type EventSourceType } from "@talorys/shared";
-import { BookOpen, Copy, KeyRound, Pencil, Plus, Send, Trash2, Webhook } from "lucide-react";
+import { BookOpen, CheckCircle2, Copy, KeyRound, Pencil, Plus, Send, Trash2, Webhook } from "lucide-react";
 import { Badge, Button, Card, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, Label, Select, Spinner, Switch } from "../ui";
 import { keys, taskDataKeys, useApiMutation, useEventSources } from "../../hooks/queries";
 import { useToast } from "../../hooks/toast";
@@ -18,13 +18,14 @@ export function EventSourcesTab() {
   const [editing, setEditing] = useState<EventSource | null>(null);
   const [deleting, setDeleting] = useState<EventSource | null>(null);
   const [rotating, setRotating] = useState<EventSource | null>(null);
+  const [testing, setTesting] = useState<EventSource | null>(null);
   const [guideSource, setGuideSource] = useState<EventSource | null>(null);
   const [credentialReveal, setCredentialReveal] = useState<{ source: EventSource; credential: string } | null>(null);
   const [copiedCredential, setCopiedCredential] = useState(false);
 
   const toggle = useApiMutation(
     (s: EventSource) => api<{ source: EventSource }>(`/events/sources/${s.id}`, { method: "PATCH", body: { enabled: !s.enabled } }),
-    { invalidate: [keys.eventSources, keys.eventStats, keys.today] },
+    { invalidate: [keys.eventSources, keys.eventApprovals, keys.events, keys.eventStats, keys.today] },
   );
 
   const rotate = useApiMutation(
@@ -39,16 +40,25 @@ export function EventSourcesTab() {
     },
   );
 
+  const verify = useApiMutation(
+    (s: EventSource) => api(`/events/sources/${s.id}/verify`, { method: "POST", body: {} }),
+    {
+      invalidate: [keys.eventSources],
+      success: t("events.sourceVerifyOk"),
+    },
+  );
+
   const sendTest = useApiMutation(
     (s: EventSource) => api(`/events/sources/${s.id}/test`, { method: "POST", body: { process_now: true } }),
     {
-      invalidate: [keys.events, keys.eventSources, keys.eventStats, keys.today, keys.notifications, ...taskDataKeys],
+      invalidate: [keys.events, keys.eventSources, keys.eventStats, keys.eventApprovals, keys.today, keys.notifications, ...taskDataKeys],
       success: t("events.sourceTestSent"),
+      onSuccess: () => setTesting(null),
     },
   );
 
   const remove = useApiMutation((id: string) => api(`/events/sources/${id}`, { method: "DELETE" }), {
-    invalidate: [keys.eventSources, keys.eventRules, keys.events, keys.eventStats, keys.today],
+    invalidate: [keys.eventSources, keys.eventRules, keys.eventApprovals, keys.events, keys.eventStats, keys.today],
     success: t("events.sourceDeleted"),
     onSuccess: () => setDeleting(null),
   });
@@ -133,7 +143,17 @@ export function EventSourcesTab() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        onClick={() => sendTest.mutate(s)}
+                        onClick={() => verify.mutate(s)}
+                        disabled={!s.enabled || !s.has_credential || (verify.isPending && verify.variables?.id === s.id)}
+                        aria-label={t("events.sourceVerify")}
+                        title={t("events.sourceVerify")}
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => setTesting(s)}
                         disabled={!s.enabled || (sendTest.isPending && sendTest.variables?.id === s.id)}
                         aria-label={t("events.sourceSendTest")}
                         title={t("events.sourceSendTest")}
@@ -243,6 +263,16 @@ export function EventSourcesTab() {
         onCancel={() => setRotating(null)}
         onConfirm={() => rotating && rotate.mutate(rotating)}
         loading={rotate.isPending}
+      />
+
+      <ConfirmDialog
+        open={!!testing}
+        title={testing ? t("events.sourceTestConfirmTitle", { name: testing.name }) : ""}
+        message={t("events.sourceTestConfirmBody")}
+        confirmLabel={t("events.sourceSendTest")}
+        onCancel={() => setTesting(null)}
+        onConfirm={() => testing && sendTest.mutate(testing)}
+        loading={sendTest.isPending}
       />
 
       <ConfirmDialog
