@@ -245,14 +245,18 @@ Optional external webhook ingestion. Full details: [Event Ingestion Pipeline](ev
   prototype-pollution keys are stripped; known sensitive field names are redacted;
   template rendering never evaluates expressions or code; and XSS strings are
   rendered as escaped text.
-- **Authorization, revocation & AI boundaries**: rules are explicit grants whose
-  `version` and source `authorization_revision` are revalidated right before every
-  action execution and approval commit. Disabling or deleting a source, or disabling,
-  modifying, or deleting a rule immediately cancels unfinished action runs and
-  outstanding approvals. `propose_memory` and optional AI suggestions require explicit
-  owner approval, re-check permissions after inference and at approval time, commit
-  atomically inside SQLite, and expire after 7 days; prompt injections in event
-  content remain inert.
+- **Authorization, revocation & AI boundaries**: `credential_revision` governs
+  webhook authentication independently from `authorization_revision` (incremented on
+  enable/disable, `allowed_event_types`, or AI-permission changes). Both
+  `source_auth_revision` and `rule_version` are enforced right before every automated
+  action, retry, recovery, and owner approval, and across in-flight AI classification.
+  Disabling or deleting a source, or disabling, modifying, or deleting a rule
+  immediately cancels unfinished, failed/retryable, and awaiting-approval runs;
+  authorization cancellation is terminal and cannot be bypassed by manual retry or
+  re-enabling the source/rule. `propose_memory` and optional AI suggestions require
+  explicit owner approval, commit atomically inside SQLite, and expire after 7 days
+  (reconciled lazily on read and enforced authoritatively on approval); prompt
+  injections in event content remain inert.
 - **Backups**: credentials, hashes, encrypted secrets, and active leases are never
   exported; imported sources and rules arrive disabled; imported historical events
   are marked `is_imported = 1` (isolated from live deduplication via a partial unique

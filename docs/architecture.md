@@ -236,18 +236,24 @@ migration 12 adds remote MCP server and tool tables; migration 13 adds the Event
   schedule (`runEventDispatcher`), and returns HTTP `202` (or retryable `503` if
   scheduling fails temporarily) without waiting for rules or AI.
 - **Coalesced Dispatcher (`events/dispatcher.ts`)**: serializes scheduling with
-  create-before-cancel semantics and stale-schedule guards, claims events one at a
-  time with unique lease tokens, isolates per-event exceptions, recovers expired
-  leases both on `TalorysAgent.onStart` and during alarm ticks, coexists cleanly with
-  `AutomationService` SDK schedules, retries retryable errors with backoff (1 min,
-  5 min, fail/partially_failed), and runs periodic UTF-8-byte-bounded retention cleanup.
+  create-before-cancel semantics, stale-schedule guards, and actual-alarm
+  reconciliation on duplicate deliveries (preserving retry backoff); claims events
+  one at a time with unique lease tokens; isolates per-event exceptions; persists
+  execution plans inside atomic claim-fenced SQLite transactions (recording
+  `plan_warning` when the 15-action ceiling omits excess actions); recovers expired
+  leases on `TalorysAgent.onStart` and during alarm ticks without interfering with
+  `AutomationService` schedules; retries retryable errors with backoff (1 min, 5 min,
+  fail/partially_failed); and runs opportunistic bounded UTF-8-byte retention cleanup.
 - **Rules & Actions (`events/rules.ts`, `events/templates.ts`, `events/actions.ts`, `events/state.ts`)**:
   deterministic Trigger → Conditions → Actions engine with safe `{{path}}` template
   substitution (no eval, regex, or prototype traversal), persisted stable execution
-  plans (`eventId:ruleId:actionId`) separated from authorization versions, atomic
-  SQLite transactions (including memory approvals), post-commit best-effort Web Push,
-  and immediate revocation of pending/awaiting-approval runs when sources or rules
-  are disabled, modified, or deleted.
+  plans (`eventId:ruleId:actionId`) separated from authorization generations
+  (`source_auth_revision` and `rule_version`), terminal `ignore_event` skipping,
+  atomic SQLite transactions (including memory approvals), post-commit best-effort
+  Web Push (external push may fail without durable retries while committed internal
+  notifications remain durable and deduplicated), lazy + authoritative approval
+  expiration, and immediate terminal revocation of unfinished, failed, and
+  awaiting-approval runs when sources or rules are disabled, modified, or deleted.
 
 ## Free-tier choices
 

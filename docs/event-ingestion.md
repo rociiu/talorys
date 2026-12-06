@@ -49,11 +49,18 @@ Supported source types:
 | `ios_shortcuts` | `Authorization: Bearer <token>` | 32 KiB | Uses generic JSON endpoint |
 | `custom` | `Authorization: Bearer <token>` | 32 KiB | Uses generic JSON endpoint |
 
-### Source lifecycle
+### Source lifecycle & authorization revisions
 
-- **Disable**: immediately rejects new incoming deliveries (`403` for authenticated callers), cancels pending, running, and awaiting-approval actions for that source, and reconciles affected events without deleting already created data.
-- **Rotate credential**: increments the source's `credential_revision` and mints a new 256-bit secret immediately, revoking the old one (even for in-flight deliveries verified before rotation). The new credential is shown once.
-- **Delete**: deletes the source (immediately revoking credentials), disables rules scoped to that source, cancels unfinished actions and outstanding approvals, and retains historical events for inspection.
+Talorys tracks two independent revisions per event source:
+
+- **`credential_revision`**: incremented only when rotating a source's bearer token or webhook signing secret. It invalidates obsolete webhook credentials (including in-flight deliveries) **without** cancelling already accepted and authorized events.
+- **`authorization_revision`**: incremented when security-sensitive source permissions change (disabling, re-enabling, editing `allowed_event_types`, or toggling `ai_classification_enabled`). Metadata edits (`name`, `description`, `rate_limit_per_min`, `retention_days`) preserve both revisions.
+
+Lifecycle operations:
+
+- **Disable**: immediately rejects new incoming deliveries (`403` for authenticated callers), increments `authorization_revision`, cancels pending, running, failed/retryable, and awaiting-approval actions for that source, and reconciles affected events without deleting already created data. Re-enabling the source increments `authorization_revision` again and never revives previously cancelled actions.
+- **Rotate credential**: increments `credential_revision` and mints a new 256-bit secret immediately, revoking the old one (even for in-flight deliveries verified before rotation) while preserving previously accepted events. The new credential is shown once.
+- **Delete**: deletes the source (immediately revoking credentials), disables rules scoped to that source, cancels unfinished/failed actions and outstanding approvals, and retains historical events for inspection.
 - **Test connection**: verifies that a source is enabled and has a valid credential without inserting events, matching rules, or creating tasks/notes/notifications.
 - **Send test event**: requires explicit confirmation and sends a real `test.event` marked (`Test`) through the live pipeline (subject to normal rate/queue limits), executing any enabled matching rules.
 
@@ -354,9 +361,9 @@ Rules run without AI using a **Trigger → Conditions → Ordered Actions** mode
   - **Send notification** — title, message, internal Talorys destination path (persisted in Notification Center + Web Push).
   - **Propose memory** — creates a reviewable approval request; approved memories pass through `MemoryHistoryService` with `source = "event"`.
   - **Record activity** — logs an activity summary without creating entities or sending notifications.
-  - **Ignore event** — marks the event intentionally ignored.
+  - **Ignore event** — stops subsequent automatic actions for the event and marks any remaining pending planned actions `skipped`. Earlier already-completed or failed effects are preserved in the aggregate event status rather than hidden.
 - **Safe template syntax**: `{{title}}`, `{{description}}`, `{{source_name}}`, `{{source_type}}`, `{{event_type}}`, `{{external_id}}`, `{{occurred_at}}`, `{{received_at}}`, `{{payload.field}}`, `{{payload.nested.0}}`. Substitutes strings, numbers, and booleans only; missing fields render empty; prototype properties are blocked; outputs are length-bounded and validated with entity Zod schemas.
-- **Rule versions, stable execution plans & preview**: editing a rule's trigger, conditions, or actions increments its `version` and invalidates outstanding approvals from earlier versions. Each event persists its action execution plan once (`eventId:ruleId:actionId`) before side effects run; retries execute remaining planned actions without duplicating already-succeeded actions or applying newly added rule edits retroactively, while cancelling actions whose source or rule version was revoked. **Preview rule** tests matching and template rendering with zero side effects.
+- **Rule versions, stable execution plans, action ceilings & preview**: editing a rule's trigger, conditions, actions, enabled state, or AI toggle increments its `version` and cancels unfinished, failed, and awaiting-approval runs from earlier versions. Each event persists its action execution plan once (`eventId:ruleId:actionId`) inside an atomic claim-fenced SQLite transaction before side effects run (up to 15 actions per event; if matching rules exceed the ceiling, excess actions are omitted and recorded in `plan_warning`). Manual retry resumes only remaining authorized eligible actions from the existing valid plan (it never reauthorizes revoked actions or replays cancelled events). **Preview rule** tests matching and template rendering with zero side effects.
 
 ---
 
@@ -368,13 +375,13 @@ Rules run without AI using a **Trigger → Conditions → Ordered Actions** mode
 
 When a multi-action event succeeds on some actions and permanently fails on another, its status is `partially_failed` (distinct from `completed` and full `failed`). Retrying a `partially_failed` event preserves already-succeeded actions without duplicating them.
 
-### Retries & crash recovery
+### Retries, crash recovery & delivery guarantees
 
 - Retryable failures reschedule with backoff: **1 minute** after attempt 1, **5 minutes** after attempt 2, then **failed** (or `partially_failed`) on attempt 3.
-- Every action execution uses a stable execution identity (`eventId:ruleId:actionId`) separate from its authorization version (`rule_version` + `source_auth_revision`) and commits DB-local side effects (including memory approvals) atomically inside one SQLite transaction.
-- **Post-commit Web Push**: notification rows commit inside the SQLite transaction first; external Web Push delivery is triggered strictly after commit as best-effort at-least-once delivery so rolled-back transactions never send push notifications and relay failures never duplicate internal notifications.
-- **Coalesced scheduling & recovery**: a serialized scheduler ensures at most one active event dispatcher alarm, creates a replacement alarm before cancelling the old one, ignores stale fired alarm IDs, and recovers expired processing leases both on `TalorysAgent.onStart()` and during normal alarm ticks without interfering with `AutomationService` schedules.
-- **Deduplication & retention**: `tal_event_dedup` keeps bounded deduplication tombstones so manually deleting history does not allow immediate replay; retention enforces UTF-8 byte ceilings (`length(cast(payload AS BLOB))`) and expires stale approvals after 7 days.
+- Every action execution uses a stable execution identity (`eventId:ruleId:actionId`) separate from its authorization generation (`source_auth_revision` + `rule_version`) and commits DB-local side effects (including memory approvals) atomically inside one SQLite transaction. Within this documented single-DO execution model, local entity creation is idempotent across retries and restarts.
+- **Notification & Web Push delivery**: internal notification creation and action-run completion commit atomically inside SQLite and are idempotent across retries. External Web Push delivery starts strictly **after** SQLite commit and is **best-effort**: a push relay failure or Worker interruption may drop external delivery without durable push retries or acknowledgements, while the committed internal notification remains available in Notification Center and retrying the event never duplicates it.
+- **Coalesced scheduling & recovery**: a serialized scheduler maintains one authoritative event dispatcher alarm per Durable Object, creates a replacement alarm before cancelling the old one, ignores stale fired alarm IDs, and reconciles actual alarm availability on duplicate deliveries (even if `scheduling_state` was already `scheduled`) while preserving retry backoff. Expired processing leases recover on `TalorysAgent.onStart()` and during normal alarm ticks without interfering with `AutomationService` schedules.
+- **Approval expiration & retention**: approvals expire after 7 days; expiration is enforced authoritatively when attempting approval and reconciled lazily whenever owner Events/Today views are read (so idle installations never present expired approvals as actionable). Physical deletion of expired event history, dedup tombstones (`tal_event_dedup`), and UTF-8 byte-ceiling pruning (`length(cast(payload AS BLOB))`) is opportunistic and runs bounded batches during ingestion, dispatch, and startup.
 - Failure notifications are rate-limited (15-minute per-source cooldown, max 5/day) to prevent alert storms.
 
 ### Default resource ceilings (Free-tier safe)
