@@ -171,10 +171,13 @@ export class EventSourceRepository {
     const nextEnabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : row.enabled;
     const nextAi = patch.ai_classification_enabled !== undefined ? (patch.ai_classification_enabled ? 1 : 0) : row.ai_classification_enabled;
 
+    // Credential revision controls webhook authentication independently from source authorization
+    // revision: credential-only rotation rejects old webhook credentials without invalidating
+    // already accepted & authorized events. Authorization changes (enable/disable, allowed event
+    // types, AI permission) increment authorization_revision to invalidate obsolete planned actions.
     const credRev = patch.bump_credential_revision ? row.credential_revision + 1 : row.credential_revision;
     const authChanged =
       patch.bump_authorization_revision ||
-      patch.bump_credential_revision ||
       nextEnabled !== row.enabled ||
       nextAllowed !== row.allowed_event_types ||
       nextAi !== row.ai_classification_enabled;

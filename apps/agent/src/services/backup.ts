@@ -393,9 +393,9 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
         `INSERT INTO tal_events (
           id, source_id, source_name, source_type, event_type, external_id, title, description, payload,
           occurred_at, received_at, processed_at, status, attempts, next_attempt_at, lease_owner, lease_expires_at,
-          last_error, scheduling_state, last_schedule_error, plan_created_at, ai_classification, matched_rule_ids,
-          is_test, is_imported
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, 'not_needed', NULL, NULL, ?, ?, ?, 1)
+          last_error, scheduling_state, last_schedule_error, source_auth_revision, plan_created_at, plan_warning,
+          ai_classification, matched_rule_ids, is_test, is_imported
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, 'not_needed', NULL, 0, NULL, NULL, ?, ?, ?, 1)
         ON CONFLICT(id) DO NOTHING`,
         ev.id,
         ev.source_id,

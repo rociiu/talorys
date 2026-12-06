@@ -23,9 +23,9 @@ import type { TaskRepository } from "../db/repositories/tasks";
 import type { MemoryHistoryService } from "../memory";
 import type { SettingsService } from "../services/settings";
 import type { ActivityLog } from "../services/usage";
-import { matchesEventTypePattern } from "./normalization";
+import { isEventTypeAllowed, matchesEventTypePattern } from "./normalization";
 import { renderAndValidateAction } from "./rules";
-import { computeAggregateEventStatus } from "./state";
+import { canManuallyRetryEvent, computeAggregateEventStatus } from "./state";
 
 export interface ActionExecutionOutcome {
   run: EventActionRun;
@@ -290,9 +290,98 @@ export class EventActionExecutor {
   }
 
   /**
+   * Lazy maintenance helper: expires any `awaiting_approval` runs past `approval_expires_at`
+   * and reconciles their parent events. Fast indexed no-op when nothing is expired.
+   */
+  expireStaleApprovalsAndReconcile(): number {
+    const expired = this.deps.actionRuns.expireStaleApprovals();
+    if (expired.eventIds.length > 0) {
+      this.reconcileEventStatuses(expired.eventIds);
+    }
+    return expired.count;
+  }
+
+  /**
+   * Validates and schedules an explicit owner manual retry for an event.
+   * Manual retry resumes eligible authorized unfinished/failed actions from the existing
+   * execution plan — it NEVER reauthorizes revoked actions or replays obsolete events.
+   */
+  prepareManualRetry(eventId: string): TalorysEvent {
+    type RetryTxResult = { ok: true; event: TalorysEvent } | { ok: false; error: AppError };
+    const txResult = this.deps.db.transaction((): RetryTxResult => {
+      const existing = this.deps.events.require(eventId);
+      if (existing.is_imported) {
+        return { ok: false, error: new AppError("FORBIDDEN", "Imported historical events cannot be replayed.") };
+      }
+      if (!canManuallyRetryEvent(existing.status, existing.is_imported)) {
+        return {
+          ok: false,
+          error: new AppError(
+            "CONFLICT",
+            existing.status === "cancelled"
+              ? "Cancelled events cannot be retried because authorization was revoked or declined."
+              : `Only failed or partially failed events can be retried (current status: ${existing.status}).`,
+          ),
+        };
+      }
+      const source = this.deps.sources.get(existing.source_id);
+      if (!source?.enabled) {
+        return { ok: false, error: new AppError("CONFLICT", "Cannot retry this event because its source is disabled or deleted.") };
+      }
+      if (existing.source_auth_revision > 0 && existing.source_auth_revision !== source.authorization_revision) {
+        return { ok: false, error: new AppError("CONFLICT", "Cannot retry this event because its source authorization changed after ingestion.") };
+      }
+      if (!isEventTypeAllowed(existing.event_type, source.allowed_event_types)) {
+        return {
+          ok: false,
+          error: new AppError("CONFLICT", `Cannot retry this event because event type "${existing.event_type}" is no longer allowed by its source.`),
+        };
+      }
+
+      if (existing.plan_created_at) {
+        const runs = this.deps.actionRuns.listInternalForEvent(existing.id);
+        let eligibleCount = 0;
+        let cancelledNow = 0;
+        let lastRevocationReason: string | null = null;
+        for (const run of runs) {
+          if (run.status !== "failed" && run.status !== "pending") continue;
+          const authErr = this.validateRunAuthorization(existing, run);
+          if (authErr) {
+            this.deps.actionRuns.markResult(run.id, {
+              status: "cancelled",
+              error: run.error ? `${run.error} (Revoked: ${authErr.reason})` : authErr.reason,
+            });
+            lastRevocationReason = authErr.reason;
+            cancelledNow++;
+          } else {
+            eligibleCount++;
+          }
+        }
+        if (eligibleCount === 0) {
+          if (cancelledNow > 0) this.reconcileEventStatuses([existing.id]);
+          return {
+            ok: false,
+            error: new AppError(
+              "CONFLICT",
+              lastRevocationReason
+                ? `No eligible authorized actions remain to retry: ${lastRevocationReason}`
+                : "No eligible authorized actions remain to retry for this event.",
+            ),
+          };
+        }
+      }
+
+      return { ok: true, event: this.deps.events.scheduleManualRetry(existing.id) };
+    });
+
+    if (!txResult.ok) throw txResult.error;
+    return txResult.event;
+  }
+
+  /**
    * Recovers any action run left in `running` state after an abrupt DO crash/restart.
-   * If its target entity was already persisted, marks `succeeded`; otherwise marks `failed`
-   * without silently re-executing irreversible effects.
+   * If its target entity was already persisted, marks `succeeded`; if authorization was
+   * revoked, marks `cancelled`; otherwise marks `failed` without silently re-executing effects.
    */
   recoverInterruptedRuns(): number {
     const stuck = this.deps.actionRuns.listInterruptedRunning();
@@ -304,6 +393,12 @@ export class EventActionExecutor {
         const alreadyPersisted = this.targetEntityExists(run);
         if (alreadyPersisted) {
           this.deps.actionRuns.markResult(run.id, { status: "succeeded", error: null });
+          continue;
+        }
+        const event = this.deps.events.get(run.event_id);
+        const authErr = event ? this.validateRunAuthorization(event, run) : { reason: "Originating event no longer exists.", sourceRevoked: true };
+        if (authErr) {
+          this.deps.actionRuns.markResult(run.id, { status: "cancelled", error: authErr.reason });
         } else {
           this.deps.actionRuns.markResult(run.id, {
             status: "failed",
@@ -330,19 +425,33 @@ export class EventActionExecutor {
   }
 
   /**
-   * Authoritative authorization check for both automated rule runs and owner approvals.
-   * Returns `null` if authorized, or a `{ reason, sourceRevoked }` descriptor if revoked.
+   * Authoritative authorization check for automated rule runs, retries, interrupted-run recovery,
+   * and owner approvals. Enforces source existence, enabled state, source authorization revision,
+   * current allowed event types, originating rule existence/enablement/version/action identity,
+   * and AI classification permission.
    */
   validateRunAuthorization(
     event: TalorysEvent,
-    run: Pick<EventActionRun, "rule_id" | "rule_version" | "action_id" | "action_type">,
+    run: Pick<EventActionRun, "rule_id" | "rule_version" | "action_id" | "action_type" | "source_auth_revision" | "is_imported">,
   ): { reason: string; sourceRevoked: boolean } | null {
+    if (event.is_imported || run.is_imported) {
+      return { reason: "Imported historical events cannot execute actions.", sourceRevoked: false };
+    }
     const source = this.deps.sources.get(event.source_id);
     if (!source) {
       return { reason: "Event source was deleted.", sourceRevoked: true };
     }
     if (!source.enabled) {
       return { reason: "Event source is disabled.", sourceRevoked: true };
+    }
+    if (run.source_auth_revision > 0 && run.source_auth_revision !== source.authorization_revision) {
+      return { reason: "Source authorization changed after this action was planned.", sourceRevoked: true };
+    }
+    if (event.source_auth_revision > 0 && event.source_auth_revision !== source.authorization_revision) {
+      return { reason: "Source authorization changed after this event was ingested.", sourceRevoked: true };
+    }
+    if (!isEventTypeAllowed(event.event_type, source.allowed_event_types)) {
+      return { reason: `Event type "${event.event_type}" is no longer permitted by this source.`, sourceRevoked: true };
     }
 
     if (run.rule_id !== null) {

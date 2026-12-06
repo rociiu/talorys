@@ -86,6 +86,7 @@ export const EVENT_LIMITS = {
   maxSources: 10,
   maxRules: 50,
   maxActionsPerRule: 5,
+  maxActionsPerEvent: 15,
   maxConditionDepth: 3,
   maxConditionsPerRule: 20,
   defaultSourceRateLimitPerMin: 30,
@@ -187,7 +188,9 @@ export interface EventSummary {
   last_error: string | null;
   scheduling_state: "needed" | "scheduled" | "not_needed";
   last_schedule_error: string | null;
+  source_auth_revision: number;
   plan_created_at: string | null;
+  plan_warning: string | null;
   ai_classification: EventAiClassification | null;
   matched_rules: EventMatchedRule[];
   action_summary: {
@@ -221,7 +224,9 @@ export interface TalorysEvent {
   last_error: string | null;
   scheduling_state: "needed" | "scheduled" | "not_needed";
   last_schedule_error: string | null;
+  source_auth_revision: number;
   plan_created_at: string | null;
+  plan_warning: string | null;
   ai_classification: EventAiClassification | null;
   matched_rules: EventMatchedRule[];
   is_test: boolean;

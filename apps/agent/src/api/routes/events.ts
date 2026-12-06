@@ -14,7 +14,6 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { BUILTIN_RULE_TEMPLATES } from "../../events/adapters/github";
 import { previewRule } from "../../events/rules";
-import { canManuallyRetryEvent } from "../../events/state";
 import type { AppEnv } from "../app";
 import { AppError, ValidationError } from "../errors";
 import { body, clientId, query } from "../middleware";
@@ -222,7 +221,9 @@ eventRoutes.delete("/events/rules/:id", (c) => {
 // ---------- Approvals ----------
 
 eventRoutes.get("/events/approvals", (c) => {
-  const approvals = c.env.agent.services.eventActionRunsRepo.listPendingApprovals(50);
+  const s = c.env.agent.services;
+  s.eventExecutor.expireStaleApprovalsAndReconcile();
+  const approvals = s.eventActionRunsRepo.listPendingApprovals(50);
   return c.json({ approvals });
 });
 
@@ -242,6 +243,7 @@ eventRoutes.post("/events/approvals/:runId/reject", (c) => {
 eventRoutes.get("/events", (c) => {
   const q = query(c, eventListQuerySchema);
   const s = c.env.agent.services;
+  s.eventExecutor.expireStaleApprovalsAndReconcile();
   const page = s.eventsRepo.list(q);
   return c.json({
     ...page,
@@ -267,6 +269,7 @@ eventRoutes.delete("/events", async (c) => {
 
 eventRoutes.get("/events/:id", (c) => {
   const s = c.env.agent.services;
+  s.eventExecutor.expireStaleApprovalsAndReconcile();
   const event = s.eventsRepo.require(c.req.param("id"));
   const actionRuns = s.eventActionRunsRepo.listForEvent(event.id);
   const taskIds = [...new Set(actionRuns.filter((r) => r.target_entity_type === "task" && r.target_entity_id).map((r) => r.target_entity_id!))];
@@ -296,21 +299,10 @@ eventRoutes.get("/events/:id", (c) => {
 
 eventRoutes.post("/events/:id/retry", async (c) => {
   const s = c.env.agent.services;
-  const existing = s.eventsRepo.require(c.req.param("id"));
-  if (existing.is_imported) {
-    throw new AppError("FORBIDDEN", "Imported historical events cannot be replayed.");
-  }
-  if (!canManuallyRetryEvent(existing.status, existing.is_imported)) {
-    throw new AppError("CONFLICT", `Only failed, partially failed, or cancelled events can be retried (current status: ${existing.status}).`);
-  }
-  const source = s.eventSourcesRepo.get(existing.source_id);
-  if (!source?.enabled) {
-    throw new ValidationError("Cannot retry this event because its source is disabled or deleted.");
-  }
-  s.eventsRepo.scheduleManualRetry(existing.id);
+  const event = s.eventExecutor.prepareManualRetry(c.req.param("id"));
   await s.eventDispatcher.processBatch();
   c.env.agent.refreshUnread();
-  return c.json({ event: s.eventsRepo.require(existing.id) });
+  return c.json({ event: s.eventsRepo.require(event.id) });
 });
 
 eventRoutes.delete("/events/:id", (c) => {

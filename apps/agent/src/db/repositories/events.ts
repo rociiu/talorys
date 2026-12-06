@@ -32,7 +32,9 @@ export interface EventRow {
   last_error: string | null;
   scheduling_state: "needed" | "scheduled" | "not_needed";
   last_schedule_error: string | null;
+  source_auth_revision: number;
   plan_created_at: string | null;
+  plan_warning: string | null;
   ai_classification: string | null;
   matched_rule_ids: string;
   is_test: number;
@@ -77,7 +79,9 @@ export function toEvent(row: EventRow): TalorysEvent {
     last_error: row.last_error,
     scheduling_state: row.scheduling_state ?? "not_needed",
     last_schedule_error: row.last_schedule_error ?? null,
+    source_auth_revision: row.source_auth_revision ?? 0,
     plan_created_at: row.plan_created_at ?? null,
+    plan_warning: row.plan_warning ?? null,
     ai_classification: parseJson<EventAiClassification | null>(row.ai_classification, null),
     matched_rules: parseJson<EventMatchedRule[]>(row.matched_rule_ids, []),
     is_test: row.is_test === 1,
@@ -107,7 +111,9 @@ function toSummary(row: EventSummaryRow): EventSummary {
     last_error: row.last_error,
     scheduling_state: row.scheduling_state ?? "not_needed",
     last_schedule_error: row.last_schedule_error ?? null,
+    source_auth_revision: row.source_auth_revision ?? 0,
     plan_created_at: row.plan_created_at ?? null,
+    plan_warning: row.plan_warning ?? null,
     ai_classification: parseJson<EventAiClassification | null>(row.ai_classification, null),
     matched_rules: parseJson<EventMatchedRule[]>(row.matched_rule_ids, []),
     action_summary: {
@@ -191,6 +197,7 @@ export class EventRepository {
     payload: Record<string, unknown>;
     occurred_at: string | null;
     status?: EventStatus;
+    source_auth_revision?: number;
     is_test?: boolean;
     retention_days?: number;
   }): { event: TalorysEvent; duplicate: boolean } {
@@ -204,8 +211,8 @@ export class EventRepository {
       `INSERT INTO tal_events (
         id, source_id, source_name, source_type, event_type, external_id,
         title, description, payload, occurred_at, received_at, processed_at,
-        status, attempts, scheduling_state, is_test, is_imported
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)
+        status, attempts, scheduling_state, source_auth_revision, is_test, is_imported
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0)
       ON CONFLICT(source_id, external_id) WHERE is_imported = 0 DO NOTHING`,
       id,
       input.source_id,
@@ -221,6 +228,7 @@ export class EventRepository {
       processedAt,
       status,
       schedulingState,
+      input.source_auth_revision ?? 0,
       input.is_test ? 1 : 0,
     );
     if (changes === 0) {
@@ -274,7 +282,7 @@ export class EventRepository {
         e.id, e.source_id, e.source_name, e.source_type, e.event_type, e.external_id,
         e.title, e.description, e.occurred_at, e.received_at, e.processed_at,
         e.status, e.attempts, e.next_attempt_at, e.lease_owner, e.lease_expires_at,
-        e.last_error, e.scheduling_state, e.last_schedule_error, e.plan_created_at,
+        e.last_error, e.scheduling_state, e.last_schedule_error, e.source_auth_revision, e.plan_created_at, e.plan_warning,
         e.ai_classification, e.matched_rule_ids, e.is_test, e.is_imported,
         (SELECT count(*) FROM tal_event_action_runs r WHERE r.event_id = e.id) AS action_total,
         (SELECT count(*) FROM tal_event_action_runs r WHERE r.event_id = e.id AND r.status = 'succeeded') AS action_succeeded,
@@ -450,14 +458,20 @@ export class EventRepository {
     );
   }
 
-  /** Marks that the event's stable execution plan has been persisted to `tal_event_action_runs`. */
-  markPlanCreated(id: string, matchedRules: EventMatchedRule[], expectedLeaseOwner: string): boolean {
+  /** Marks that the event's stable execution plan has been persisted to `tal_event_action_runs` (fenced and once-only). */
+  markPlanCreated(
+    id: string,
+    matchedRules: EventMatchedRule[],
+    expectedLeaseOwner: string,
+    planWarning: string | null = null,
+  ): boolean {
     return (
       this.db.run(
-        `UPDATE tal_events SET plan_created_at = coalesce(plan_created_at, ?), matched_rule_ids = ?
-         WHERE id = ? AND status = 'processing' AND lease_owner = ?`,
+        `UPDATE tal_events SET plan_created_at = ?, matched_rule_ids = ?, plan_warning = ?
+         WHERE id = ? AND status = 'processing' AND lease_owner = ? AND plan_created_at IS NULL AND is_imported = 0`,
         now(),
         JSON.stringify(matchedRules),
+        planWarning ? planWarning.slice(0, 500) : null,
         id,
         expectedLeaseOwner,
       ).changes > 0

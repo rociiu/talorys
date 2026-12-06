@@ -159,8 +159,14 @@ export class EventRuleRepository {
     const nextConditions = patch.conditions !== undefined ? patch.conditions : existing.conditions;
     const nextActions = patch.actions !== undefined ? patch.actions : existing.actions;
 
-    // Bump version whenever authorization-relevant fields change so stale retries cannot run old actions.
+    const nextEnabled = patch.enabled !== undefined ? patch.enabled : existing.enabled;
+    const nextAi = patch.ai_classification_enabled !== undefined ? patch.ai_classification_enabled : existing.ai_classification_enabled;
+
+    // Bump version whenever authorization-relevant fields change (including enable/disable and AI
+    // permission) so stale retries or disable/re-enable cycles cannot revive obsolete actions.
     const materiallyChanged =
+      nextEnabled !== existing.enabled ||
+      nextAi !== existing.ai_classification_enabled ||
       nextSourceId !== existing.source_id ||
       nextSourceType !== existing.source_type ||
       nextEventType !== existing.event_type ||

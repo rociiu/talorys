@@ -13,10 +13,14 @@ export function isTerminalEventStatus(status: EventStatus): boolean {
   return TERMINAL_STATUSES.has(status);
 }
 
-/** True when an owner may explicitly trigger a manual retry on an event. */
+/**
+ * True when an owner may attempt a manual retry on an event.
+ * Authorization cancellation is terminal: cancelled events cannot be manually retried to bypass revocation.
+ * Only failed or partially_failed live events with eligible authorized unfinished actions may retry.
+ */
 export function canManuallyRetryEvent(status: EventStatus, isImported: boolean): boolean {
   if (isImported) return false;
-  return status === "failed" || status === "partially_failed" || status === "cancelled";
+  return status === "failed" || status === "partially_failed";
 }
 
 /**

@@ -262,44 +262,61 @@ export class EventActionRunRepository {
   }
 
   /**
-   * Cancels ALL unfinished actions (pending, running, AND awaiting_approval) for a disabled or deleted source.
-   * Preserves historical `succeeded` runs. Returns affected event IDs for status reconciliation.
+   * Cancels ALL unfinished/retryable actions (`pending`, `running`, `awaiting_approval`, AND `failed`)
+   * for a disabled, deleted, or re-authorized source. Preserves historical `succeeded` runs and retains
+   * prior failure context when cancelling a failed run. Returns affected event IDs for reconciliation.
    */
-  cancelUnfinishedForSource(sourceId: string, reason: string): { count: number; eventIds: string[] } {
+  cancelUnfinishedForSource(
+    sourceId: string,
+    reason: string,
+    opts: { belowAuthRevision?: number } = {},
+  ): { count: number; eventIds: string[] } {
+    const revClause = opts.belowAuthRevision !== undefined ? ` AND r.source_auth_revision < ?` : "";
+    const params: unknown[] = opts.belowAuthRevision !== undefined ? [sourceId, opts.belowAuthRevision] : [sourceId];
     const affected = this.db.all<{ event_id: string }>(
       `SELECT DISTINCT r.event_id FROM tal_event_action_runs r
        JOIN tal_events e ON e.id = r.event_id
-       WHERE e.source_id = ? AND r.is_imported = 0 AND r.status IN ('pending', 'running', 'awaiting_approval')`,
-      sourceId,
+       WHERE e.source_id = ? AND r.is_imported = 0 AND r.status IN ('pending', 'running', 'awaiting_approval', 'failed')${revClause}`,
+      ...params,
     );
     if (affected.length === 0) return { count: 0, eventIds: [] };
+    const shortReason = reason.slice(0, 500);
+    const updateRevClause = opts.belowAuthRevision !== undefined ? ` AND source_auth_revision < ?` : "";
+    const updateParams: unknown[] = opts.belowAuthRevision !== undefined ? [sourceId, opts.belowAuthRevision] : [sourceId];
     const { changes } = this.db.run(
       `UPDATE tal_event_action_runs
-       SET status = 'cancelled', error = ?, finished_at = ?
-       WHERE is_imported = 0 AND status IN ('pending', 'running', 'awaiting_approval')
-         AND event_id IN (SELECT id FROM tal_events WHERE source_id = ?)`,
-      reason.slice(0, 500),
+       SET status = 'cancelled',
+           error = CASE WHEN status = 'failed' AND error IS NOT NULL THEN substr(error || ' (Revoked: ' || ? || ')', 1, 1000) ELSE ? END,
+           finished_at = ?
+       WHERE is_imported = 0 AND status IN ('pending', 'running', 'awaiting_approval', 'failed')
+         AND event_id IN (SELECT id FROM tal_events WHERE source_id = ?)${updateRevClause}`,
+      shortReason,
+      shortReason,
       now(),
-      sourceId,
+      ...updateParams,
     );
     return { count: changes, eventIds: affected.map((a) => a.event_id) };
   }
 
-  /** Cancels AI-generated approvals (`rule_id IS NULL`) when AI classification is turned off for a source. */
+  /** Cancels AI-generated approvals and failed AI runs (`rule_id IS NULL`) when AI classification is disabled for a source. */
   cancelAiApprovalsForSource(sourceId: string, reason: string): { count: number; eventIds: string[] } {
     const affected = this.db.all<{ event_id: string }>(
       `SELECT DISTINCT r.event_id FROM tal_event_action_runs r
        JOIN tal_events e ON e.id = r.event_id
-       WHERE e.source_id = ? AND r.rule_id IS NULL AND r.is_imported = 0 AND r.status IN ('pending', 'awaiting_approval')`,
+       WHERE e.source_id = ? AND r.rule_id IS NULL AND r.is_imported = 0 AND r.status IN ('pending', 'running', 'awaiting_approval', 'failed')`,
       sourceId,
     );
     if (affected.length === 0) return { count: 0, eventIds: [] };
+    const shortReason = reason.slice(0, 500);
     const { changes } = this.db.run(
       `UPDATE tal_event_action_runs
-       SET status = 'cancelled', error = ?, finished_at = ?
-       WHERE rule_id IS NULL AND is_imported = 0 AND status IN ('pending', 'awaiting_approval')
+       SET status = 'cancelled',
+           error = CASE WHEN status = 'failed' AND error IS NOT NULL THEN substr(error || ' (Revoked: ' || ? || ')', 1, 1000) ELSE ? END,
+           finished_at = ?
+       WHERE rule_id IS NULL AND is_imported = 0 AND status IN ('pending', 'running', 'awaiting_approval', 'failed')
          AND event_id IN (SELECT id FROM tal_events WHERE source_id = ?)`,
-      reason.slice(0, 500),
+      shortReason,
+      shortReason,
       now(),
       sourceId,
     );
@@ -307,8 +324,9 @@ export class EventActionRunRepository {
   }
 
   /**
-   * Cancels unfinished actions and approvals for a disabled, deleted, or materially edited rule.
-   * Preserves completed `succeeded` runs. Returns affected event IDs for reconciliation.
+   * Cancels unfinished/retryable actions and approvals (`pending`, `running`, `awaiting_approval`, AND `failed`)
+   * for a disabled, deleted, or materially edited rule. Preserves completed `succeeded` runs and retains prior
+   * failure details when cancelling failed runs. Returns affected event IDs for reconciliation.
    */
   cancelUnfinishedForRule(
     ruleId: string,
@@ -319,19 +337,39 @@ export class EventActionRunRepository {
     const params: unknown[] = opts.belowVersion !== undefined ? [ruleId, opts.belowVersion] : [ruleId];
     const affected = this.db.all<{ event_id: string }>(
       `SELECT DISTINCT event_id FROM tal_event_action_runs
-       WHERE rule_id = ? AND is_imported = 0 AND status IN ('pending', 'awaiting_approval')${versionClause}`,
+       WHERE rule_id = ? AND is_imported = 0 AND status IN ('pending', 'running', 'awaiting_approval', 'failed')${versionClause}`,
       ...params,
     );
     if (affected.length === 0) return { count: 0, eventIds: [] };
+    const shortReason = reason.slice(0, 500);
     const { changes } = this.db.run(
       `UPDATE tal_event_action_runs
-       SET status = 'cancelled', error = ?, finished_at = ?
-       WHERE rule_id = ? AND is_imported = 0 AND status IN ('pending', 'awaiting_approval')${versionClause}`,
-      reason.slice(0, 500),
+       SET status = 'cancelled',
+           error = CASE WHEN status = 'failed' AND error IS NOT NULL THEN substr(error || ' (Revoked: ' || ? || ')', 1, 1000) ELSE ? END,
+           finished_at = ?
+       WHERE rule_id = ? AND is_imported = 0 AND status IN ('pending', 'running', 'awaiting_approval', 'failed')${versionClause}`,
+      shortReason,
+      shortReason,
       now(),
       ...params,
     );
     return { count: changes, eventIds: affected.map((a) => a.event_id) };
+  }
+
+  /**
+   * Marks any remaining unexecuted planned runs for an event as terminal `skipped` once an
+   * `ignore_event` action terminates execution, so terminal events never retain pending actions.
+   */
+  skipRemainingAfterIgnore(eventId: string, ignoreRunId: string, reason = "Skipped because an earlier ignore_event action stopped execution."): number {
+    return this.db.run(
+      `UPDATE tal_event_action_runs
+       SET status = 'skipped', error = ?, finished_at = ?
+       WHERE event_id = ? AND id != ? AND is_imported = 0 AND status = 'pending'`,
+      reason.slice(0, 500),
+      now(),
+      eventId,
+      ignoreRunId,
+    ).changes;
   }
 
   /** Cancels expired awaiting_approval runs and returns affected event IDs. */
