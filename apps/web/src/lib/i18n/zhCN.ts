@@ -360,6 +360,8 @@ export const zhCN = {
   "events.detailAttempts": "尝试次数",
   "events.detailError": "最近错误",
   "events.detailScheduleError": "调度错误",
+  "events.detailPlanWarning": "操作执行上限",
+  "events.actionLimitBadge": "操作上限",
   "events.detailPayload": "标准化载荷",
   "events.detailMatchedRules": "匹配的规则",
   "events.detailNoMatchedRules": "没有规则匹配此事件。",

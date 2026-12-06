@@ -151,7 +151,7 @@ export class EventIngestionService {
     return this.deps.db.transaction(() => {
       const updated = this.deps.sources.update(id, patch);
 
-      // Disabling a source immediately cancels pending, running, AND awaiting_approval actions.
+      // Disabling a source immediately cancels unprocessed events AND all unfinished/failed runs.
       if (patch.enabled === false && existing.enabled) {
         const cancelledEvents = this.deps.events.cancelUnprocessedForSource(id, "Event source was disabled by owner.");
         const cancelledRuns = this.deps.actionRuns.cancelUnfinishedForSource(id, "Event source was disabled by owner.");
@@ -161,10 +161,21 @@ export class EventIngestionService {
           "event_source.disabled",
           `Disabled event source “${updated.name}”${cancelledEvents > 0 || cancelledRuns.count > 0 ? ` (cancelled ${cancelledEvents} event(s), ${cancelledRuns.count} action(s))` : ""}`,
         );
-      } else if (patch.ai_classification_enabled === false && existing.ai_classification_enabled) {
-        // Turning off AI classification invalidates outstanding AI-generated approvals for this source.
-        const cancelledAi = this.deps.actionRuns.cancelAiApprovalsForSource(id, "AI classification was disabled for this source.");
-        this.deps.executor.reconcileEventStatuses(cancelledAi.eventIds);
+      } else if (updated.authorization_revision > existing.authorization_revision) {
+        // Any source authorization change (allowed event types, AI permission, or re-enable)
+        // invalidates unfinished/failed actions planned under earlier authorization revisions.
+        const reason =
+          patch.allowed_event_types !== undefined &&
+          JSON.stringify(patch.allowed_event_types) !== JSON.stringify(existing.allowed_event_types)
+            ? "Source allowed event types changed after this action was planned."
+            : patch.ai_classification_enabled !== undefined &&
+                patch.ai_classification_enabled !== existing.ai_classification_enabled
+              ? "Source AI classification permission changed after this action was planned."
+              : "Source authorization changed after this action was planned.";
+        const cancelledRuns = this.deps.actionRuns.cancelUnfinishedForSource(id, reason, {
+          belowAuthRevision: updated.authorization_revision,
+        });
+        this.deps.executor.reconcileEventStatuses(cancelledRuns.eventIds);
       }
 
       return updated;
@@ -275,6 +286,7 @@ export class EventIngestionService {
         description: sample.description,
         payload: sample.payload,
         occurred_at: now(),
+        source_auth_revision: current.authorization_revision,
         is_test: true,
         retention_days: current.retention_days,
       });
@@ -288,7 +300,7 @@ export class EventIngestionService {
       return inserted;
     });
 
-    await this.scheduleAcceptedEvent(event.id);
+    await this.reconcileScheduleForEvent(event.id);
     return { event: this.deps.events.require(event.id) };
   }
 
@@ -427,6 +439,7 @@ export class EventIngestionService {
         description: normalized.description,
         payload: normalized.payload,
         occurred_at: normalized.occurred_at,
+        source_auth_revision: current.authorization_revision,
         retention_days: current.retention_days,
       });
 
@@ -454,9 +467,11 @@ export class EventIngestionService {
 
     if (commitOutcome.kind === "duplicate_live") {
       const ev = commitOutcome.event;
-      // Recover missing scheduling if this duplicate corresponds to an unfinished/unscheduled event!
-      if (!isTerminalEventStatus(ev.status) && ev.status !== "awaiting_approval" && ev.scheduling_state === "needed") {
-        await this.scheduleAcceptedEvent(ev.id);
+      // Treat persisted scheduling_state as metadata only: for any non-terminal event that requires
+      // dispatcher execution, reconcile actual SDK schedule availability (recovering missing alarms
+      // even when marked 'scheduled' while preserving retry backoff and existing earlier alarms).
+      if (!isTerminalEventStatus(ev.status) && ev.status !== "awaiting_approval") {
+        await this.reconcileScheduleForEvent(ev.id);
       }
       return {
         accepted: true,
@@ -468,7 +483,7 @@ export class EventIngestionService {
 
     // 8. Newly persisted event: arm coalesced dispatcher; if scheduling fails, report retryable 503
     //    while keeping the event safely persisted (duplicate retry will recover scheduling!).
-    await this.scheduleAcceptedEvent(commitOutcome.event.id);
+    await this.reconcileScheduleForEvent(commitOutcome.event.id);
     this.deps.dispatcher.maybeRunRetention();
 
     return {
@@ -495,14 +510,14 @@ export class EventIngestionService {
   }
 
   /**
-   * Ensures the coalesced dispatcher schedule is created for an accepted event.
-   * On failure, persists `last_schedule_error` and throws a retryable 503 so clients never
-   * receive a false 202 "scheduled" confirmation while the event remains durably stored.
+   * Reconciles the single authoritative coalesced dispatcher schedule against actual SDK alarms
+   * via `EventDispatcher.reconcileScheduling()` (respecting retry backoff and existing alarms).
+   * On failure, persists `last_schedule_error` and throws retryable 503 so clients never receive
+   * a false confirmation while the event remains durably persisted.
    */
-  private async scheduleAcceptedEvent(eventId: string): Promise<void> {
+  private async reconcileScheduleForEvent(eventId: string): Promise<void> {
     try {
-      await this.deps.dispatcher.ensureScheduled(new Date(Date.now() + 250));
-      this.deps.events.markScheduled(eventId);
+      await this.deps.dispatcher.reconcileScheduling();
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       this.deps.events.markScheduleFailed(eventId, msg);
@@ -591,6 +606,7 @@ export class EventIngestionService {
   // ---------- Overview & Stats ----------
 
   stats(): EventStatsOverview {
+    this.deps.executor.expireStaleApprovalsAndReconcile();
     const day = UsageService.day();
     const row = this.deps.db.one<{ accepted_events: number; ai_classifications: number }>(
       `SELECT accepted_events, ai_classifications FROM tal_event_daily_counts WHERE day = ?`,

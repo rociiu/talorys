@@ -16,8 +16,14 @@ export function EventDetailDialog({ eventId, onClose }: { eventId: string | null
   const detail = useEventDetail(eventId);
 
   const retry = useApiMutation(() => api(`/events/${eventId}/retry`, { method: "POST", body: {} }), {
-    invalidate: [keys.events, keys.eventStats, keys.today, keys.notifications, ...taskDataKeys],
+    invalidate: [keys.events, keys.eventStats, keys.eventApprovals, keys.today, keys.notifications, ...taskDataKeys],
     success: t("events.retried"),
+    onError: () => {
+      void qc.invalidateQueries({ queryKey: keys.events });
+      void qc.invalidateQueries({ queryKey: keys.eventStats });
+      void qc.invalidateQueries({ queryKey: keys.eventApprovals });
+      if (eventId) void qc.invalidateQueries({ queryKey: keys.eventDetail(eventId) });
+    },
   });
 
   const remove = useApiMutation(() => api(`/events/${eventId}`, { method: "DELETE" }), {
@@ -44,7 +50,7 @@ export function EventDetailDialog({ eventId, onClose }: { eventId: string | null
 
   const data = detail.data;
   const ev = data?.event;
-  const canRetry = !!ev && !ev.is_imported && (ev.status === "failed" || ev.status === "partially_failed" || ev.status === "cancelled");
+  const canRetry = !!ev && !ev.is_imported && (ev.status === "failed" || ev.status === "partially_failed");
 
   return (
     <Dialog
@@ -94,6 +100,13 @@ export function EventDetailDialog({ eventId, onClose }: { eventId: string | null
             <div role="alert" className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">
               <span className="font-semibold">{t("events.detailError")}: </span>
               {ev.last_error}
+            </div>
+          )}
+
+          {ev.plan_warning && (
+            <div role="alert" className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-fg">
+              <span className="font-semibold">{t("events.detailPlanWarning")}: </span>
+              {ev.plan_warning}
             </div>
           )}
 

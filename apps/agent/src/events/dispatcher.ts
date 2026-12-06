@@ -9,7 +9,7 @@ import type { SettingsService } from "../services/settings";
 import { type ActivityLog, UsageService } from "../services/usage";
 import type { EventActionExecutor } from "./actions";
 import type { EventClassifier } from "./classifier";
-import { matchesEventTypePattern } from "./normalization";
+import { isEventTypeAllowed, matchesEventTypePattern } from "./normalization";
 import type { EventRetentionService } from "./retention";
 import { matchRule } from "./rules";
 import { computeAggregateEventStatus } from "./state";
@@ -66,6 +66,14 @@ export interface DispatchBatchResult {
   remaining: boolean;
 }
 
+/** Internal sentinel thrown inside `db.transaction` to force a full SQLite rollback on fenced plan abort. */
+class PlanAbortError extends Error {
+  constructor(readonly status: TalorysEvent["status"]) {
+    super("Execution plan aborted due to stale claim or revoked authorization.");
+    this.name = "PlanAbortError";
+  }
+}
+
 /**
  * Persistent, serialized, failure-isolated Durable Object event dispatcher.
  * - Claims and processes ONE event at a time with a unique per-claim fencing token
@@ -85,6 +93,8 @@ export class EventDispatcher {
   private readonly lastFailureNotifyAt = new Map<string, number>();
   /** Optional test hook for deterministic failure injection during event processing. */
   onBeforeProcessEvent?: (event: TalorysEvent) => Promise<void> | void;
+  /** Optional test hook invoked inside `persistExecutionPlan` right before `markPlanCreated`. */
+  onBeforeMarkPlanCreated?: (eventId: string) => void;
 
   constructor(private readonly deps: DispatcherDeps) {}
 
@@ -287,7 +297,7 @@ export class EventDispatcher {
   private async processOneIsolated(event: TalorysEvent, claimToken: string): Promise<TalorysEvent["status"]> {
     if (this.onBeforeProcessEvent) await this.onBeforeProcessEvent(event);
 
-    // 1. Re-verify source authorization before touching rules or AI.
+    // 1. Re-verify authoritative source enablement, authorization revision, and allowed event types.
     const source = this.deps.sources.get(event.source_id);
     if (!source?.enabled) {
       this.deps.events.updateProcessingOutcome(
@@ -301,7 +311,32 @@ export class EventDispatcher {
       );
       return "cancelled";
     }
+    if (event.source_auth_revision > 0 && event.source_auth_revision !== source.authorization_revision) {
+      this.deps.events.updateProcessingOutcome(
+        event.id,
+        {
+          status: "cancelled",
+          processed_at: new Date().toISOString(),
+          last_error: "Source authorization changed after this event was ingested.",
+        },
+        claimToken,
+      );
+      return "cancelled";
+    }
+    if (!isEventTypeAllowed(event.event_type, source.allowed_event_types)) {
+      this.deps.events.updateProcessingOutcome(
+        event.id,
+        {
+          status: "cancelled",
+          processed_at: new Date().toISOString(),
+          last_error: `Event type "${event.event_type}" is no longer permitted by this source.`,
+        },
+        claimToken,
+      );
+      return "cancelled";
+    }
 
+    const capturedAuthRev = source.authorization_revision;
     let currentEvent = event;
 
     // 2. Build & persist stable execution plan ONCE before any irreversible action runs.
@@ -322,15 +357,22 @@ export class EventDispatcher {
 
       if (!currentEvent.ai_classification && aiPermittedBefore) {
         const classification = await this.deps.classifier.classify(currentEvent);
-        // Revalidate source & AI permission after asynchronous inference returns!
+        // Revalidate authoritative source, claim, authorization revision (catches disable+re-enable!),
+        // allowed event types, and AI permission after asynchronous inference returns.
         const freshSource = this.deps.sources.get(currentEvent.source_id);
-        if (!freshSource?.enabled) {
+        if (
+          !freshSource?.enabled ||
+          freshSource.authorization_revision !== capturedAuthRev ||
+          !isEventTypeAllowed(currentEvent.event_type, freshSource.allowed_event_types)
+        ) {
           this.deps.events.updateProcessingOutcome(
             currentEvent.id,
             {
               status: "cancelled",
               processed_at: new Date().toISOString(),
-              last_error: "Event source was disabled or deleted during AI classification.",
+              last_error: !freshSource?.enabled
+                ? "Event source was disabled or deleted during AI classification."
+                : "Source authorization changed during AI classification.",
             },
             claimToken,
           );
@@ -354,8 +396,8 @@ export class EventDispatcher {
         }
       }
 
-      // Persist the entire execution plan in one synchronous SQLite transaction BEFORE side effects.
-      const planned = this.persistExecutionPlan(currentEvent, claimToken);
+      // Persist the entire execution plan atomically with strict claim + auth fencing BEFORE side effects.
+      const planned = this.persistExecutionPlan(currentEvent, claimToken, capturedAuthRev);
       if (!planned) {
         return this.deps.events.get(currentEvent.id)?.status ?? "cancelled";
       }
@@ -379,13 +421,12 @@ export class EventDispatcher {
     }
 
     let anyRetryableError: string | null = null;
-    let explicitlyIgnored = false;
     const touchedRuleResults = new Map<string, { failed: string | null; awaiting: boolean; succeeded: boolean }>();
 
     for (const run of plannedRuns) {
       if (run.status === "succeeded") {
         if (run.action_type === "ignore_event") {
-          explicitlyIgnored = true;
+          this.deps.actionRuns.skipRemainingAfterIgnore(currentEvent.id, run.id);
           break;
         }
         continue;
@@ -404,19 +445,16 @@ export class EventDispatcher {
       }
 
       if (outcome.sourceRevoked) {
-        this.deps.events.updateProcessingOutcome(
-          currentEvent.id,
-          {
-            status: "cancelled",
-            processed_at: new Date().toISOString(),
-            last_error: outcome.run.error ?? "Event source was disabled during processing.",
-          },
-          claimToken,
+        // Cancel remaining unfinished runs for this event while preserving any already-succeeded effects.
+        this.deps.actionRuns.cancelUnfinishedForSource(
+          currentEvent.source_id,
+          outcome.run.error ?? "Source authorization changed during processing.",
         );
-        return "cancelled";
+        break;
       }
       if (outcome.ignored) {
-        explicitlyIgnored = true;
+        // Terminal ignore stops subsequent automatic actions and marks remaining pending runs `skipped`.
+        this.deps.actionRuns.skipRemainingAfterIgnore(currentEvent.id, run.id);
         break;
       }
       if (outcome.run.status === "failed" && outcome.retryable) {
@@ -433,16 +471,6 @@ export class EventDispatcher {
     // 4. Compute authoritative aggregate event status via centralized state machine.
     const latestRuns = this.deps.actionRuns.listForEvent(currentEvent.id);
     const nowIso = new Date().toISOString();
-
-    if (explicitlyIgnored) {
-      this.deps.events.updateProcessingOutcome(
-        currentEvent.id,
-        { status: "ignored", processed_at: nowIso, last_error: null },
-        claimToken,
-      );
-      this.deps.sources.recordDelivery(source.id, "healthy", null);
-      return "ignored";
-    }
 
     if (anyRetryableError && currentEvent.attempts < EVENT_LIMITS.maxProcessingAttempts) {
       const baseDelay =
@@ -485,86 +513,141 @@ export class EventDispatcher {
   }
 
   /**
-   * Builds and persists the event's stable execution plan inside one synchronous SQLite transaction
-   * BEFORE any side effect runs. Uses stable `eventId:ruleId:actionId` keys (independent of rule version).
+   * Builds and persists the event's stable execution plan inside one atomic, claim-fenced SQLite
+   * transaction BEFORE any side effect runs. Any stale claim, revoked authorization, or failed
+   * `markPlanCreated` aborts via `PlanAbortError` so the entire transaction rolls back cleanly
+   * with zero orphaned `tal_event_action_runs` records.
    */
-  private persistExecutionPlan(event: TalorysEvent, claimToken: string): boolean {
-    return this.deps.db.transaction(() => {
-      const source = this.deps.sources.get(event.source_id);
-      if (!source?.enabled) {
-        this.deps.events.updateProcessingOutcome(
-          event.id,
-          {
-            status: "cancelled",
-            processed_at: new Date().toISOString(),
-            last_error: source ? "Event source is disabled." : "Event source was deleted.",
-          },
-          claimToken,
-        );
-        return false;
-      }
-
-      const enabledRules = this.deps.rules.listEnabled();
-      const matchedRules: EventMatchedRule[] = [];
-      const maxActionsPerEvent = EVENT_LIMITS.maxActionsPerRule * 3;
-      let plannedCount = 0;
-
-      for (const rule of enabledRules) {
-        const { matched } = matchRule(rule, event);
-        if (!matched) continue;
-        matchedRules.push({ rule_id: rule.id, rule_name: rule.name, rule_version: rule.version });
-
-        for (const action of rule.actions) {
-          if (plannedCount >= maxActionsPerEvent) break;
-          plannedCount++;
-          // Stable execution identity: independent of rule version so rule edits never duplicate completed actions.
-          const idempotencyKey = `${event.id}:${rule.id}:${action.id}`;
-          this.deps.actionRuns.ensureRun({
-            event_id: event.id,
-            rule_id: rule.id,
-            rule_name: rule.name,
-            rule_version: rule.version,
-            action_id: action.id,
-            action_type: action.type,
-            action_config: action,
-            source_auth_revision: source.authorization_revision,
-            status: "pending",
-            idempotency_key: idempotencyKey,
-          });
-          if (action.type === "ignore_event") break;
-        }
-      }
-
-      // If no deterministic rule matched and AI suggested a reviewable action, persist an approval request.
-      if (matchedRules.length === 0 && event.ai_classification) {
-        const ai = event.ai_classification;
+  private persistExecutionPlan(event: TalorysEvent, claimToken: string, expectedSourceAuthRev: number): boolean {
+    try {
+      return this.deps.db.transaction(() => {
+        // 1. Re-validate event existence, non-imported flag, active processing claim, and once-only plan guard.
+        const freshEvent = this.deps.events.getRow(event.id);
         if (
-          (ai.suggested_action === "create_task" ||
-            ai.suggested_action === "create_note" ||
-            ai.suggested_action === "send_notification" ||
-            ai.suggested_action === "propose_memory") &&
-          source.ai_classification_enabled
+          !freshEvent ||
+          freshEvent.is_imported === 1 ||
+          freshEvent.status !== "processing" ||
+          freshEvent.lease_owner !== claimToken ||
+          freshEvent.plan_created_at !== null
         ) {
-          const preview = this.deps.executor.buildAiSuggestionPreview(event, ai.suggested_action, ai.summary);
-          const expiresAt = new Date(Date.now() + EVENT_LIMITS.approvalExpiryMs).toISOString();
-          this.deps.actionRuns.ensureRun({
-            event_id: event.id,
-            rule_id: null,
-            rule_name: "AI suggestion",
-            rule_version: 0,
-            action_id: `ai-${ai.suggested_action}`,
-            action_type: ai.suggested_action,
-            source_auth_revision: source.authorization_revision,
-            approval_expires_at: expiresAt,
-            status: "awaiting_approval",
-            idempotency_key: `${event.id}:ai:${ai.suggested_action}`,
-            rendered_preview: preview,
-          });
+          throw new PlanAbortError(freshEvent?.status ?? "cancelled");
         }
-      }
 
-      return this.deps.events.markPlanCreated(event.id, matchedRules, claimToken);
-    });
+        // 2. Re-validate authoritative source enablement, authorization revision, and allowed event types.
+        const source = this.deps.sources.get(event.source_id);
+        if (
+          !source?.enabled ||
+          source.authorization_revision !== expectedSourceAuthRev ||
+          !isEventTypeAllowed(event.event_type, source.allowed_event_types)
+        ) {
+          this.deps.events.updateProcessingOutcome(
+            event.id,
+            {
+              status: "cancelled",
+              processed_at: new Date().toISOString(),
+              last_error: !source
+                ? "Event source was deleted."
+                : !source.enabled
+                  ? "Event source is disabled."
+                  : "Source authorization changed before execution plan was created.",
+            },
+            claimToken,
+          );
+          return false;
+        }
+
+        // 3. Construct deterministic execution plan, stopping immediately on unconditional `ignore_event`
+        //    and tracking any omitted excess actions when `maxActionsPerEvent` is reached.
+        const enabledRules = this.deps.rules.listEnabled();
+        const matchedRules: EventMatchedRule[] = [];
+        const maxActionsPerEvent = EVENT_LIMITS.maxActionsPerEvent;
+        let plannedCount = 0;
+        let omittedActions = 0;
+        let stoppedByIgnore = false;
+
+        for (const rule of enabledRules) {
+          if (stoppedByIgnore) break;
+          const { matched } = matchRule(rule, event);
+          if (!matched) continue;
+          matchedRules.push({ rule_id: rule.id, rule_name: rule.name, rule_version: rule.version });
+
+          for (const action of rule.actions) {
+            if (plannedCount >= maxActionsPerEvent) {
+              omittedActions++;
+              continue;
+            }
+            plannedCount++;
+            // Stable execution identity: independent of rule version so rule edits never duplicate completed actions.
+            const idempotencyKey = `${event.id}:${rule.id}:${action.id}`;
+            this.deps.actionRuns.ensureRun({
+              event_id: event.id,
+              rule_id: rule.id,
+              rule_name: rule.name,
+              rule_version: rule.version,
+              action_id: action.id,
+              action_type: action.type,
+              action_config: action,
+              source_auth_revision: source.authorization_revision,
+              status: "pending",
+              idempotency_key: idempotencyKey,
+            });
+            if (action.type === "ignore_event") {
+              stoppedByIgnore = true;
+              break;
+            }
+          }
+        }
+
+        // 4. If no deterministic rule matched and AI suggested a reviewable action, persist an approval request.
+        if (matchedRules.length === 0 && event.ai_classification) {
+          const ai = event.ai_classification;
+          if (
+            (ai.suggested_action === "create_task" ||
+              ai.suggested_action === "create_note" ||
+              ai.suggested_action === "send_notification" ||
+              ai.suggested_action === "propose_memory") &&
+            source.ai_classification_enabled
+          ) {
+            const preview = this.deps.executor.buildAiSuggestionPreview(event, ai.suggested_action, ai.summary);
+            const expiresAt = new Date(Date.now() + EVENT_LIMITS.approvalExpiryMs).toISOString();
+            this.deps.actionRuns.ensureRun({
+              event_id: event.id,
+              rule_id: null,
+              rule_name: "AI suggestion",
+              rule_version: 0,
+              action_id: `ai-${ai.suggested_action}`,
+              action_type: ai.suggested_action,
+              source_auth_revision: source.authorization_revision,
+              approval_expires_at: expiresAt,
+              status: "awaiting_approval",
+              idempotency_key: `${event.id}:ai:${ai.suggested_action}`,
+              rendered_preview: preview,
+            });
+          }
+        }
+
+        const planWarning =
+          omittedActions > 0
+            ? `Action limit (${maxActionsPerEvent}) reached; ${omittedActions} additional action${omittedActions === 1 ? "" : "s"} omitted.`
+            : null;
+
+        this.onBeforeMarkPlanCreated?.(event.id);
+
+        const marked = this.deps.events.markPlanCreated(event.id, matchedRules, claimToken, planWarning);
+        if (!marked) {
+          // Force full SQLite rollback so zero orphaned action runs survive a failed/stale markPlanCreated!
+          throw new PlanAbortError(this.deps.events.get(event.id)?.status ?? "cancelled");
+        }
+
+        if (planWarning) {
+          this.deps.activity.record("event.action_limit_reached", `${event.title.slice(0, 80)}: ${planWarning}`);
+        }
+        return true;
+      });
+    } catch (error) {
+      if (error instanceof PlanAbortError) return false;
+      throw error;
+    }
   }
 
   /** Isolates unexpected exceptions to the failing event, bounded by maxProcessingAttempts. */

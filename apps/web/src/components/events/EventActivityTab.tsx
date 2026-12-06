@@ -43,8 +43,13 @@ export function EventActivityTab({ onGoToSources }: { onGoToSources: () => void 
   });
 
   const retry = useApiMutation((id: string) => api(`/events/${id}/retry`, { method: "POST", body: {} }), {
-    invalidate: [keys.events, keys.eventStats, keys.today, keys.notifications, ...taskDataKeys],
+    invalidate: [keys.events, keys.eventStats, keys.eventApprovals, keys.today, keys.notifications, ...taskDataKeys],
     success: t("events.retried"),
+    onError: () => {
+      void qc.invalidateQueries({ queryKey: keys.events });
+      void qc.invalidateQueries({ queryKey: keys.eventStats });
+      void qc.invalidateQueries({ queryKey: keys.eventApprovals });
+    },
   });
 
   const remove = useApiMutation((id: string) => api(`/events/${id}`, { method: "DELETE" }), {
@@ -281,13 +286,14 @@ function EventRow({
 }) {
   const i18n = useI18n();
   const { t } = i18n;
-  const canRetry = !event.is_imported && (event.status === "failed" || event.status === "partially_failed" || event.status === "cancelled");
+  const canRetry = !event.is_imported && (event.status === "failed" || event.status === "partially_failed");
   return (
     <li className="flex flex-wrap items-start gap-3 px-4 py-3 hover:bg-subtle/60 sm:flex-nowrap">
       <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left">
         <div className="flex flex-wrap items-center gap-2">
           <span className="truncate text-sm font-medium text-fg">{event.title}</span>
           <EventStatusBadge status={event.status} />
+          {event.plan_warning && <Badge tone="warning">{t("events.actionLimitBadge")}</Badge>}
           {event.is_test && <Badge tone="accent">{t("events.testBadge")}</Badge>}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-fg-subtle">

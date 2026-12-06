@@ -368,6 +368,8 @@ export const en = {
   "events.detailAttempts": "Attempts",
   "events.detailError": "Last error",
   "events.detailScheduleError": "Scheduling error",
+  "events.detailPlanWarning": "Action execution limit",
+  "events.actionLimitBadge": "Action limit",
   "events.detailPayload": "Normalized payload",
   "events.detailMatchedRules": "Matched rules",
   "events.detailNoMatchedRules": "No rules matched this event.",

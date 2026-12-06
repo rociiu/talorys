@@ -360,6 +360,8 @@ export const zhTW = {
   "events.detailAttempts": "嘗試次數",
   "events.detailError": "最近錯誤",
   "events.detailScheduleError": "排程錯誤",
+  "events.detailPlanWarning": "操作執行上限",
+  "events.actionLimitBadge": "操作上限",
   "events.detailPayload": "標準化內容",
   "events.detailMatchedRules": "符合的規則",
   "events.detailNoMatchedRules": "沒有規則符合此事件。",

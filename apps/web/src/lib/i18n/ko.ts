@@ -361,6 +361,8 @@ export const ko = {
   "events.detailAttempts": "시도 횟수",
   "events.detailError": "최근 오류",
   "events.detailScheduleError": "예약 오류",
+  "events.detailPlanWarning": "작업 실행 한도",
+  "events.actionLimitBadge": "작업 한도",
   "events.detailPayload": "정규화된 페이로드",
   "events.detailMatchedRules": "일치한 규칙",
   "events.detailNoMatchedRules": "이 이벤트와 일치한 규칙이 없습니다.",
