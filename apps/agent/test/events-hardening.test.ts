@@ -245,13 +245,12 @@ describe("P1 #4 — Pending approvals & source/rule/AI revocation", () => {
     );
     expect(memCount).toBe(1);
 
-    // Reject approval then retry event -> rejected approval must NOT be recreated
+    // Reject approval -> event is cancelled; manual retry MUST be rejected (409) because cancellation is terminal
     const dRej = await ingestAndProcess(c3.src.source.id, c3.src.credential, "Reject then retry");
     const rejRunId = dRej.action_runs[0]!.id;
     expect((await owner.call(`/api/events/approvals/${rejRunId}/reject`, { method: "POST", body: {} })).status).toBe(200);
-    // Mark event cancelled and manually retry
     const retryRes = await owner.call(`/api/events/${dRej.event.id}/retry`, { method: "POST", body: {} });
-    expect(retryRes.status).toBe(200);
+    expect(retryRes.status).toBe(409);
     const dRejAfter = await owner.json<{ action_runs: Array<{ id: string; status: string }> }>(`/api/events/${dRej.event.id}`);
     expect(dRejAfter.action_runs).toHaveLength(1);
     expect(dRejAfter.action_runs[0]!.status).toBe("cancelled");
@@ -648,9 +647,9 @@ describe("P1 #8 & P2 #15 — Stable execution plans, rule edits during retries &
       },
     });
 
-    // Manually retry the partially_failed event
+    // Manually retrying after rule edit MUST reject (409) because act-bad was revoked on edit and zero eligible actions remain
     const retryRes = await owner.call(`/api/events/${event_id}/retry`, { method: "POST", body: {} });
-    expect(retryRes.status).toBe(200);
+    expect(retryRes.status).toBe(409);
 
     const det2 = await owner.json<{
       event: { status: string };
@@ -1377,7 +1376,7 @@ describe("P2 #17, Dedup tombstones & UTF-8 byte retention", () => {
     const owner = await loggedIn();
     const src = await owner.json<{ source: { id: string }; credential: string }>("/api/events/sources", {
       method: "POST",
-      body: { name: "Mem Recovery Src", source_type: "generic" },
+      body: { name: "Mem Recovery Src", source_type: "generic", ai_classification_enabled: true },
     });
 
     await inAgent(async (agent) => {
