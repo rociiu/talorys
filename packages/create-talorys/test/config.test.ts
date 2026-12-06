@@ -154,7 +154,8 @@ describe("requirements", () => {
     const [major = 0, minor = 0] = String(wranglerPkg.engines.node).replace(/^>=\s*/, "").split(".").map(Number);
     expect(MIN_NODE[0] > major || (MIN_NODE[0] === major && MIN_NODE[1] >= minor)).toBe(true);
     expect(() => checkNodeVersion("20.18.0")).toThrow(CliError);
-    expect(() => checkNodeVersion("22.0.0")).not.toThrow();
+    expect(() => checkNodeVersion("22.11.0")).toThrow(CliError);
+    expect(() => checkNodeVersion("22.12.0")).not.toThrow();
   });
 });
 

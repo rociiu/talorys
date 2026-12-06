@@ -14,7 +14,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "keywords": [
     "cloudflare",
@@ -38,7 +38,7 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.8.1",
-    "wrangler": "4.156.0"
+    "wrangler": "4.171.0"
   },
   "devDependencies": {
     "@talorys/shared": "*",
