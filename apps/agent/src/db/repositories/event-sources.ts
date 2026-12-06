@@ -12,6 +12,8 @@ export interface EventSourceRow {
   credential_hash: string | null;
   credential_encrypted: string | null;
   credential_hint: string;
+  credential_revision: number;
+  authorization_revision: number;
   allowed_event_types: string;
   rate_limit_per_min: number;
   retention_days: number;
@@ -40,6 +42,8 @@ export function toEventSource(row: EventSourceRow): EventSource {
     auth_type: row.auth_type,
     has_credential: !!(row.credential_hash || row.credential_encrypted),
     credential_hint: row.credential_hint,
+    credential_revision: row.credential_revision ?? 1,
+    authorization_revision: row.authorization_revision ?? 1,
     allowed_event_types: allowed,
     rate_limit_per_min: row.rate_limit_per_min,
     retention_days: row.retention_days,
@@ -118,9 +122,10 @@ export class EventSourceRepository {
       `INSERT INTO tal_event_sources (
         id, name, source_type, description, enabled, auth_type,
         credential_hash, credential_encrypted, credential_hint,
+        credential_revision, authorization_revision,
         allowed_event_types, rate_limit_per_min, retention_days, ai_classification_enabled,
         last_status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, 'idle', ?, ?)`,
       id,
       input.name.trim(),
       input.source_type,
@@ -153,6 +158,8 @@ export class EventSourceRepository {
       credential_hash: string | null;
       credential_encrypted: string | null;
       credential_hint: string;
+      bump_credential_revision: boolean;
+      bump_authorization_revision: boolean;
       last_event_at: string | null;
       last_status: EventSourceStatus;
       last_error: string | null;
@@ -160,25 +167,41 @@ export class EventSourceRepository {
   ): EventSource {
     const row = this.requireRow(id);
     const updatedAt = now();
+    const nextAllowed = patch.allowed_event_types !== undefined ? JSON.stringify(patch.allowed_event_types) : row.allowed_event_types;
+    const nextEnabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : row.enabled;
+    const nextAi = patch.ai_classification_enabled !== undefined ? (patch.ai_classification_enabled ? 1 : 0) : row.ai_classification_enabled;
+
+    const credRev = patch.bump_credential_revision ? row.credential_revision + 1 : row.credential_revision;
+    const authChanged =
+      patch.bump_authorization_revision ||
+      patch.bump_credential_revision ||
+      nextEnabled !== row.enabled ||
+      nextAllowed !== row.allowed_event_types ||
+      nextAi !== row.ai_classification_enabled;
+    const authRev = authChanged ? row.authorization_revision + 1 : row.authorization_revision;
+
     this.db.run(
       `UPDATE tal_event_sources SET
         name = ?, description = ?, enabled = ?,
         allowed_event_types = ?, rate_limit_per_min = ?, retention_days = ?,
         ai_classification_enabled = ?,
         credential_hash = ?, credential_encrypted = ?, credential_hint = ?,
+        credential_revision = ?, authorization_revision = ?,
         last_event_at = ?, last_status = ?, last_error = ?,
         updated_at = ?
        WHERE id = ?`,
       patch.name !== undefined ? patch.name.trim() : row.name,
       patch.description !== undefined ? patch.description.trim() : row.description,
-      patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : row.enabled,
-      patch.allowed_event_types !== undefined ? JSON.stringify(patch.allowed_event_types) : row.allowed_event_types,
+      nextEnabled,
+      nextAllowed,
       patch.rate_limit_per_min !== undefined ? patch.rate_limit_per_min : row.rate_limit_per_min,
       patch.retention_days !== undefined ? patch.retention_days : row.retention_days,
-      patch.ai_classification_enabled !== undefined ? (patch.ai_classification_enabled ? 1 : 0) : row.ai_classification_enabled,
+      nextAi,
       patch.credential_hash !== undefined ? patch.credential_hash : row.credential_hash,
       patch.credential_encrypted !== undefined ? patch.credential_encrypted : row.credential_encrypted,
       patch.credential_hint !== undefined ? patch.credential_hint : row.credential_hint,
+      credRev,
+      authRev,
       patch.last_event_at !== undefined ? patch.last_event_at : row.last_event_at,
       patch.last_status !== undefined ? patch.last_status : row.last_status,
       patch.last_error !== undefined ? patch.last_error : row.last_error,

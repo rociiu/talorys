@@ -145,7 +145,7 @@ export class NotificationRepository {
     return this.db.one<{ n: number }>(`SELECT count(*) AS n FROM tal_notifications WHERE read_at IS NULL`)?.n ?? 0;
   }
 
-  create(input: { title: string; body: string; automation_id?: string | null }): Notification {
+  create(input: { title: string; body: string; automation_id?: string | null }, opts: { deliverPush?: boolean } = {}): Notification {
     const n: Notification = {
       id: newId(),
       title: input.title,
@@ -161,8 +161,13 @@ export class NotificationRepository {
     this.db.run(
       `DELETE FROM tal_notifications WHERE id NOT IN (SELECT id FROM tal_notifications ORDER BY created_at DESC LIMIT 500)`,
     );
-    this.onCreate(n);
+    if (opts.deliverPush !== false) this.onCreate(n);
     return n;
+  }
+
+  /** Initiates Web Push delivery for an already-committed notification. */
+  deliverPush(n: Notification): void {
+    this.onCreate(n);
   }
 
   markRead(id?: string): void {

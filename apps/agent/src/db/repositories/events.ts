@@ -1,11 +1,12 @@
-import type {
-  EventActionType,
-  EventAiClassification,
-  EventMatchedRule,
-  EventSourceType,
-  EventStatus,
-  EventSummary,
-  TalorysEvent,
+import {
+  EVENT_LIMITS,
+  type EventActionType,
+  type EventAiClassification,
+  type EventMatchedRule,
+  type EventSourceType,
+  type EventStatus,
+  type EventSummary,
+  type TalorysEvent,
 } from "@talorys/shared";
 import { type Database, likePattern, newId, now } from "../database";
 import { NotFoundError } from "../../api/errors";
@@ -29,6 +30,9 @@ export interface EventRow {
   lease_owner: string | null;
   lease_expires_at: string | null;
   last_error: string | null;
+  scheduling_state: "needed" | "scheduled" | "not_needed";
+  last_schedule_error: string | null;
+  plan_created_at: string | null;
   ai_classification: string | null;
   matched_rule_ids: string;
   is_test: number;
@@ -40,6 +44,7 @@ type EventSummaryRow = Omit<EventRow, "payload"> & {
   action_succeeded: number;
   action_failed: number;
   action_awaiting: number;
+  action_cancelled: number;
   action_types_csv: string | null;
 };
 
@@ -70,6 +75,9 @@ export function toEvent(row: EventRow): TalorysEvent {
     attempts: row.attempts,
     next_attempt_at: row.next_attempt_at,
     last_error: row.last_error,
+    scheduling_state: row.scheduling_state ?? "not_needed",
+    last_schedule_error: row.last_schedule_error ?? null,
+    plan_created_at: row.plan_created_at ?? null,
     ai_classification: parseJson<EventAiClassification | null>(row.ai_classification, null),
     matched_rules: parseJson<EventMatchedRule[]>(row.matched_rule_ids, []),
     is_test: row.is_test === 1,
@@ -97,6 +105,9 @@ function toSummary(row: EventSummaryRow): EventSummary {
     attempts: row.attempts,
     next_attempt_at: row.next_attempt_at,
     last_error: row.last_error,
+    scheduling_state: row.scheduling_state ?? "not_needed",
+    last_schedule_error: row.last_schedule_error ?? null,
+    plan_created_at: row.plan_created_at ?? null,
     ai_classification: parseJson<EventAiClassification | null>(row.ai_classification, null),
     matched_rules: parseJson<EventMatchedRule[]>(row.matched_rule_ids, []),
     action_summary: {
@@ -104,6 +115,7 @@ function toSummary(row: EventSummaryRow): EventSummary {
       succeeded: row.action_succeeded ?? 0,
       failed: row.action_failed ?? 0,
       awaiting_approval: row.action_awaiting ?? 0,
+      cancelled: row.action_cancelled ?? 0,
       types,
     },
     is_test: row.is_test === 1,
@@ -118,6 +130,14 @@ export interface EventListFilter {
   q?: string;
   limit?: number;
   offset?: number;
+}
+
+export interface EventDedupRecord {
+  source_id: string;
+  external_id: string;
+  event_id: string;
+  expires_at: string;
+  created_at: string;
 }
 
 export class EventRepository {
@@ -140,15 +160,25 @@ export class EventRepository {
 
   findByExternalId(sourceId: string, externalId: string): EventRow | null {
     return this.db.one<EventRow>(
-      `SELECT * FROM tal_events WHERE source_id = ? AND external_id = ?`,
+      `SELECT * FROM tal_events WHERE source_id = ? AND external_id = ? AND is_imported = 0`,
       sourceId,
       externalId,
     );
   }
 
+  /** Checks bounded deduplication tombstones (preserves dedup window even after event history deletion). */
+  findActiveDedup(sourceId: string, externalId: string, nowIso = now()): EventDedupRecord | null {
+    return this.db.one<EventDedupRecord>(
+      `SELECT * FROM tal_event_dedup WHERE source_id = ? AND external_id = ? AND expires_at > ?`,
+      sourceId,
+      externalId,
+      nowIso,
+    );
+  }
+
   /**
-   * Atomically inserts an event, deduplicating on (source_id, external_id).
-   * Returns `{ event, duplicate: true }` if the event was already ingested.
+   * Atomically inserts an event and its deduplication tombstone on `(source_id, external_id)`.
+   * Returns `{ event, duplicate: true }` if already ingested (live row or active dedup tombstone).
    */
   insertOrDedupe(input: {
     source_id: string;
@@ -162,18 +192,21 @@ export class EventRepository {
     occurred_at: string | null;
     status?: EventStatus;
     is_test?: boolean;
+    retention_days?: number;
   }): { event: TalorysEvent; duplicate: boolean } {
     const id = newId();
     const receivedAt = now();
     const status = input.status ?? "pending";
+    const schedulingState = status === "pending" ? "needed" : "not_needed";
     const processedAt = status === "ignored" ? receivedAt : null;
+
     const { changes } = this.db.run(
       `INSERT INTO tal_events (
         id, source_id, source_name, source_type, event_type, external_id,
         title, description, payload, occurred_at, received_at, processed_at,
-        status, attempts, is_test, is_imported
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)
-      ON CONFLICT(source_id, external_id) DO NOTHING`,
+        status, attempts, scheduling_state, is_test, is_imported
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)
+      ON CONFLICT(source_id, external_id) WHERE is_imported = 0 DO NOTHING`,
       id,
       input.source_id,
       input.source_name,
@@ -187,12 +220,26 @@ export class EventRepository {
       receivedAt,
       processedAt,
       status,
+      schedulingState,
       input.is_test ? 1 : 0,
     );
     if (changes === 0) {
       const existing = this.findByExternalId(input.source_id, input.external_id);
       if (existing) return { event: toEvent(existing), duplicate: true };
     }
+
+    const dedupDays = Math.max(EVENT_LIMITS.minRetentionDays, Math.min(EVENT_LIMITS.maxRetentionDays, input.retention_days ?? EVENT_LIMITS.dedupRetentionDays));
+    const expiresAt = new Date(Date.parse(receivedAt) + dedupDays * 86_400_000).toISOString();
+    this.db.run(
+      `INSERT INTO tal_event_dedup (source_id, external_id, event_id, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(source_id, external_id) DO UPDATE SET event_id = excluded.event_id, expires_at = excluded.expires_at`,
+      input.source_id,
+      input.external_id,
+      id,
+      expiresAt,
+      receivedAt,
+    );
     return { event: this.require(id), duplicate: false };
   }
 
@@ -227,11 +274,13 @@ export class EventRepository {
         e.id, e.source_id, e.source_name, e.source_type, e.event_type, e.external_id,
         e.title, e.description, e.occurred_at, e.received_at, e.processed_at,
         e.status, e.attempts, e.next_attempt_at, e.lease_owner, e.lease_expires_at,
-        e.last_error, e.ai_classification, e.matched_rule_ids, e.is_test, e.is_imported,
+        e.last_error, e.scheduling_state, e.last_schedule_error, e.plan_created_at,
+        e.ai_classification, e.matched_rule_ids, e.is_test, e.is_imported,
         (SELECT count(*) FROM tal_event_action_runs r WHERE r.event_id = e.id) AS action_total,
         (SELECT count(*) FROM tal_event_action_runs r WHERE r.event_id = e.id AND r.status = 'succeeded') AS action_succeeded,
         (SELECT count(*) FROM tal_event_action_runs r WHERE r.event_id = e.id AND r.status = 'failed') AS action_failed,
         (SELECT count(*) FROM tal_event_action_runs r WHERE r.event_id = e.id AND r.status = 'awaiting_approval') AS action_awaiting,
+        (SELECT count(*) FROM tal_event_action_runs r WHERE r.event_id = e.id AND r.status = 'cancelled') AS action_cancelled,
         (SELECT group_concat(r.action_type) FROM tal_event_action_runs r WHERE r.event_id = e.id) AS action_types_csv
        FROM tal_events e
        ${whereSql}
@@ -264,12 +313,15 @@ export class EventRepository {
     return this.db.one<{ n: number }>(`SELECT count(*) AS n FROM tal_events`)?.n ?? 0;
   }
 
-  /** Claims up to `limit` due pending/retry_scheduled events atomically with a bounded lease. */
-  claimDueBatch(limit: number, leaseOwner: string, leaseMs: number, at = new Date()): TalorysEvent[] {
+  /**
+   * Atomically claims ONE due pending/retry_scheduled event with a unique per-claim fencing token.
+   * Claiming one event at a time ensures an exception never strands other events in the batch.
+   */
+  claimNextDue(claimToken: string, leaseMs: number, at = new Date()): TalorysEvent | null {
     const nowIso = at.toISOString();
     const leaseExpires = new Date(at.getTime() + leaseMs).toISOString();
     return this.db.transaction(() => {
-      const candidates = this.db.all<{ id: string }>(
+      const candidate = this.db.one<{ id: string }>(
         `SELECT id FROM tal_events
          WHERE is_imported = 0
            AND (
@@ -277,65 +329,145 @@ export class EventRepository {
              OR (status = 'retry_scheduled' AND (next_attempt_at IS NULL OR next_attempt_at <= ?))
            )
          ORDER BY received_at ASC, id ASC
-         LIMIT ?`,
+         LIMIT 1`,
         nowIso,
-        limit,
       );
-      const claimed: TalorysEvent[] = [];
-      for (const c of candidates) {
-        const { changes } = this.db.run(
-          `UPDATE tal_events
-           SET status = 'processing', lease_owner = ?, lease_expires_at = ?, attempts = attempts + 1
-           WHERE id = ? AND is_imported = 0 AND status IN ('pending', 'retry_scheduled')`,
-          leaseOwner,
-          leaseExpires,
-          c.id,
-        );
-        if (changes > 0) {
-          const row = this.getRow(c.id);
-          if (row) claimed.push(toEvent(row));
-        }
-      }
-      return claimed;
+      if (!candidate) return null;
+      const { changes } = this.db.run(
+        `UPDATE tal_events
+         SET status = 'processing', lease_owner = ?, lease_expires_at = ?, attempts = attempts + 1,
+             scheduling_state = 'not_needed', last_schedule_error = NULL
+         WHERE id = ? AND is_imported = 0 AND status IN ('pending', 'retry_scheduled')`,
+        claimToken,
+        leaseExpires,
+        candidate.id,
+      );
+      if (changes === 0) return null;
+      const row = this.getRow(candidate.id);
+      return row ? toEvent(row) : null;
     });
   }
 
-  /** Releases processing leases that expired or belong to a prior instance after restart. */
-  releaseExpiredLeases(activeLeaseOwner: string | null, at = new Date()): number {
+  /**
+   * Releases processing leases that have expired (or all leftover processing rows on startup when
+   * `activeClaims` is empty). Bounded by `maxProcessingAttempts` so repeated crashes fail cleanly.
+   */
+  releaseExpiredLeases(activeClaims: ReadonlySet<string>, opts: { startup?: boolean; at?: Date } = {}): number {
+    const at = opts.at ?? new Date();
     const nowIso = at.toISOString();
-    if (activeLeaseOwner) {
-      return this.db.run(
-        `UPDATE tal_events
-         SET status = 'retry_scheduled', next_attempt_at = ?, lease_owner = NULL, lease_expires_at = NULL,
-             last_error = coalesce(last_error, 'Processing lease expired; scheduled for recovery.')
-         WHERE status = 'processing' AND is_imported = 0 AND (lease_expires_at IS NULL OR lease_expires_at <= ?) AND (lease_owner IS NULL OR lease_owner != ?)`,
-        nowIso,
-        nowIso,
-        activeLeaseOwner,
-      ).changes;
+    const rows = opts.startup
+      ? this.db.all<{ id: string; lease_owner: string | null; attempts: number }>(
+          `SELECT id, lease_owner, attempts FROM tal_events WHERE status = 'processing' AND is_imported = 0`,
+        )
+      : this.db.all<{ id: string; lease_owner: string | null; attempts: number }>(
+          `SELECT id, lease_owner, attempts FROM tal_events
+           WHERE status = 'processing' AND is_imported = 0 AND (lease_expires_at IS NULL OR lease_expires_at <= ?)`,
+          nowIso,
+        );
+
+    let recovered = 0;
+    for (const r of rows) {
+      if (r.lease_owner && activeClaims.has(r.lease_owner)) continue;
+      if (r.attempts >= EVENT_LIMITS.maxProcessingAttempts) {
+        const { changes } = this.db.run(
+          `UPDATE tal_events
+           SET status = 'failed', processed_at = ?, next_attempt_at = NULL, lease_owner = NULL, lease_expires_at = NULL,
+               scheduling_state = 'not_needed',
+               last_error = coalesce(last_error, 'Processing was interrupted and exceeded maximum attempts.')
+           WHERE id = ? AND status = 'processing' AND coalesce(lease_owner, '') = ?`,
+          nowIso,
+          r.id,
+          r.lease_owner ?? "",
+        );
+        if (changes > 0) recovered++;
+      } else {
+        const { changes } = this.db.run(
+          `UPDATE tal_events
+           SET status = 'retry_scheduled', next_attempt_at = ?, lease_owner = NULL, lease_expires_at = NULL,
+               scheduling_state = 'needed',
+               last_error = coalesce(last_error, 'Processing lease expired; scheduled for recovery.')
+           WHERE id = ? AND status = 'processing' AND coalesce(lease_owner, '') = ?`,
+          nowIso,
+          r.id,
+          r.lease_owner ?? "",
+        );
+        if (changes > 0) recovered++;
+      }
     }
-    return this.db.run(
-      `UPDATE tal_events
-       SET status = 'retry_scheduled', next_attempt_at = ?, lease_owner = NULL, lease_expires_at = NULL,
-           last_error = coalesce(last_error, 'Interrupted before finishing; scheduled for recovery.')
-       WHERE status = 'processing' AND is_imported = 0`,
-      nowIso,
-    ).changes;
+    return recovered;
   }
 
-  /** Earliest timestamp at which any pending or retry_scheduled event needs the dispatcher. */
+  /**
+   * Earliest timestamp at which any pending, retry_scheduled, unscheduled, or leased processing
+   * event needs a dispatcher wakeup.
+   */
   nextDueAt(): string | null {
-    const pending = this.db.one<{ t: string | null }>(
-      `SELECT min(received_at) AS t FROM tal_events WHERE status = 'pending' AND is_imported = 0`,
-    )?.t;
-    if (pending) return now();
-    return (
-      this.db.one<{ t: string | null }>(
-        `SELECT min(coalesce(next_attempt_at, received_at)) AS t FROM tal_events WHERE status = 'retry_scheduled' AND is_imported = 0`,
-      )?.t ?? null
+    const nowIso = now();
+    const pendingOrNeeded = this.db.one<{ x: number }>(
+      `SELECT 1 AS x FROM tal_events
+       WHERE is_imported = 0
+         AND (status = 'pending' OR (status IN ('pending', 'retry_scheduled') AND scheduling_state = 'needed' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)))
+       LIMIT 1`,
+      nowIso,
+    );
+    if (pendingOrNeeded) return nowIso;
+
+    const retryDue = this.db.one<{ t: string | null }>(
+      `SELECT min(coalesce(next_attempt_at, received_at)) AS t FROM tal_events WHERE status = 'retry_scheduled' AND is_imported = 0`,
+    )?.t ?? null;
+
+    const leaseDue = this.db.one<{ t: string | null }>(
+      `SELECT min(coalesce(lease_expires_at, received_at)) AS t FROM tal_events WHERE status = 'processing' AND is_imported = 0`,
+    )?.t ?? null;
+
+    if (retryDue && leaseDue) return retryDue < leaseDue ? retryDue : leaseDue;
+    return retryDue ?? leaseDue;
+  }
+
+  /** Marks scheduling succeeded for an event (or all due `needed` events). */
+  markScheduled(eventId?: string): void {
+    if (eventId) {
+      this.db.run(
+        `UPDATE tal_events SET scheduling_state = 'scheduled', last_schedule_error = NULL
+         WHERE id = ? AND status IN ('pending', 'retry_scheduled')`,
+        eventId,
+      );
+    } else {
+      this.db.run(
+        `UPDATE tal_events SET scheduling_state = 'scheduled', last_schedule_error = NULL
+         WHERE scheduling_state = 'needed' AND status IN ('pending', 'retry_scheduled')`,
+      );
+    }
+  }
+
+  /** Persists a scheduling failure so it is observable and recoverable on retry or startup. */
+  markScheduleFailed(eventId: string, error: string): void {
+    this.db.run(
+      `UPDATE tal_events SET scheduling_state = 'needed', last_schedule_error = ?
+       WHERE id = ? AND status IN ('pending', 'retry_scheduled')`,
+      error.slice(0, 500),
+      eventId,
     );
   }
 
+  /** Marks that the event's stable execution plan has been persisted to `tal_event_action_runs`. */
+  markPlanCreated(id: string, matchedRules: EventMatchedRule[], expectedLeaseOwner: string): boolean {
+    return (
+      this.db.run(
+        `UPDATE tal_events SET plan_created_at = coalesce(plan_created_at, ?), matched_rule_ids = ?
+         WHERE id = ? AND status = 'processing' AND lease_owner = ?`,
+        now(),
+        JSON.stringify(matchedRules),
+        id,
+        expectedLeaseOwner,
+      ).changes > 0
+    );
+  }
+
+  /**
+   * Conditional state update fenced by `expectedLeaseOwner` when invoked from dispatcher processing,
+   * preventing stale callbacks from overwriting cancelled or re-claimed events.
+   */
   updateProcessingOutcome(
     id: string,
     patch: {
@@ -345,55 +477,117 @@ export class EventRepository {
       last_error?: string | null;
       matched_rules?: EventMatchedRule[];
       ai_classification?: EventAiClassification | null;
+      scheduling_state?: "needed" | "scheduled" | "not_needed";
     },
-  ): void {
+    expectedLeaseOwner?: string,
+  ): boolean {
     const row = this.getRow(id);
-    if (!row) return;
-    this.db.run(
-      `UPDATE tal_events SET
-        status = ?,
-        processed_at = ?,
-        next_attempt_at = ?,
-        lease_owner = NULL,
-        lease_expires_at = NULL,
-        last_error = ?,
-        matched_rule_ids = ?,
-        ai_classification = ?
-       WHERE id = ?`,
-      patch.status,
-      patch.processed_at !== undefined ? patch.processed_at : row.processed_at,
-      patch.next_attempt_at !== undefined ? patch.next_attempt_at : null,
-      patch.last_error !== undefined ? (patch.last_error ? patch.last_error.slice(0, 1000) : null) : row.last_error,
-      patch.matched_rules !== undefined ? JSON.stringify(patch.matched_rules) : row.matched_rule_ids,
-      patch.ai_classification !== undefined ? (patch.ai_classification ? JSON.stringify(patch.ai_classification) : null) : row.ai_classification,
-      id,
+    if (!row) return false;
+    const sched = patch.scheduling_state ?? (patch.status === "pending" || patch.status === "retry_scheduled" ? "needed" : "not_needed");
+    if (expectedLeaseOwner !== undefined) {
+      return (
+        this.db.run(
+          `UPDATE tal_events SET
+            status = ?,
+            processed_at = ?,
+            next_attempt_at = ?,
+            lease_owner = NULL,
+            lease_expires_at = NULL,
+            last_error = ?,
+            scheduling_state = ?,
+            matched_rule_ids = ?,
+            ai_classification = ?
+           WHERE id = ? AND status = 'processing' AND lease_owner = ?`,
+          patch.status,
+          patch.processed_at !== undefined ? patch.processed_at : row.processed_at,
+          patch.next_attempt_at !== undefined ? patch.next_attempt_at : null,
+          patch.last_error !== undefined ? (patch.last_error ? patch.last_error.slice(0, 1000) : null) : row.last_error,
+          sched,
+          patch.matched_rules !== undefined ? JSON.stringify(patch.matched_rules) : row.matched_rule_ids,
+          patch.ai_classification !== undefined ? (patch.ai_classification ? JSON.stringify(patch.ai_classification) : null) : row.ai_classification,
+          id,
+          expectedLeaseOwner,
+        ).changes > 0
+      );
+    }
+    return (
+      this.db.run(
+        `UPDATE tal_events SET
+          status = ?,
+          processed_at = ?,
+          next_attempt_at = ?,
+          lease_owner = NULL,
+          lease_expires_at = NULL,
+          last_error = ?,
+          scheduling_state = ?,
+          matched_rule_ids = ?,
+          ai_classification = ?
+         WHERE id = ?`,
+        patch.status,
+        patch.processed_at !== undefined ? patch.processed_at : row.processed_at,
+        patch.next_attempt_at !== undefined ? patch.next_attempt_at : null,
+        patch.last_error !== undefined ? (patch.last_error ? patch.last_error.slice(0, 1000) : null) : row.last_error,
+        sched,
+        patch.matched_rules !== undefined ? JSON.stringify(patch.matched_rules) : row.matched_rule_ids,
+        patch.ai_classification !== undefined ? (patch.ai_classification ? JSON.stringify(patch.ai_classification) : null) : row.ai_classification,
+        id,
+      ).changes > 0
     );
   }
 
-  saveClassification(id: string, classification: EventAiClassification): void {
-    this.db.run(`UPDATE tal_events SET ai_classification = ? WHERE id = ?`, JSON.stringify(classification), id);
+  /** Reconciles an event's status from its action runs without overwriting active processing leases. */
+  reconcileNonProcessingStatus(id: string, status: EventStatus, lastError: string | null): boolean {
+    const processedAt = status === "pending" || status === "retry_scheduled" || status === "processing" ? null : now();
+    return (
+      this.db.run(
+        `UPDATE tal_events
+         SET status = ?, processed_at = coalesce(?, processed_at), last_error = ?,
+             scheduling_state = CASE WHEN ? IN ('pending','retry_scheduled') THEN 'needed' ELSE 'not_needed' END
+         WHERE id = ? AND status != 'processing' AND is_imported = 0`,
+        status,
+        processedAt,
+        lastError ? lastError.slice(0, 1000) : null,
+        status,
+        id,
+      ).changes > 0
+    );
   }
 
-  /** Cancels all unprocessed events for a disabled or deleted source. */
+  saveClassification(id: string, classification: EventAiClassification, expectedLeaseOwner?: string): boolean {
+    if (expectedLeaseOwner) {
+      return (
+        this.db.run(
+          `UPDATE tal_events SET ai_classification = ? WHERE id = ? AND status = 'processing' AND lease_owner = ?`,
+          JSON.stringify(classification),
+          id,
+          expectedLeaseOwner,
+        ).changes > 0
+      );
+    }
+    return this.db.run(`UPDATE tal_events SET ai_classification = ? WHERE id = ?`, JSON.stringify(classification), id).changes > 0;
+  }
+
+  /** Cancels all unprocessed (pending/retry_scheduled/processing) events for a disabled or deleted source. */
   cancelUnprocessedForSource(sourceId: string, reason: string): number {
     return this.db.run(
       `UPDATE tal_events
-       SET status = 'cancelled', processed_at = ?, next_attempt_at = NULL, lease_owner = NULL, lease_expires_at = NULL, last_error = ?
-       WHERE source_id = ? AND status IN ('pending', 'retry_scheduled') AND is_imported = 0`,
+       SET status = 'cancelled', processed_at = ?, next_attempt_at = NULL, lease_owner = NULL, lease_expires_at = NULL,
+           scheduling_state = 'not_needed', last_error = ?
+       WHERE source_id = ? AND status IN ('pending', 'retry_scheduled', 'processing') AND is_imported = 0`,
       now(),
       reason.slice(0, 500),
       sourceId,
     ).changes;
   }
 
-  /** Re-queues an eligible failed or cancelled event for manual retry (never imported events). */
+  /** Re-queues an eligible failed/partially_failed/cancelled event for manual retry (never imported events). */
   scheduleManualRetry(id: string): TalorysEvent {
     const row = this.getRow(id);
     if (!row) throw new NotFoundError("Event not found.");
     this.db.run(
       `UPDATE tal_events
        SET status = 'pending', next_attempt_at = NULL, lease_owner = NULL, lease_expires_at = NULL,
-           last_error = NULL, processed_at = NULL
+           scheduling_state = 'needed', last_error = NULL, last_schedule_error = NULL, processed_at = NULL
        WHERE id = ? AND is_imported = 0`,
       id,
     );
@@ -406,7 +600,7 @@ export class EventRepository {
   }
 
   deleteByFilter(opts: { source_id?: string; status?: EventStatus; before?: string } = {}): number {
-    const where: string[] = [];
+    const where: string[] = [`status != 'processing'`];
     const params: unknown[] = [];
     if (opts.source_id) {
       where.push(`source_id = ?`);
@@ -415,13 +609,14 @@ export class EventRepository {
     if (opts.status) {
       where.push(`status = ?`);
       params.push(opts.status);
+    } else {
+      where.push(`status NOT IN ('pending', 'processing', 'retry_scheduled')`);
     }
     if (opts.before) {
       where.push(`received_at < ?`);
       params.push(opts.before);
     }
-    const sql = where.length ? `DELETE FROM tal_events WHERE ${where.join(" AND ")}` : `DELETE FROM tal_events WHERE status NOT IN ('pending', 'processing')`;
-    return this.db.run(sql, ...params).changes;
+    return this.db.run(`DELETE FROM tal_events WHERE ${where.join(" AND ")}`, ...params).changes;
   }
 
   distinctEventTypes(limit = 50): string[] {

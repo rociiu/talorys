@@ -1,4 +1,4 @@
-import type { EventActionRun, EventActionRunStatus, EventActionType, EventApprovalItem } from "@talorys/shared";
+import type { EventActionRun, EventActionRunStatus, EventActionType, EventApprovalItem, EventRuleAction } from "@talorys/shared";
 import { type Database, newId, now } from "../database";
 import { NotFoundError } from "../../api/errors";
 
@@ -10,6 +10,10 @@ export interface EventActionRunRow {
   rule_version: number;
   action_id: string;
   action_type: EventActionType;
+  action_config: string | null;
+  source_auth_revision: number;
+  approval_expires_at: string | null;
+  is_imported: number;
   status: EventActionRunStatus;
   idempotency_key: string;
   attempts: number;
@@ -22,15 +26,20 @@ export interface EventActionRunRow {
   finished_at: string | null;
 }
 
-export function toActionRun(row: EventActionRunRow): EventActionRun {
-  let preview: Record<string, unknown> | null = null;
-  if (row.rendered_preview) {
-    try {
-      preview = JSON.parse(row.rendered_preview) as Record<string, unknown>;
-    } catch {
-      preview = null;
-    }
+export interface EventActionRunInternal extends EventActionRun {
+  action_config: EventRuleAction | null;
+}
+
+function parseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
   }
+}
+
+export function toActionRun(row: EventActionRunRow): EventActionRun {
   return {
     id: row.id,
     event_id: row.event_id,
@@ -44,7 +53,10 @@ export function toActionRun(row: EventActionRunRow): EventActionRun {
     attempts: row.attempts,
     target_entity_type: row.target_entity_type,
     target_entity_id: row.target_entity_id,
-    rendered_preview: preview,
+    rendered_preview: parseJson<Record<string, unknown> | null>(row.rendered_preview, null),
+    source_auth_revision: row.source_auth_revision ?? 0,
+    approval_expires_at: row.approval_expires_at ?? null,
+    is_imported: row.is_imported === 1,
     error: row.error,
     created_at: row.created_at,
     started_at: row.started_at,
@@ -52,12 +64,28 @@ export function toActionRun(row: EventActionRunRow): EventActionRun {
   };
 }
 
+export function toActionRunInternal(row: EventActionRunRow): EventActionRunInternal {
+  return {
+    ...toActionRun(row),
+    action_config: parseJson<EventRuleAction | null>(row.action_config, null),
+  };
+}
+
 export class EventActionRunRepository {
   constructor(private readonly db: Database) {}
 
+  getRow(id: string): EventActionRunRow | null {
+    return this.db.one<EventActionRunRow>(`SELECT * FROM tal_event_action_runs WHERE id = ?`, id);
+  }
+
   get(id: string): EventActionRun | null {
-    const row = this.db.one<EventActionRunRow>(`SELECT * FROM tal_event_action_runs WHERE id = ?`, id);
+    const row = this.getRow(id);
     return row ? toActionRun(row) : null;
+  }
+
+  getInternal(id: string): EventActionRunInternal | null {
+    const row = this.getRow(id);
+    return row ? toActionRunInternal(row) : null;
   }
 
   require(id: string): EventActionRun {
@@ -66,9 +94,9 @@ export class EventActionRunRepository {
     return run;
   }
 
-  getByIdempotencyKey(key: string): EventActionRun | null {
+  getByIdempotencyKey(key: string): EventActionRunInternal | null {
     const row = this.db.one<EventActionRunRow>(`SELECT * FROM tal_event_action_runs WHERE idempotency_key = ?`, key);
-    return row ? toActionRun(row) : null;
+    return row ? toActionRunInternal(row) : null;
   }
 
   listForEvent(eventId: string): EventActionRun[] {
@@ -77,7 +105,13 @@ export class EventActionRunRepository {
       .map(toActionRun);
   }
 
-  /** Creates or fetches an action run by idempotency key so retries never duplicate runs. */
+  listInternalForEvent(eventId: string): EventActionRunInternal[] {
+    return this.db
+      .all<EventActionRunRow>(`SELECT * FROM tal_event_action_runs WHERE event_id = ? ORDER BY created_at ASC, rowid ASC`, eventId)
+      .map(toActionRunInternal);
+  }
+
+  /** Persists a planned action run under its stable execution idempotency key (never overwriting existing state). */
   ensureRun(input: {
     event_id: string;
     rule_id: string | null;
@@ -85,9 +119,13 @@ export class EventActionRunRepository {
     rule_version: number;
     action_id: string;
     action_type: EventActionType;
+    action_config?: EventRuleAction | null;
+    source_auth_revision?: number;
+    approval_expires_at?: string | null;
+    status?: EventActionRunStatus;
     idempotency_key: string;
     rendered_preview?: Record<string, unknown> | null;
-  }): EventActionRun {
+  }): EventActionRunInternal {
     const existing = this.getByIdempotencyKey(input.idempotency_key);
     if (existing) return existing;
     const id = newId();
@@ -95,8 +133,9 @@ export class EventActionRunRepository {
     this.db.run(
       `INSERT INTO tal_event_action_runs (
         id, event_id, rule_id, rule_name, rule_version, action_id, action_type,
+        action_config, source_auth_revision, approval_expires_at, is_imported,
         status, idempotency_key, attempts, rendered_preview, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?)
       ON CONFLICT(idempotency_key) DO NOTHING`,
       id,
       input.event_id,
@@ -105,6 +144,10 @@ export class EventActionRunRepository {
       input.rule_version,
       input.action_id,
       input.action_type,
+      input.action_config ? JSON.stringify(input.action_config) : null,
+      input.source_auth_revision ?? 0,
+      input.approval_expires_at ?? null,
+      input.status ?? "pending",
       input.idempotency_key,
       input.rendered_preview ? JSON.stringify(input.rendered_preview) : null,
       ts,
@@ -112,12 +155,16 @@ export class EventActionRunRepository {
     return this.getByIdempotencyKey(input.idempotency_key)!;
   }
 
-  markRunning(id: string, renderedPreview?: Record<string, unknown> | null): void {
-    this.db.run(
-      `UPDATE tal_event_action_runs SET status = 'running', attempts = attempts + 1, started_at = ?, rendered_preview = coalesce(?, rendered_preview), error = NULL WHERE id = ?`,
-      now(),
-      renderedPreview ? JSON.stringify(renderedPreview) : null,
-      id,
+  markRunning(id: string, renderedPreview?: Record<string, unknown> | null): boolean {
+    return (
+      this.db.run(
+        `UPDATE tal_event_action_runs
+         SET status = 'running', attempts = attempts + 1, started_at = ?, rendered_preview = coalesce(?, rendered_preview), error = NULL
+         WHERE id = ? AND status IN ('pending', 'failed')`,
+        now(),
+        renderedPreview ? JSON.stringify(renderedPreview) : null,
+        id,
+      ).changes > 0
     );
   }
 
@@ -128,6 +175,7 @@ export class EventActionRunRepository {
       target_entity_type?: EventActionRun["target_entity_type"];
       target_entity_id?: string | null;
       rendered_preview?: Record<string, unknown> | null;
+      approval_expires_at?: string | null;
       error?: string | null;
     },
   ): void {
@@ -137,6 +185,7 @@ export class EventActionRunRepository {
         target_entity_type = coalesce(?, target_entity_type),
         target_entity_id = coalesce(?, target_entity_id),
         rendered_preview = coalesce(?, rendered_preview),
+        approval_expires_at = coalesce(?, approval_expires_at),
         error = ?,
         finished_at = CASE WHEN ? IN ('succeeded','failed','skipped','cancelled') THEN ? ELSE finished_at END
        WHERE id = ?`,
@@ -144,6 +193,7 @@ export class EventActionRunRepository {
       patch.target_entity_type ?? null,
       patch.target_entity_id ?? null,
       patch.rendered_preview ? JSON.stringify(patch.rendered_preview) : null,
+      patch.approval_expires_at ?? null,
       patch.error ? patch.error.slice(0, 1000) : null,
       patch.status,
       now(),
@@ -151,12 +201,16 @@ export class EventActionRunRepository {
     );
   }
 
-  /** Atomically claims an awaiting_approval run so concurrent approvals execute at most once. */
-  claimApproval(id: string): boolean {
+  /** Atomically claims an awaiting_approval run (optionally reserving a target_entity_id). */
+  claimApproval(id: string, reservedEntityId?: string): boolean {
     return (
       this.db.run(
-        `UPDATE tal_event_action_runs SET status = 'running', attempts = attempts + 1, started_at = ? WHERE id = ? AND status = 'awaiting_approval'`,
+        `UPDATE tal_event_action_runs
+         SET status = 'running', attempts = attempts + 1, started_at = ?,
+             target_entity_id = coalesce(target_entity_id, ?)
+         WHERE id = ? AND status = 'awaiting_approval' AND is_imported = 0`,
         now(),
+        reservedEntityId ?? null,
         id,
       ).changes > 0
     );
@@ -164,7 +218,9 @@ export class EventActionRunRepository {
 
   countAwaitingApproval(): number {
     return (
-      this.db.one<{ n: number }>(`SELECT count(*) AS n FROM tal_event_action_runs WHERE status = 'awaiting_approval'`)?.n ?? 0
+      this.db.one<{ n: number }>(
+        `SELECT count(*) AS n FROM tal_event_action_runs WHERE status = 'awaiting_approval' AND is_imported = 0`,
+      )?.n ?? 0
     );
   }
 
@@ -185,7 +241,7 @@ export class EventActionRunRepository {
          e.ai_classification AS ev_ai_classification
        FROM tal_event_action_runs r
        JOIN tal_events e ON e.id = r.event_id
-       WHERE r.status = 'awaiting_approval'
+       WHERE r.status = 'awaiting_approval' AND r.is_imported = 0 AND e.is_imported = 0
        ORDER BY r.created_at DESC
        LIMIT ?`,
       limit,
@@ -200,19 +256,106 @@ export class EventActionRunRepository {
         event_type: row.ev_event_type,
         title: row.ev_title,
         received_at: row.ev_received_at,
-        ai_classification: row.ev_ai_classification ? JSON.parse(row.ev_ai_classification) : null,
+        ai_classification: parseJson(row.ev_ai_classification, null),
       },
     }));
   }
 
-  cancelPendingForSource(sourceId: string, reason: string): number {
-    return this.db.run(
+  /**
+   * Cancels ALL unfinished actions (pending, running, AND awaiting_approval) for a disabled or deleted source.
+   * Preserves historical `succeeded` runs. Returns affected event IDs for status reconciliation.
+   */
+  cancelUnfinishedForSource(sourceId: string, reason: string): { count: number; eventIds: string[] } {
+    const affected = this.db.all<{ event_id: string }>(
+      `SELECT DISTINCT r.event_id FROM tal_event_action_runs r
+       JOIN tal_events e ON e.id = r.event_id
+       WHERE e.source_id = ? AND r.is_imported = 0 AND r.status IN ('pending', 'running', 'awaiting_approval')`,
+      sourceId,
+    );
+    if (affected.length === 0) return { count: 0, eventIds: [] };
+    const { changes } = this.db.run(
       `UPDATE tal_event_action_runs
        SET status = 'cancelled', error = ?, finished_at = ?
-       WHERE status IN ('pending', 'running') AND event_id IN (SELECT id FROM tal_events WHERE source_id = ?)`,
+       WHERE is_imported = 0 AND status IN ('pending', 'running', 'awaiting_approval')
+         AND event_id IN (SELECT id FROM tal_events WHERE source_id = ?)`,
       reason.slice(0, 500),
       now(),
       sourceId,
-    ).changes;
+    );
+    return { count: changes, eventIds: affected.map((a) => a.event_id) };
+  }
+
+  /** Cancels AI-generated approvals (`rule_id IS NULL`) when AI classification is turned off for a source. */
+  cancelAiApprovalsForSource(sourceId: string, reason: string): { count: number; eventIds: string[] } {
+    const affected = this.db.all<{ event_id: string }>(
+      `SELECT DISTINCT r.event_id FROM tal_event_action_runs r
+       JOIN tal_events e ON e.id = r.event_id
+       WHERE e.source_id = ? AND r.rule_id IS NULL AND r.is_imported = 0 AND r.status IN ('pending', 'awaiting_approval')`,
+      sourceId,
+    );
+    if (affected.length === 0) return { count: 0, eventIds: [] };
+    const { changes } = this.db.run(
+      `UPDATE tal_event_action_runs
+       SET status = 'cancelled', error = ?, finished_at = ?
+       WHERE rule_id IS NULL AND is_imported = 0 AND status IN ('pending', 'awaiting_approval')
+         AND event_id IN (SELECT id FROM tal_events WHERE source_id = ?)`,
+      reason.slice(0, 500),
+      now(),
+      sourceId,
+    );
+    return { count: changes, eventIds: affected.map((a) => a.event_id) };
+  }
+
+  /**
+   * Cancels unfinished actions and approvals for a disabled, deleted, or materially edited rule.
+   * Preserves completed `succeeded` runs. Returns affected event IDs for reconciliation.
+   */
+  cancelUnfinishedForRule(
+    ruleId: string,
+    reason: string,
+    opts: { belowVersion?: number } = {},
+  ): { count: number; eventIds: string[] } {
+    const versionClause = opts.belowVersion !== undefined ? ` AND rule_version < ?` : "";
+    const params: unknown[] = opts.belowVersion !== undefined ? [ruleId, opts.belowVersion] : [ruleId];
+    const affected = this.db.all<{ event_id: string }>(
+      `SELECT DISTINCT event_id FROM tal_event_action_runs
+       WHERE rule_id = ? AND is_imported = 0 AND status IN ('pending', 'awaiting_approval')${versionClause}`,
+      ...params,
+    );
+    if (affected.length === 0) return { count: 0, eventIds: [] };
+    const { changes } = this.db.run(
+      `UPDATE tal_event_action_runs
+       SET status = 'cancelled', error = ?, finished_at = ?
+       WHERE rule_id = ? AND is_imported = 0 AND status IN ('pending', 'awaiting_approval')${versionClause}`,
+      reason.slice(0, 500),
+      now(),
+      ...params,
+    );
+    return { count: changes, eventIds: affected.map((a) => a.event_id) };
+  }
+
+  /** Cancels expired awaiting_approval runs and returns affected event IDs. */
+  expireStaleApprovals(nowIso = now()): { count: number; eventIds: string[] } {
+    const affected = this.db.all<{ event_id: string }>(
+      `SELECT DISTINCT event_id FROM tal_event_action_runs
+       WHERE status = 'awaiting_approval' AND is_imported = 0 AND approval_expires_at IS NOT NULL AND approval_expires_at <= ?`,
+      nowIso,
+    );
+    if (affected.length === 0) return { count: 0, eventIds: [] };
+    const { changes } = this.db.run(
+      `UPDATE tal_event_action_runs
+       SET status = 'cancelled', error = 'Approval expired before owner confirmation.', finished_at = ?
+       WHERE status = 'awaiting_approval' AND is_imported = 0 AND approval_expires_at IS NOT NULL AND approval_expires_at <= ?`,
+      nowIso,
+      nowIso,
+    );
+    return { count: changes, eventIds: affected.map((a) => a.event_id) };
+  }
+
+  /** Lists live action runs left in `running` state (for interrupted-execution recovery on startup). */
+  listInterruptedRunning(): EventActionRunInternal[] {
+    return this.db
+      .all<EventActionRunRow>(`SELECT * FROM tal_event_action_runs WHERE status = 'running' AND is_imported = 0`)
+      .map(toActionRunInternal);
   }
 }

@@ -17,6 +17,7 @@ export const EVENT_STATUSES = [
   "pending",
   "processing",
   "completed",
+  "partially_failed",
   "ignored",
   "awaiting_approval",
   "retry_scheduled",
@@ -112,6 +113,8 @@ export const EVENT_LIMITS = {
   maxAiClassificationsPerDay: 50,
   dispatcherBatchSize: 10,
   processingLeaseMs: 90_000,
+  approvalExpiryMs: 7 * 86_400_000,
+  dedupRetentionDays: 30,
 } as const;
 
 /** Safe internal navigation destinations allowed in event notifications. */
@@ -136,6 +139,8 @@ export interface EventSource {
   auth_type: EventAuthType;
   has_credential: boolean;
   credential_hint: string;
+  credential_revision: number;
+  authorization_revision: number;
   allowed_event_types: string[];
   rate_limit_per_min: number;
   retention_days: number;
@@ -180,6 +185,9 @@ export interface EventSummary {
   attempts: number;
   next_attempt_at: string | null;
   last_error: string | null;
+  scheduling_state: "needed" | "scheduled" | "not_needed";
+  last_schedule_error: string | null;
+  plan_created_at: string | null;
   ai_classification: EventAiClassification | null;
   matched_rules: EventMatchedRule[];
   action_summary: {
@@ -187,6 +195,7 @@ export interface EventSummary {
     succeeded: number;
     failed: number;
     awaiting_approval: number;
+    cancelled: number;
     types: EventActionType[];
   };
   is_test: boolean;
@@ -210,6 +219,9 @@ export interface TalorysEvent {
   attempts: number;
   next_attempt_at: string | null;
   last_error: string | null;
+  scheduling_state: "needed" | "scheduled" | "not_needed";
+  last_schedule_error: string | null;
+  plan_created_at: string | null;
   ai_classification: EventAiClassification | null;
   matched_rules: EventMatchedRule[];
   is_test: boolean;
@@ -230,6 +242,9 @@ export interface EventActionRun {
   target_entity_type: "task" | "note" | "notification" | "memory" | "activity" | null;
   target_entity_id: string | null;
   rendered_preview: Record<string, unknown> | null;
+  source_auth_revision: number;
+  approval_expires_at: string | null;
+  is_imported: boolean;
   error: string | null;
   created_at: string;
   started_at: string | null;
@@ -549,6 +564,7 @@ export interface EventStatsOverview {
   pending_count: number;
   max_pending: number;
   failed_count: number;
+  partially_failed_count: number;
   awaiting_approval_count: number;
   ai_classifications_today: number;
   ai_daily_limit: number;

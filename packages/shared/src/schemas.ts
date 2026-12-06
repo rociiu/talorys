@@ -443,6 +443,7 @@ export type ApiErrorCode =
   | "AI_LIMIT_REACHED"
   | "CONFLICT"
   | "NOT_CONFIGURED"
+  | "SERVICE_UNAVAILABLE"
   | "INTERNAL_ERROR";
 
 export interface ApiErrorBody {

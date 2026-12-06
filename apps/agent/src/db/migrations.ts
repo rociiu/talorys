@@ -413,6 +413,8 @@ export const MIGRATIONS: Migration[] = [
         credential_hash TEXT,
         credential_encrypted TEXT,
         credential_hint TEXT NOT NULL DEFAULT '',
+        credential_revision INTEGER NOT NULL DEFAULT 1,
+        authorization_revision INTEGER NOT NULL DEFAULT 1,
         allowed_event_types TEXT NOT NULL DEFAULT '[]',
         rate_limit_per_min INTEGER NOT NULL DEFAULT 30,
         retention_days INTEGER NOT NULL DEFAULT 30,
@@ -437,22 +439,26 @@ export const MIGRATIONS: Migration[] = [
         occurred_at TEXT,
         received_at TEXT NOT NULL,
         processed_at TEXT,
-        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','completed','ignored','awaiting_approval','retry_scheduled','failed','cancelled')),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','completed','partially_failed','ignored','awaiting_approval','retry_scheduled','failed','cancelled')),
         attempts INTEGER NOT NULL DEFAULT 0,
         next_attempt_at TEXT,
         lease_owner TEXT,
         lease_expires_at TEXT,
         last_error TEXT,
+        scheduling_state TEXT NOT NULL DEFAULT 'needed' CHECK (scheduling_state IN ('needed','scheduled','not_needed')),
+        last_schedule_error TEXT,
+        plan_created_at TEXT,
         ai_classification TEXT,
         matched_rule_ids TEXT NOT NULL DEFAULT '[]',
         is_test INTEGER NOT NULL DEFAULT 0,
-        is_imported INTEGER NOT NULL DEFAULT 0,
-        UNIQUE (source_id, external_id)
+        is_imported INTEGER NOT NULL DEFAULT 0
       )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS tal_events_source_ext_live ON tal_events(source_id, external_id) WHERE is_imported = 0`,
       `CREATE INDEX IF NOT EXISTS tal_events_status_next ON tal_events(status, next_attempt_at, received_at)`,
       `CREATE INDEX IF NOT EXISTS tal_events_source_received ON tal_events(source_id, received_at DESC)`,
       `CREATE INDEX IF NOT EXISTS tal_events_received ON tal_events(received_at DESC, id DESC)`,
       `CREATE INDEX IF NOT EXISTS tal_events_lease ON tal_events(status, lease_expires_at)`,
+      `CREATE INDEX IF NOT EXISTS tal_events_sched ON tal_events(scheduling_state, status)`,
       // Deterministic owner-authored rules (Trigger -> Conditions -> Ordered Actions).
       `CREATE TABLE IF NOT EXISTS tal_event_rules (
         id TEXT PRIMARY KEY,
@@ -474,7 +480,7 @@ export const MIGRATIONS: Migration[] = [
         updated_at TEXT NOT NULL
       )`,
       `CREATE INDEX IF NOT EXISTS tal_event_rules_enabled ON tal_event_rules(enabled, priority, created_at)`,
-      // Individual action executions and approval requests, protected by unique idempotency keys.
+      // Individual action executions and approval requests, protected by unique stable idempotency keys.
       `CREATE TABLE IF NOT EXISTS tal_event_action_runs (
         id TEXT PRIMARY KEY,
         event_id TEXT NOT NULL REFERENCES tal_events(id) ON DELETE CASCADE,
@@ -483,6 +489,10 @@ export const MIGRATIONS: Migration[] = [
         rule_version INTEGER NOT NULL DEFAULT 0,
         action_id TEXT NOT NULL,
         action_type TEXT NOT NULL,
+        action_config TEXT,
+        source_auth_revision INTEGER NOT NULL DEFAULT 0,
+        approval_expires_at TEXT,
+        is_imported INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL CHECK (status IN ('pending','running','succeeded','failed','skipped','awaiting_approval','cancelled')),
         idempotency_key TEXT NOT NULL UNIQUE,
         attempts INTEGER NOT NULL DEFAULT 0,
@@ -496,6 +506,17 @@ export const MIGRATIONS: Migration[] = [
       )`,
       `CREATE INDEX IF NOT EXISTS tal_event_action_runs_event ON tal_event_action_runs(event_id, created_at)`,
       `CREATE INDEX IF NOT EXISTS tal_event_action_runs_status ON tal_event_action_runs(status, created_at)`,
+      `CREATE INDEX IF NOT EXISTS tal_event_action_runs_rule ON tal_event_action_runs(rule_id, status)`,
+      // Bounded deduplication tombstones so deleting historical events does not allow immediate replay.
+      `CREATE TABLE IF NOT EXISTS tal_event_dedup (
+        source_id TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        event_id TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (source_id, external_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_event_dedup_expires ON tal_event_dedup(expires_at)`,
       // Bounded daily counters for global event quotas, AI classification caps, and auth/failure metrics.
       `CREATE TABLE IF NOT EXISTS tal_event_daily_counts (
         day TEXT PRIMARY KEY,
