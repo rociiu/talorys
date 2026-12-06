@@ -1,4 +1,5 @@
 import type { Automation, Project, Task } from "./schemas";
+import type { EventActionType, EventSourceType, EventStatus } from "./events";
 
 export interface TodayTaskGroups {
   today: Task[];
@@ -21,6 +22,27 @@ export interface TodayProject extends Project {
   last_activity_at: string;
 }
 
+export interface TodayEventItem {
+  id: string;
+  source_name: string;
+  source_type: EventSourceType;
+  event_type: string;
+  title: string;
+  status: EventStatus;
+  received_at: string;
+  action_types: EventActionType[];
+  created_task_id: string | null;
+  created_note_id: string | null;
+}
+
+export interface TodayEventsSummary {
+  active_sources: number;
+  failed_count: number;
+  pending_approvals: number;
+  pending_events: number;
+  recent: TodayEventItem[];
+}
+
 export type TodaySuggestion =
   | { kind: "review_overdue"; count: number }
   | { kind: "plan_project" | "review_project"; project_id: string; project_name: string; count: number }
@@ -36,4 +58,5 @@ export interface TodayOverview {
   projects: TodayProject[];
   automations: Automation[];
   suggestion: TodaySuggestion | null;
+  events?: TodayEventsSummary;
 }

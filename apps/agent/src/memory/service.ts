@@ -90,11 +90,21 @@ export class MemoryHistoryService {
 
   // ---------- Writes ----------
 
-  async create(input: { content: string; category?: MemoryCategory; source?: Memory["source"] }, opts: { signal?: AbortSignal } = {}): Promise<WriteResult> {
+  async create(input: { id?: string; content: string; category?: MemoryCategory; source?: Memory["source"] }, opts: { signal?: AbortSignal } = {}): Promise<WriteResult> {
     const { duplicate, ...memory } = this.repo.create({ ...input, valid_from: extractStatedDate(input.content) });
     // Saved first: nothing below can lose the memory.
     if (duplicate) return { memory, superseded: [], reviews: [] };
     return this.afterWrite(memory, opts.signal);
+  }
+
+  /** Synchronous insert (for callers committing inside a larger DB transaction), paired with `runPostWriteChecks`. */
+  createSync(input: { id?: string; content: string; category?: MemoryCategory; source?: Memory["source"] }): Memory & { duplicate?: boolean } {
+    return this.repo.create({ ...input, valid_from: extractStatedDate(input.content) });
+  }
+
+  /** Runs best-effort conflict detection after a memory was committed synchronously. */
+  async runPostWriteChecks(memory: Memory, signal?: AbortSignal): Promise<WriteResult> {
+    return this.afterWrite(memory, signal);
   }
 
   async update(id: string, patch: { content?: string; category?: MemoryCategory }, opts: { signal?: AbortSignal } = {}): Promise<WriteResult> {

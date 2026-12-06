@@ -2,6 +2,20 @@
 
 All notable changes to Talorys are listed here. Versions match the `create-talorys` package.
 
+## Unreleased
+
+### Added
+
+- **Event Ingestion Pipeline** (#86) — receive, validate, deduplicate, and process authenticated webhooks from GitHub (HMAC-SHA256), Home Assistant, iOS Shortcuts, and custom applications inside your own SQLite Durable Object, with zero paid Cloudflare services required
+- **Event Sources, Deterministic Rules & Safe Templates** — manage sources with one-time 256-bit credentials, build Trigger → Conditions → Actions rules (`create_task`, `create_note`, `send_notification`, `propose_memory`, `record_activity`, `ignore_event`), preview rules with zero side effects, and use four built-in GitHub rule templates
+- **Coalesced Durable Object Event Dispatcher** — persistent batch processing, lease-based restart recovery, exponential retry backoff, atomic idempotent actions, bounded retention cleanup, and optional off-by-default AI classification with independent daily budgets
+- **Events UI, Today Integration & 4-Language Localization** — Activity, Sources, and Rules views with event detail inspection, pending approval resolution, Today recent activity card, and full English, Korean, Simplified Chinese, and Traditional Chinese translations
+- **Backup & Installer Support** — portable event metadata export/import without credentials (imported sources and rules arrive disabled; historical events are never replayed) and safe provisioning of `EVENT_CREDENTIAL_KEY` in `create-talorys`
+
+### Upgrading
+
+- Migration 13 adds `tal_event_sources`, `tal_events`, `tal_event_rules`, `tal_event_action_runs`, `tal_event_dedup`, and `tal_event_daily_counts`. Existing data is untouched. Run `npx create-talorys@latest update` to provision `EVENT_CREDENTIAL_KEY` (required for GitHub webhook signing secrets; generic bearer-token sources continue working with `SESSION_SECRET`).
+
 ## 0.3.0 — 2026-11-23
 
 ### Added

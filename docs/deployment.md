@@ -20,7 +20,7 @@ npx create-talorys@latest
 | Write Worker bundle, frontend, generated `wrangler.jsonc` files | `scaffold.ts`, `config.ts` |
 | Check the Workers AI model exists (no inference) | `wrangler ai models schema` |
 | Deploy the private Worker (creates the SQLite DO on first deploy) | `wrangler deploy` |
-| Store `OWNER_PASSWORD_HASH`, `SESSION_SECRET` and the Web Push keys (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`) via stdin | `wrangler secret bulk` |
+| Store `OWNER_PASSWORD_HASH`, `SESSION_SECRET`, Web Push keys (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`), `MCP_CREDENTIAL_KEY` and `EVENT_CREDENTIAL_KEY` via stdin | `wrangler secret bulk` |
 | Create/reconcile the Pages project and deploy it | `wrangler pages project create`, `wrangler pages deploy` |
 | Verify through the public URL | `verify.ts` |
 
@@ -71,7 +71,9 @@ npx wrangler deploy -c wrangler.standalone.jsonc
 
 Push notifications are optional here; see [Push notifications](#push-notifications)
 to add the keys. To connect MCP servers that need a token, also set
-`MCP_CREDENTIAL_KEY` (see [Remote MCP servers](mcp.md#configuration)). For web
+`MCP_CREDENTIAL_KEY` (see [Remote MCP servers](mcp.md#configuration)). To add
+GitHub webhook sources with encrypted signing secrets, set `EVENT_CREDENTIAL_KEY`
+(see [Event Ingestion Pipeline](event-ingestion.md)). For web
 search, set `TAVILY_API_KEY` or `EXA_API_KEY` (see [Web search](web-search.md)).
 
 `OWNER_PASSWORD` is the plain password, for deploys that cannot hash it

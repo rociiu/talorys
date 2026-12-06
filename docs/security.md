@@ -219,6 +219,50 @@ Optional. Full details: [Remote MCP servers](mcp.md#security-model).
 - Backups carry only server names, URLs and auth types; imported servers arrive
   turned off, without credentials or tools.
 
+## Event ingestion
+
+Optional external webhook ingestion. Full details: [Event Ingestion Pipeline](event-ingestion.md).
+
+- **Strict isolation**: `POST /api/events/ingest/:sourceId` uses its own
+  source-scoped authentication (`tev_` Bearer HMAC digest or GitHub
+  `X-Hub-Signature-256` raw-body HMAC-SHA256) and never grants access to owner
+  routes, tasks, notes, memories, settings, or `/api/events/*` management APIs.
+  Personal access tokens (`tal_`) cannot call webhook ingestion or event admin routes.
+- **Non-enumeration & bounded auth throttling**: invalid, missing, or unknown-source
+  credentials return identical `401` responses; failed attempts are IP-throttled in a
+  hard-bounded in-memory map (max 256 tracked clients + overflow protection that never
+  evicts active throttled clients) with coalesced activity logs and buffered daily
+  counter updates so auth floods cannot exhaust DO memory or grow SQLite.
+- **Signing-secret encryption & credential revisions**: GitHub webhook secrets are
+  AES-256-GCM encrypted under `EVENT_CREDENTIAL_KEY` bound to `sourceId` as associated
+  data. Generic bearer tokens are stored only as source-bound
+  `HMAC-SHA256(SESSION_SECRET, …)` digests and shown once at creation or rotation.
+  Every ingestion commit re-checks the authoritative source's enabled state,
+  `credential_revision`, and `allowed_event_types` inside the SQLite transaction so
+  mid-flight credential rotation or source disablement takes effect atomically.
+- **Untrusted payloads**: streaming byte limits are enforced before parsing; depth,
+  property count, array length, string length, and timestamp validity are checked;
+  prototype-pollution keys are stripped; known sensitive field names are redacted;
+  template rendering never evaluates expressions or code; and XSS strings are
+  rendered as escaped text.
+- **Authorization, revocation & AI boundaries**: `credential_revision` governs
+  webhook authentication independently from `authorization_revision` (incremented on
+  enable/disable, `allowed_event_types`, or AI-permission changes). Both
+  `source_auth_revision` and `rule_version` are enforced right before every automated
+  action, retry, recovery, and owner approval, and across in-flight AI classification.
+  Disabling or deleting a source, or disabling, modifying, or deleting a rule
+  immediately cancels unfinished, failed/retryable, and awaiting-approval runs;
+  authorization cancellation is terminal and cannot be bypassed by manual retry or
+  re-enabling the source/rule. `propose_memory` and optional AI suggestions require
+  explicit owner approval, commit atomically inside SQLite, and expire after 7 days
+  (reconciled lazily on read and enforced authoritatively on approval); prompt
+  injections in event content remain inert.
+- **Backups**: credentials, hashes, encrypted secrets, and active leases are never
+  exported; imported sources and rules arrive disabled; imported historical events
+  are marked `is_imported = 1` (isolated from live deduplication via a partial unique
+  index) and cannot be replayed; imported action runs may only attach to imported
+  events (`is_imported = 1`) and use namespaced `import:` idempotency keys.
+
 ## Reporting
 
 Please report vulnerabilities privately via GitHub Security Advisories.

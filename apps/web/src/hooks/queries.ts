@@ -3,6 +3,14 @@ import type {
   AutomationRun,
   Conversation,
   ChatMessage,
+  EventApprovalItem,
+  EventDetail,
+  EventRule,
+  EventRuleTemplate,
+  EventSource,
+  EventStatsOverview,
+  EventStatus,
+  EventSummary,
   McpServerInfo,
   McpToolInfo,
   Memory,
@@ -50,6 +58,13 @@ export const keys = {
   mcpServers: ["mcp", "servers"] as const,
   mcpTools: (id: string) => ["mcp", "tools", id] as const,
   webSearch: ["web-search"] as const,
+  events: ["events"] as const,
+  eventStats: ["events", "stats"] as const,
+  eventDetail: (id: string) => ["events", "detail", id] as const,
+  eventSources: ["events", "sources"] as const,
+  eventRules: ["events", "rules"] as const,
+  eventTemplates: ["events", "templates"] as const,
+  eventApprovals: ["events", "approvals"] as const,
 };
 
 export const taskDataKeys = [keys.tasks, keys.today, keys.projectDetails] as const;
@@ -244,6 +259,85 @@ export function useMcpTools(serverId: string | null) {
     queryKey: keys.mcpTools(serverId ?? ""),
     queryFn: () => api<{ tools: McpToolInfo[] }>(`/mcp/servers/${serverId}/tools`).then((r) => r.tools),
     enabled: !!serverId,
+  });
+}
+
+export function useEventStats() {
+  return useQuery({
+    queryKey: keys.eventStats,
+    queryFn: () => api<EventStatsOverview>("/events/stats"),
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+  });
+}
+
+export interface EventsListParams {
+  source_id?: string;
+  event_type?: string;
+  status?: EventStatus | "all";
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export function useEventsList(params: EventsListParams) {
+  const qs = new URLSearchParams();
+  if (params.source_id) qs.set("source_id", params.source_id);
+  if (params.event_type) qs.set("event_type", params.event_type);
+  if (params.status && params.status !== "all") qs.set("status", params.status);
+  if (params.q) qs.set("q", params.q);
+  if (params.limit) qs.set("limit", String(params.limit));
+  if (params.offset) qs.set("offset", String(params.offset));
+  const queryStr = qs.toString();
+  return useQuery({
+    queryKey: [...keys.events, "list", params],
+    queryFn: () =>
+      api<{ events: EventSummary[]; total: number; has_more: boolean; event_types: string[] }>(
+        `/events${queryStr ? `?${queryStr}` : ""}`,
+      ),
+    placeholderData: (prev) => prev,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+  });
+}
+
+export function useEventDetail(id: string | null) {
+  return useQuery({
+    queryKey: keys.eventDetail(id ?? ""),
+    queryFn: () => api<EventDetail>(`/events/${encodeURIComponent(id ?? "")}`),
+    enabled: !!id,
+  });
+}
+
+export function useEventSources() {
+  return useQuery({
+    queryKey: keys.eventSources,
+    queryFn: () =>
+      api<{ sources: EventSource[]; max_sources: number; github_credentials_available: boolean }>("/events/sources"),
+  });
+}
+
+export function useEventRules() {
+  return useQuery({
+    queryKey: keys.eventRules,
+    queryFn: () => api<{ rules: EventRule[]; max_rules: number }>("/events/rules"),
+  });
+}
+
+export function useEventTemplates() {
+  return useQuery({
+    queryKey: keys.eventTemplates,
+    queryFn: () => api<{ templates: EventRuleTemplate[] }>("/events/templates").then((r) => r.templates),
+    staleTime: 5 * 60_000,
+  });
+}
+
+export function useEventApprovals() {
+  return useQuery({
+    queryKey: keys.eventApprovals,
+    queryFn: () => api<{ approvals: EventApprovalItem[] }>("/events/approvals").then((r) => r.approvals),
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
   });
 }
 

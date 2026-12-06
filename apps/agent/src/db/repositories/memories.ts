@@ -89,8 +89,12 @@ export class MemoryRepository {
   }
 
   /** Creates a memory. An identical current memory is refreshed instead of duplicated. */
-  create(input: { content: string; category?: MemoryCategory; source?: Memory["source"]; valid_from?: string | null }): Memory & { duplicate?: boolean } {
+  create(input: { id?: string; content: string; category?: MemoryCategory; source?: Memory["source"]; valid_from?: string | null }): Memory & { duplicate?: boolean } {
     const content = input.content.trim();
+    if (input.id) {
+      const byId = this.get(input.id);
+      if (byId) return { ...byId, duplicate: true };
+    }
     const dup = this.db.one<Memory>(
       `SELECT * FROM tal_memories WHERE lower(content) = lower(?) AND status != 'historical' ORDER BY updated_at DESC LIMIT 1`,
       content,
@@ -102,7 +106,7 @@ export class MemoryRepository {
     }
     const ts = now();
     const memory: Memory = {
-      id: newId(),
+      id: input.id ?? newId(),
       content,
       category: input.category ?? "other",
       source: input.source ?? "manual",
