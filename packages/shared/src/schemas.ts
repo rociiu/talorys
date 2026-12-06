@@ -53,7 +53,7 @@ export interface Memory {
   id: string;
   content: string;
   category: MemoryCategory;
-  source: "manual" | "agent" | "import" | "remote";
+  source: "manual" | "agent" | "import" | "remote" | "event";
   /** Lifecycle: current fact, past fact kept as history, or flagged as possibly outdated. */
   status: MemoryStatus;
   /** The newer memory that replaced this one, if any. */
@@ -421,6 +421,11 @@ export const backupSchema = z.object({
     automations: z.array(backupEntity({ id, name: z.string(), kind: z.string(), schedule: z.unknown() })).default([]),
     /** Connection details only: no credentials, sessions or tool choices. Imported servers arrive disabled. */
     mcp_servers: z.array(backupEntity({ id, name: z.string(), url: z.string(), auth_type: z.string() })).default([]),
+    /** Event ingestion configuration & history without credentials or active leases. Imported sources and rules arrive disabled. */
+    event_sources: z.array(backupEntity({ id, name: z.string(), source_type: z.string(), auth_type: z.string() })).default([]),
+    event_rules: z.array(backupEntity({ id, name: z.string(), event_type: z.string() })).default([]),
+    events: z.array(backupEntity({ id, source_id: id, event_type: z.string(), external_id: z.string(), title: z.string(), received_at: z.string() })).default([]),
+    event_action_runs: z.array(backupEntity({ id, event_id: id, action_id: z.string(), action_type: z.string(), idempotency_key: z.string() })).default([]),
   }),
 });
 export type Backup = z.infer<typeof backupSchema>;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
-import { Bell, Brain, CalendarClock, CheckSquare, House, LogOut, type LucideIcon, MessageSquare, NotebookPen, Settings } from "lucide-react";
+import { Bell, Brain, CalendarClock, CheckSquare, House, LogOut, type LucideIcon, MessageSquare, NotebookPen, Settings, Webhook } from "lucide-react";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Logo } from "./Logo";
 import { NotificationCenter } from "./NotificationCenter";
@@ -13,13 +13,14 @@ import { type MessageKey, useI18n } from "../lib/i18n";
 
 type NavKey = Extract<MessageKey, `nav.${string}`>;
 
-const NAV: readonly { to: string; label: NavKey; mobileLabel?: NavKey; icon: LucideIcon }[] = [
+const NAV: readonly { to: string; label: NavKey; mobileLabel?: NavKey; icon: LucideIcon; desktopOnly?: boolean }[] = [
   { to: "/today", label: "nav.today", icon: House },
   { to: "/chat", label: "nav.chat", icon: MessageSquare },
   { to: "/tasks", label: "nav.tasks", icon: CheckSquare },
   { to: "/memory", label: "nav.memory", icon: Brain },
   { to: "/notes", label: "nav.notes", icon: NotebookPen },
   { to: "/automations", label: "nav.automations", mobileLabel: "nav.automationsShort", icon: CalendarClock },
+  { to: "/events", label: "nav.events", icon: Webhook, desktopOnly: true },
 ];
 
 export function AppShell() {
@@ -121,6 +122,9 @@ export function AppShell() {
             <span className="font-semibold tracking-tight">{agentName}</span>
           </div>
           <div className="flex items-center">
+            <NavLink to="/events" className="rounded-lg p-2 text-fg-muted hover:bg-muted" aria-label={t("nav.events")}>
+              <Webhook className="h-[18px] w-[18px]" />
+            </NavLink>
             {bell}
             <NavLink to="/settings" className="rounded-lg p-2 text-fg-muted hover:bg-muted" aria-label={t("nav.settings")}>
               <Settings className="h-[18px] w-[18px]" />
@@ -139,7 +143,7 @@ export function AppShell() {
           aria-label={t("nav.main")}
           className="mobile-nav fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t border-border bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
         >
-          {NAV.map(({ to, label, mobileLabel, icon: Icon }) => (
+          {NAV.filter((item) => !item.desktopOnly).map(({ to, label, mobileLabel, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}

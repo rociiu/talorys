@@ -15,6 +15,7 @@ import { semanticExtensions } from "../semantic";
 import { AppError } from "../api/errors";
 import { semanticNeighbors } from "../semantic/neighbors";
 import { CLEF_MODEL, type ClefRun } from "../memory/conflict";
+import type { EventScheduler } from "../events/dispatcher";
 
 interface AgentState {
   /** Unread notifications, kept in agent state for cheap polling. */
@@ -23,6 +24,10 @@ interface AgentState {
 
 interface AutomationPayload {
   automationId: string;
+}
+
+interface EventDispatcherPayload {
+  reason: string;
 }
 
 const api = createApi();
@@ -50,6 +55,16 @@ export class TalorysAgent extends Agent<Env, AgentState> {
         },
         exists: async (id) => (await this.getScheduleById(id)) !== undefined,
       };
+      const eventScheduler: EventScheduler = {
+        schedule: async (at) => {
+          const s = await this.schedule<EventDispatcherPayload>(at, "runEventDispatcher", { reason: "dispatch" });
+          return s.id;
+        },
+        cancel: async (id) => {
+          await this.cancelSchedule(id);
+        },
+        exists: async (id) => (await this.getScheduleById(id)) !== undefined,
+      };
       this._services = createServices(
         this.ctx.storage,
         this.env,
@@ -60,6 +75,11 @@ export class TalorysAgent extends Agent<Env, AgentState> {
           ...(this.env.TALORYS_ENV === "development" ? { onAiCheck: (check) => console.info("memory.ai_check", JSON.stringify(check)) } : {}),
         },
         (work) => this.ctx.waitUntil(work),
+        {
+          scheduler: eventScheduler,
+          aiProvider: () => this.aiProvider(),
+          onNotificationsChanged: () => this.refreshUnread(),
+        },
       );
       migrate(this._services.db);
     }
@@ -73,6 +93,12 @@ export class TalorysAgent extends Agent<Env, AgentState> {
       if (repaired > 0) services.activity.record("automation.reconciled", `Recovered ${repaired} schedule(s) after restart`);
     } catch (error) {
       console.error("Schedule reconciliation failed", error);
+    }
+    try {
+      const { recovered } = await services.eventDispatcher.reconcile();
+      if (recovered > 0) services.activity.record("event.reconciled", `Recovered ${recovered} interrupted event(s) after restart`);
+    } catch (error) {
+      console.error("Event dispatcher reconciliation failed", error);
     }
   }
 
@@ -128,6 +154,12 @@ export class TalorysAgent extends Agent<Env, AgentState> {
         throw error;
       }
     });
+    this.refreshUnread();
+  }
+
+  /** Coalesced scheduled callback invoked by the Agents SDK for event batch processing. */
+  async runEventDispatcher(): Promise<void> {
+    await this.services.eventDispatcher.processBatch();
     this.refreshUnread();
   }
 

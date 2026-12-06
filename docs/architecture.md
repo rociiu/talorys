@@ -205,7 +205,9 @@ confirming. A turn the owner stops withdraws any plan it proposed.
 `tal_projects`, `tal_tasks`, `tal_notes`, `tal_automations`,
 `tal_automation_runs`, `tal_notifications`, `tal_activity`, `tal_sessions`,
 `tal_login_attempts`, `tal_usage_daily`, `tal_model_usage_daily`,
-`tal_memory_reviews`, `tal_push_subscriptions`, plus FTS tables. Migration 3
+`tal_memory_reviews`, `tal_push_subscriptions`, `tal_event_sources`,
+`tal_events`, `tal_event_rules`, `tal_event_action_runs`,
+`tal_event_daily_counts`, plus FTS tables. Migration 3
 added `tal_messages.source` (chat or import); migration 4 added memory lifecycle
 columns (`status`, `superseded_by`, `valid_from`, `valid_until`) and the
 `tal_memory_reviews` table; existing memories default to `active`. Migration 5
@@ -215,7 +217,31 @@ Migration 7 adds per-day, per-model provenance and persisted price estimates,
 leaving legacy chat tokens untouched. Existing semantic embedding counters are
 copied into its legacy token bucket without creating semantic tables when the
 feature has never been enabled. Migrations 8–10 add remote access tokens and
-their counters; migration 11 adds `tal_task_plan_drafts` for proposed task plans.
+their counters; migration 11 adds `tal_task_plan_drafts` for proposed task plans;
+migration 12 adds remote MCP server and tool tables; migration 13 adds the Event
+Ingestion Pipeline tables (`tal_event_sources`, `tal_events`, `tal_event_rules`,
+`tal_event_action_runs`, `tal_event_daily_counts`).
+
+## Event Ingestion Pipeline
+
+`apps/agent/src/events/` — see [event-ingestion.md](event-ingestion.md).
+
+- **Ingestion (`POST /api/events/ingest/:sourceId`)**: isolated from owner session,
+  CSRF, and personal access token middleware. Enforces streaming raw body size limits
+  before parsing, authenticates via source-scoped Bearer HMAC (`tev_…`) or GitHub
+  `X-Hub-Signature-256` HMAC-SHA256, normalizes and redacts payloads, deduplicates
+  atomically on `(source_id, external_id)`, persists to SQLite, arms one coalesced
+  Agents SDK schedule (`runEventDispatcher`), and returns HTTP `202` without waiting
+  for rules or AI.
+- **Coalesced Dispatcher (`events/dispatcher.ts`)**: processes bounded batches (10
+  events) using lease-based claims, recovers expired leases on `TalorysAgent.onStart`,
+  coexists cleanly with `AutomationService` SDK schedules, retries retryable errors
+  with backoff (1 min, 5 min, fail), and runs periodic retention cleanup.
+- **Rules & Actions (`events/rules.ts`, `events/templates.ts`, `events/actions.ts`)**:
+  deterministic Trigger → Conditions → Actions engine with safe `{{path}}` template
+  substitution (no eval, regex, or prototype traversal), rule versioning, atomic
+  idempotent DB transactions, and explicit approval gates for `propose_memory` and
+  optional AI suggestions.
 
 ## Free-tier choices
 

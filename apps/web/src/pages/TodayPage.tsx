@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Link } from "react-router";
-import { getZonedParts, type Task, type TodayProject, type TodaySuggestion } from "@talorys/shared";
-import { AlarmClock, ArrowRight, ArrowUpRight, CalendarDays, CheckCircle2, Circle, CircleDot, Flag, FolderKanban, Lightbulb, MessageSquare, Plus, X } from "lucide-react";
+import { getZonedParts, type Task, type TodayEventsSummary, type TodayProject, type TodaySuggestion } from "@talorys/shared";
+import { AlarmClock, ArrowRight, ArrowUpRight, CalendarDays, CheckCircle2, Circle, CircleDot, Flag, FolderKanban, Lightbulb, MessageSquare, Plus, Webhook, X } from "lucide-react";
 import { OnboardingCard } from "../components/OnboardingCard";
 import { TaskEditor } from "../components/TaskEditor";
+import { actionTypeKey, EventStatusBadge } from "../components/events/EventLabels";
 import { Badge, Button, ErrorNotice } from "../components/ui";
 import { taskDataKeys, useApiMutation, useSettings, useToday } from "../hooks/queries";
 import { api } from "../lib/api";
@@ -127,6 +128,10 @@ export default function TodayPage() {
               <TaskGroup title={t("today.todayTasks")} tasks={data.tasks.today} timezone={timezone} projects={data.projects} onOpen={setEditing} onComplete={(task) => toggle.mutate(task)} completingId={toggle.isPending ? toggle.variables?.id : undefined} viewAll="/tasks?view=today" empty={t("today.noToday")} embedded />
             </div>
           </section>
+
+          {data.events && (data.events.recent.length > 0 || data.events.failed_count > 0 || data.events.pending_approvals > 0 || data.events.active_sources > 0) && (
+            <RecentEventsSection events={data.events} />
+          )}
         </div>
       )}
       <TaskEditor task={editing} onClose={() => setEditing(null)} tz={timezone} />
@@ -227,6 +232,52 @@ function SuggestionCard({ suggestion, onDismiss }: { suggestion: TodaySuggestion
       <Lightbulb className="mt-0.5 h-5 w-5 shrink-0 text-accent" />
       <div className="min-w-0 flex-1 pr-6"><h2 className="text-sm font-semibold">{title}</h2><p className="mt-0.5 text-sm leading-5 text-fg-muted">{body}</p><Link to={to} className="mt-2 inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">{action}<ArrowRight className="h-3.5 w-3.5" /></Link></div>
       <button type="button" onClick={onDismiss} className="absolute right-2 top-2 rounded-md p-1.5 text-fg-subtle hover:bg-surface hover:text-fg" aria-label={t("common.dismiss")}><X className="h-4 w-4" /></button>
+    </section>
+  );
+}
+
+function RecentEventsSection({ events }: { events: TodayEventsSummary }) {
+  const i18n = useI18n();
+  const { t } = i18n;
+  return (
+    <section aria-labelledby="recent-events-heading" className="overflow-hidden rounded-xl border border-border bg-surface">
+      <SectionHeading
+        id="recent-events-heading"
+        title={t("today.recentActivity")}
+        description={t("today.recentActivityHint")}
+        action={
+          <div className="flex items-center gap-2">
+            {events.failed_count > 0 && <Badge tone="danger">{t("today.eventsFailed", { count: events.failed_count })}</Badge>}
+            {events.pending_approvals > 0 && <Badge tone="warning">{t("today.eventsApprovals", { count: events.pending_approvals })}</Badge>}
+            <Link to="/events" className="text-xs font-medium text-accent hover:underline">
+              {t("today.viewEvents")}
+            </Link>
+          </div>
+        }
+      />
+      {events.recent.length > 0 ? (
+        <ul className="divide-y divide-border border-t border-border">
+          {events.recent.map((ev) => (
+            <li key={ev.id}>
+              <Link to={ev.created_note_id ? `/notes/${ev.created_note_id}` : ev.created_task_id ? "/tasks" : "/events"} className="flex items-start gap-3 px-4 py-3 hover:bg-subtle">
+                <Webhook className="mt-0.5 h-4 w-4 shrink-0 text-fg-subtle" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium">{ev.title}</span>
+                  <span className="mt-0.5 block text-xs text-fg-subtle">
+                    {ev.source_name}
+                    {ev.action_types.length > 0 && ` · ${ev.action_types.map((at) => t(actionTypeKey(at))).join(", ")}`}
+                    {" · "}
+                    {relativeTime(ev.received_at, i18n)}
+                  </span>
+                </span>
+                <EventStatusBadge status={ev.status} />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="border-t border-border px-4 py-6 text-center text-xs text-fg-subtle">{t("today.eventsEmpty")}</p>
+      )}
     </section>
   );
 }

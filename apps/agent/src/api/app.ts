@@ -14,6 +14,7 @@ import { pushRoutes } from "../push/routes";
 import { remoteAuth } from "../remote/middleware";
 import { remoteRoutes } from "../remote/routes";
 import { mcpRoutes } from "../mcp/routes";
+import { eventIngestRoutes, eventRoutes } from "./routes/events";
 
 export interface AppEnv {
   Bindings: { agent: TalorysAgent; env: Env };
@@ -35,6 +36,11 @@ export function createApi() {
   app.notFound(() => errorResponse(new NotFoundError("Unknown API route")));
 
   app.use("*", securityHeaders);
+
+  // External webhook ingestion: authenticated strictly by source-scoped bearer token or GitHub HMAC,
+  // isolated from browser sessions, CSRF, and personal access tokens.
+  app.route("/", eventIngestRoutes);
+
   // Before CSRF and session: a validated token skips both, a bad one fails closed.
   app.use("*", remoteAuth);
   app.use("*", csrfProtection);
@@ -50,6 +56,7 @@ export function createApi() {
   app.route("/", pushRoutes);
   app.route("/", remoteRoutes);
   app.route("/", mcpRoutes);
+  app.route("/", eventRoutes);
 
   return app;
 }

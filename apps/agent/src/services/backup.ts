@@ -2,14 +2,22 @@ import {
   BACKUP_FORMAT,
   BACKUP_VERSION,
   type Backup,
+  EVENT_ACTION_RUN_STATUSES,
+  EVENT_ACTION_TYPES,
+  EVENT_AUTH_TYPES,
+  EVENT_LIMITS,
+  EVENT_SOURCE_TYPES,
+  EVENT_STATUSES,
   MEMORY_CATEGORIES,
   MEMORY_STATUSES,
   TALORYS_VERSION,
   backupSchema,
+  eventRuleActionSchema,
   languagePreferenceSchema,
   MAX_MCP_SERVERS,
   MCP_AUTH_TYPES,
   scheduleSpecSchema,
+  validatedConditionGroupSchema,
 } from "@talorys/shared";
 import type { Services } from "./container";
 import { ValidationError } from "../api/errors";
@@ -47,6 +55,48 @@ export function exportData(s: Services): Backup {
         .map((a) => ({ ...a, schedule: JSON.parse(String(a.schedule)), enabled: a.enabled === 1 })),
       // Where each server is and how it authenticates; never the credential, a session or tool choices.
       mcp_servers: db.all(`SELECT id, name, url, auth_type, created_at FROM tal_mcp_servers ORDER BY created_at`),
+      // Event source metadata without any credentials, hashes, hints, or secrets.
+      event_sources: db
+        .all<Record<string, unknown>>(
+          `SELECT id, name, source_type, description, auth_type, allowed_event_types, rate_limit_per_min, retention_days, created_at, updated_at
+           FROM tal_event_sources ORDER BY created_at`,
+        )
+        .map((row) => ({ ...row, allowed_event_types: parseJsonSafe(row.allowed_event_types, []) })),
+      // Event rules without active enablement or AI opt-in flags.
+      event_rules: db
+        .all<Record<string, unknown>>(
+          `SELECT id, name, description, enabled, source_id, source_type, event_type, conditions, actions, priority, version, created_at, updated_at
+           FROM tal_event_rules ORDER BY priority ASC, created_at ASC`,
+        )
+        .map((row) => ({
+          ...row,
+          enabled: row.enabled === 1,
+          conditions: parseJsonSafe(row.conditions, { logic: "and", conditions: [] }),
+          actions: parseJsonSafe(row.actions, []),
+        })),
+      // Historical events without active leases.
+      events: db
+        .all<Record<string, unknown>>(
+          `SELECT id, source_id, source_name, source_type, event_type, external_id, title, description, payload,
+                  occurred_at, received_at, processed_at, status, attempts, last_error, ai_classification, matched_rule_ids, is_test
+           FROM tal_events ORDER BY received_at DESC LIMIT ?`,
+          EVENT_LIMITS.maxRetainedEvents,
+        )
+        .map((row) => ({
+          ...row,
+          payload: parseJsonSafe(row.payload, {}),
+          ai_classification: parseJsonSafe(row.ai_classification, null),
+          matched_rules: parseJsonSafe(row.matched_rule_ids, []),
+          is_test: row.is_test === 1,
+        })),
+      // Non-sensitive action run metadata.
+      event_action_runs: db
+        .all<Record<string, unknown>>(
+          `SELECT id, event_id, rule_id, rule_name, rule_version, action_id, action_type, status, idempotency_key,
+                  attempts, target_entity_type, target_entity_id, error, created_at, started_at, finished_at
+           FROM tal_event_action_runs ORDER BY created_at DESC LIMIT ?`,
+          EVENT_LIMITS.maxRetainedEvents * 2,
+        ),
     },
   } as unknown as Backup;
 }
@@ -63,7 +113,22 @@ export interface ImportSummary {
   automations_paused: number;
   /** Imported MCP servers arrive disabled, without credentials or enabled tools. */
   mcp_servers: number;
+  /** Imported event sources arrive disabled and without credentials. */
+  event_sources: number;
+  /** Imported event rules arrive disabled until explicitly reviewed. */
+  event_rules: number;
+  /** Imported historical events are never replayed. */
+  events: number;
   ignored_settings: string[];
+}
+
+function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== "string") return (raw as T) ?? fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
 }
 
 const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
@@ -220,6 +285,145 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
       });
       mcpServers++;
     }
+    // Event sources arrive disabled with no credentials and AI classification off. Existing sources stay untouched.
+    let eventSources = 0;
+    for (const src of d.event_sources) {
+      if (db.one(`SELECT 1 AS x FROM tal_event_sources WHERE id = ?`, src.id)) continue;
+      if (s.eventSourcesRepo.count() >= EVENT_LIMITS.maxSources * 2) continue;
+      const sourceType = pick(src.source_type, EVENT_SOURCE_TYPES, "generic");
+      const authType = sourceType === "github" ? "github_hmac" : pick(src.auth_type, EVENT_AUTH_TYPES, "bearer");
+      const allowed = Array.isArray(src.allowed_event_types)
+        ? src.allowed_event_types.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 120).slice(0, 30)
+        : [];
+      const rateLimit =
+        typeof src.rate_limit_per_min === "number" && Number.isInteger(src.rate_limit_per_min)
+          ? Math.max(1, Math.min(EVENT_LIMITS.maxSourceRateLimitPerMin, src.rate_limit_per_min))
+          : EVENT_LIMITS.defaultSourceRateLimitPerMin;
+      const retentionDays =
+        typeof src.retention_days === "number" && Number.isInteger(src.retention_days)
+          ? Math.max(EVENT_LIMITS.minRetentionDays, Math.min(EVENT_LIMITS.maxRetentionDays, src.retention_days))
+          : EVENT_LIMITS.defaultRetentionDays;
+      s.eventSourcesRepo.create({
+        id: src.id,
+        name: src.name.slice(0, 80),
+        source_type: sourceType,
+        description: str(src.description).slice(0, 400),
+        enabled: false,
+        auth_type: authType,
+        credential_hash: null,
+        credential_encrypted: null,
+        credential_hint: "",
+        allowed_event_types: allowed,
+        rate_limit_per_min: rateLimit,
+        retention_days: retentionDays,
+        ai_classification_enabled: false,
+        created_at: str(src.created_at, now),
+        updated_at: now,
+      });
+      eventSources++;
+    }
+    // Event rules arrive disabled with AI classification off until explicitly reviewed by the owner.
+    let eventRules = 0;
+    for (const rule of d.event_rules) {
+      if (db.one(`SELECT 1 AS x FROM tal_event_rules WHERE id = ?`, rule.id)) continue;
+      const parsedConditions = validatedConditionGroupSchema.safeParse(rule.conditions ?? { logic: "and", conditions: [] });
+      if (!parsedConditions.success) continue;
+      const rawActions = Array.isArray(rule.actions) ? rule.actions.slice(0, EVENT_LIMITS.maxActionsPerRule) : [];
+      const validActions = rawActions
+        .map((a) => eventRuleActionSchema.safeParse(a))
+        .filter((r) => r.success)
+        .map((r) => r.data);
+      if (validActions.length === 0) continue;
+      const sourceId = typeof rule.source_id === "string" && db.one(`SELECT 1 AS x FROM tal_event_sources WHERE id = ?`, rule.source_id) ? rule.source_id : null;
+      const sourceType = typeof rule.source_type === "string" && (EVENT_SOURCE_TYPES as readonly string[]).includes(rule.source_type) ? (rule.source_type as (typeof EVENT_SOURCE_TYPES)[number]) : null;
+      const priority = typeof rule.priority === "number" && Number.isInteger(rule.priority) ? Math.max(0, Math.min(10_000, rule.priority)) : 100;
+      const version = typeof rule.version === "number" && Number.isInteger(rule.version) && rule.version >= 1 ? rule.version : 1;
+      s.eventRulesRepo.create({
+        id: rule.id,
+        name: rule.name.slice(0, 120),
+        description: str(rule.description).slice(0, 500),
+        enabled: false,
+        source_id: sourceId,
+        source_type: sourceType,
+        event_type: rule.event_type.slice(0, EVENT_LIMITS.maxEventTypeLength),
+        conditions: parsedConditions.data,
+        actions: validActions,
+        ai_classification_enabled: false,
+        priority,
+        version,
+        created_at: str(rule.created_at, now),
+        updated_at: now,
+      });
+      eventRules++;
+    }
+    // Historical events are stored with is_imported = 1 and terminal status; they are NEVER replayed.
+    let importedEvents = 0;
+    for (const ev of d.events) {
+      const rawStatus = pick(ev.status, EVENT_STATUSES, "completed");
+      const safeStatus =
+        rawStatus === "pending" || rawStatus === "processing" || rawStatus === "retry_scheduled" || rawStatus === "awaiting_approval"
+          ? "cancelled"
+          : rawStatus;
+      const payloadStr = JSON.stringify(typeof ev.payload === "object" && ev.payload !== null && !Array.isArray(ev.payload) ? ev.payload : {}).slice(0, EVENT_LIMITS.maxNormalizedPayloadBytes);
+      const { changes } = db.run(
+        `INSERT INTO tal_events (
+          id, source_id, source_name, source_type, event_type, external_id, title, description, payload,
+          occurred_at, received_at, processed_at, status, attempts, next_attempt_at, lease_owner, lease_expires_at,
+          last_error, ai_classification, matched_rule_ids, is_test, is_imported
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, 1)
+        ON CONFLICT DO NOTHING`,
+        ev.id,
+        ev.source_id,
+        str(ev.source_name, "Imported source").slice(0, 80),
+        pick(ev.source_type, EVENT_SOURCE_TYPES, "generic"),
+        ev.event_type.slice(0, EVENT_LIMITS.maxEventTypeLength),
+        ev.external_id.slice(0, EVENT_LIMITS.maxExternalIdLength),
+        ev.title.slice(0, EVENT_LIMITS.maxTitleLength),
+        str(ev.description).slice(0, EVENT_LIMITS.maxDescriptionLength),
+        payloadStr,
+        strOrNull(ev.occurred_at),
+        ev.received_at,
+        strOrNull(ev.processed_at) ?? ev.received_at,
+        safeStatus,
+        typeof ev.attempts === "number" && Number.isInteger(ev.attempts) ? Math.max(0, ev.attempts) : 0,
+        strOrNull(ev.last_error),
+        ev.ai_classification && typeof ev.ai_classification === "object" ? JSON.stringify(ev.ai_classification).slice(0, 2000) : null,
+        Array.isArray(ev.matched_rules) ? JSON.stringify(ev.matched_rules).slice(0, 4000) : "[]",
+        ev.is_test === true ? 1 : 0,
+      );
+      if (changes > 0) importedEvents++;
+    }
+    for (const run of d.event_action_runs) {
+      if (!db.one(`SELECT 1 AS x FROM tal_events WHERE id = ?`, run.event_id)) continue;
+      const rawRunStatus = pick(run.status, EVENT_ACTION_RUN_STATUSES, "succeeded");
+      const safeRunStatus =
+        rawRunStatus === "pending" || rawRunStatus === "running" || rawRunStatus === "awaiting_approval"
+          ? "cancelled"
+          : rawRunStatus;
+      db.run(
+        `INSERT INTO tal_event_action_runs (
+          id, event_id, rule_id, rule_name, rule_version, action_id, action_type, status, idempotency_key,
+          attempts, target_entity_type, target_entity_id, rendered_preview, error, created_at, started_at, finished_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
+        ON CONFLICT DO NOTHING`,
+        run.id,
+        run.event_id,
+        strOrNull(run.rule_id),
+        str(run.rule_name).slice(0, 120),
+        typeof run.rule_version === "number" && Number.isInteger(run.rule_version) ? run.rule_version : 0,
+        run.action_id.slice(0, 64),
+        pick(run.action_type, EVENT_ACTION_TYPES, "record_activity"),
+        safeRunStatus,
+        run.idempotency_key.slice(0, 256),
+        typeof run.attempts === "number" && Number.isInteger(run.attempts) ? Math.max(0, run.attempts) : 0,
+        strOrNull(run.target_entity_type),
+        strOrNull(run.target_entity_id),
+        strOrNull(run.error),
+        str(run.created_at, now),
+        strOrNull(run.started_at),
+        strOrNull(run.finished_at),
+      );
+    }
     const settings: Record<string, unknown> = { ...d.settings };
     const ignored = IMPORT_IGNORED_SETTINGS.filter((key) => key in settings);
     for (const key of ignored) delete settings[key];
@@ -239,6 +443,9 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
       automations,
       automations_paused: automations,
       mcp_servers: mcpServers,
+      event_sources: eventSources,
+      event_rules: eventRules,
+      events: importedEvents,
       ignored_settings: [...ignored],
     };
   });

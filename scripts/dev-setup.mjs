@@ -35,6 +35,11 @@ function mcpKey() {
   return `MCP_CREDENTIAL_KEY=${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
 }
 
+/** Encrypts event source signing secrets (e.g. GitHub webhooks) at rest. */
+function eventKey() {
+  return `EVENT_CREDENTIAL_KEY=${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+}
+
 /** True when `name=` has a non-empty value in a .dev.vars file. */
 function hasVar(text, name) {
   return new RegExp(`^${name}=\\S`, "m").test(text);
@@ -49,6 +54,7 @@ if (existsSync(target) && !force) {
     next += `${(await vapidKeys()).join("\n")}\n`;
   }
   if (!hasVar(next, "MCP_CREDENTIAL_KEY")) next = `${next.replace(/\n*$/, "\n")}${mcpKey()}\n`;
+  if (!hasVar(next, "EVENT_CREDENTIAL_KEY")) next = `${next.replace(/\n*$/, "\n")}${eventKey()}\n`;
   if (next === current) {
     console.log("apps/agent/.dev.vars exists (use --force to regenerate).");
   } else {
@@ -69,6 +75,7 @@ if (existsSync(target) && !force) {
       `SESSION_SECRET=${b64url(crypto.getRandomValues(new Uint8Array(32)))}`,
       ...(await vapidKeys()),
       mcpKey(),
+      eventKey(),
       "",
     ].join("\n"),
   );

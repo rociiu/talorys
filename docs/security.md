@@ -219,6 +219,36 @@ Optional. Full details: [Remote MCP servers](mcp.md#security-model).
 - Backups carry only server names, URLs and auth types; imported servers arrive
   turned off, without credentials or tools.
 
+## Event ingestion
+
+Optional external webhook ingestion. Full details: [Event Ingestion Pipeline](event-ingestion.md).
+
+- **Strict isolation**: `POST /api/events/ingest/:sourceId` uses its own
+  source-scoped authentication (`tev_` Bearer HMAC digest or GitHub
+  `X-Hub-Signature-256` raw-body HMAC-SHA256) and never grants access to owner
+  routes, tasks, notes, memories, settings, or `/api/events/*` management APIs.
+  Personal access tokens (`tal_`) cannot call webhook ingestion or event admin routes.
+- **Non-enumeration**: invalid, missing, or unknown-source credentials return
+  identical `401` responses; failed attempts are IP-throttled in memory with a
+  single daily counter row so auth floods cannot grow SQLite.
+- **Signing-secret encryption**: GitHub webhook secrets are AES-256-GCM encrypted
+  under `EVENT_CREDENTIAL_KEY` bound to `sourceId` as associated data. Generic
+  bearer tokens are stored only as source-bound `HMAC-SHA256(SESSION_SECRET, …)`
+  digests and shown once at creation or rotation.
+- **Untrusted payloads**: streaming byte limits are enforced before parsing; depth,
+  property count, array length, string length, and timestamp validity are checked;
+  prototype-pollution keys are stripped; known sensitive field names are redacted;
+  template rendering never evaluates expressions or code; and XSS strings are
+  rendered as escaped text.
+- **Authorization & AI boundaries**: rules are explicit grants version-checked
+  before every action (including retries); disabling or deleting a source cancels
+  pending work immediately; `propose_memory` and optional AI suggestions never
+  silently alter personal memories or execute unauthorized actions without owner
+  approval; prompt injections in event content remain inert.
+- **Backups**: credentials, hashes, encrypted secrets, and active leases are never
+  exported; imported sources and rules arrive disabled; imported historical events
+  are marked `is_imported = 1` and cannot be replayed.
+
 ## Reporting
 
 Please report vulnerabilities privately via GitHub Security Advisories.

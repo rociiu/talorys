@@ -40,7 +40,7 @@ function writeMessage(t: I18n["t"], r: WriteResponse): string {
 }
 
 const sourceLabel = (t: I18n["t"], m: Memory) =>
-  m.source === "agent" ? t("memory.sourceAgent") : m.source === "import" ? t("memory.sourceImport") : m.source === "remote" ? t("memory.sourceRemote") : t("memory.sourceManual");
+  m.source === "agent" ? t("memory.sourceAgent") : m.source === "import" ? t("memory.sourceImport") : m.source === "remote" ? t("memory.sourceRemote") : m.source === "event" ? t("memory.sourceEvent") : t("memory.sourceManual");
 
 export default function MemoryPage() {
   const i18n = useI18n();

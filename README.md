@@ -33,6 +33,7 @@ Or install it with [Appflare](https://appflare.dev), which deploys it as a
 - **Tasks, notes and projects** — full CRUD in the UI, and from chat ("Add a task to review my project tomorrow"). Project pages bring related work together with actionable task counts instead of estimated percentages. Chat task due dates reject impossible calendar dates, including timestamps with explicit UTC offsets.
 - **AI task planning** — describe a goal ("Plan the tasks to launch my iOS app next month") and Talorys proposes a plan as an interactive card in chat. Review, edit or remove tasks, pick a project, then confirm: nothing is created until you do, and confirming creates everything at once, exactly once.
 - **Automations** — one-time and recurring reminders, daily task digests and optional AI routines, delivered to an in-app notification center. They run on Durable Object alarms, so nothing has to stay online.
+- **Event ingestion (webhooks)** — receive authenticated webhooks from GitHub, Home Assistant, iOS Shortcuts, or custom apps inside your own Cloudflare account. Deterministic Trigger → Conditions → Actions rules create tasks, notes, notifications, activity entries, or reviewable memory proposals without requiring AI; optional AI classification is off by default and strictly budgeted. See [docs/event-ingestion.md](docs/event-ingestion.md).
 - **Push notifications** — reminders, digests and routines also arrive as system notifications on the phones and computers you turn them on for, even when Talorys is closed (Settings → General). Uses standard Web Push, encrypted end to end; on iPhone and iPad, add Talorys to the Home Screen first.
 - **Chat alerts** — a system notification when a reply finishes or needs your approval while you're in another window (Settings → General, per device). Talorys must stay open, since closing it stops the reply.
 - **Remote MCP servers (optional)** — connect remote [MCP](https://modelcontextprotocol.io) servers in Settings → Integrations (no auth, a bearer token, or OAuth sign-in) and choose which of their tools Talorys may use. Tools start off, and calls that may change something wait for your approval. Not used by scheduled routines. See [docs/mcp.md](docs/mcp.md).
@@ -221,9 +222,11 @@ Other scripts: `npm run build`, `npm test`, `npm run test:e2e`, `npm run test:pa
 
 ## 9. Back up your data
 
-**Settings → Privacy → Download backup** produces `talorys-backup.json` with
-conversations, memories, tasks, notes, projects, settings and automations
-(never sessions or credentials). **Import** validates the file and merges it in
+- **Settings → Privacy → Download backup** produces `talorys-backup.json` with
+  conversations, memories, tasks, notes, projects, settings, automations and
+  event configuration/history (never sessions, credentials, webhook tokens or
+  signing secrets). Imported event sources and rules arrive disabled, and
+  imported historical events are never replayed. **Import** validates the file and merges it in
 one transaction; importing the same backup twice is harmless, and a memory,
 task, note or project you edited locally after the backup was made is not
 overwritten. Memory history (current vs. past facts) is included. Older backups import as before. Settings include

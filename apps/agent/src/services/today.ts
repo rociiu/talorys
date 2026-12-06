@@ -1,4 +1,12 @@
-import { getZonedParts, type TodayOverview, type TodaySuggestion, zonedTimeToUtc } from "@talorys/shared";
+import {
+  type EventActionType,
+  getZonedParts,
+  type TodayEventItem,
+  type TodayEventsSummary,
+  type TodayOverview,
+  type TodaySuggestion,
+  zonedTimeToUtc,
+} from "@talorys/shared";
 import type { Services } from "./container";
 import { localDayBounds } from "./time";
 
@@ -22,6 +30,59 @@ function suggestion(counts: TodayOverview["counts"], projects: TodayOverview["pr
   if (active) return { kind: "review_project", project_id: active.id, project_name: active.name, count: active.open_tasks };
   if (counts.open === 0) return { kind: "create_first_task" };
   return null;
+}
+
+/** Bounded event activity summary for Today. Deterministic SQL only; never triggers AI. */
+function buildTodayEvents(s: Services): TodayEventsSummary {
+  const activeSources = s.eventSourcesRepo.countActive();
+  const failedCount = s.eventsRepo.countByStatus("failed");
+  const pendingApprovals = s.eventActionRunsRepo.countAwaitingApproval();
+  const pendingEvents = s.eventsRepo.countPending();
+
+  interface RecentRow {
+    id: string;
+    source_name: string;
+    source_type: TodayEventItem["source_type"];
+    event_type: string;
+    title: string;
+    status: TodayEventItem["status"];
+    received_at: string;
+    action_types_csv: string | null;
+    created_task_id: string | null;
+    created_note_id: string | null;
+  }
+
+  const rows = s.db.all<RecentRow>(
+    `SELECT e.id, e.source_name, e.source_type, e.event_type, e.title, e.status, e.received_at,
+       (SELECT group_concat(r.action_type) FROM tal_event_action_runs r WHERE r.event_id = e.id AND r.status IN ('succeeded','awaiting_approval')) AS action_types_csv,
+       (SELECT r.target_entity_id FROM tal_event_action_runs r WHERE r.event_id = e.id AND r.target_entity_type = 'task' AND r.status = 'succeeded' LIMIT 1) AS created_task_id,
+       (SELECT r.target_entity_id FROM tal_event_action_runs r WHERE r.event_id = e.id AND r.target_entity_type = 'note' AND r.status = 'succeeded' LIMIT 1) AS created_note_id
+     FROM tal_events e
+     WHERE e.status != 'ignored'
+     ORDER BY e.received_at DESC, e.id DESC
+     LIMIT 5`,
+  );
+
+  return {
+    active_sources: activeSources,
+    failed_count: failedCount,
+    pending_approvals: pendingApprovals,
+    pending_events: pendingEvents,
+    recent: rows.map((row) => ({
+      id: row.id,
+      source_name: row.source_name,
+      source_type: row.source_type,
+      event_type: row.event_type,
+      title: row.title,
+      status: row.status,
+      received_at: row.received_at,
+      action_types: row.action_types_csv
+        ? ([...new Set(row.action_types_csv.split(",").filter(Boolean))] as EventActionType[])
+        : [],
+      created_task_id: row.created_task_id,
+      created_note_id: row.created_note_id,
+    })),
+  };
 }
 
 /** A bounded, read-only daily overview. No AI provider or inference is involved. */
@@ -55,5 +116,6 @@ export function buildToday(s: Services, at = new Date()): TodayOverview {
     projects,
     automations,
     suggestion: suggestion(counts, projects),
+    events: buildTodayEvents(s),
   };
 }

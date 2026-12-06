@@ -22,6 +22,12 @@ export interface Env {
    * installer. Without it, servers that need a bearer token can't be added; nothing else changes.
    */
   MCP_CREDENTIAL_KEY?: string;
+  /**
+   * Random secret that encrypts recoverable event source signing secrets (e.g. GitHub webhooks)
+   * at rest. Worker secret, set by the installer. Without it, GitHub webhook sources can't be added;
+   * generic bearer-token webhook sources continue working via SESSION_SECRET.
+   */
+  EVENT_CREDENTIAL_KEY?: string;
   /** "off" turns remote MCP servers off for this deployment. */
   TALORYS_MCP?: string;
   /** Most MCP tools enabled at once (default 20, at most 64). */

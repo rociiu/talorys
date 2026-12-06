@@ -9,3 +9,4 @@ export * from "./plans";
 export * from "./mcp";
 export * from "./web-search";
 export * from "./today";
+export * from "./events";
