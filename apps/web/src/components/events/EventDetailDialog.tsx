@@ -238,7 +238,7 @@ export function EventDetailDialog({ eventId, onClose }: { eventId: string | null
                 {data.linked_entities.tasks.map((task) => (
                   <Link
                     key={task.id}
-                    to="/tasks"
+                    to={`/tasks?view=open&task=${encodeURIComponent(task.id)}`}
                     onClick={onClose}
                     className="inline-flex items-center gap-1 rounded-lg border border-border bg-subtle px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-muted"
                   >
