@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomInt } from "node:crypto";
 
 /** Compatibility date for generated Worker and Pages configs. */
 export const COMPATIBILITY_DATE = "2026-10-01";
@@ -19,14 +19,15 @@ export interface ResourceNames {
   pagesProjectName: string;
 }
 
-const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+const LETTERS = "abcdefghijklmnopqrstuvwxyz";
+const ALPHABET = `${LETTERS}0123456789`;
 
 /** Collision-resistant, DNS-safe installation id (8 chars ≈ 41 bits). */
-export function generateInstallationId(bytes = randomBytes(8)): string {
-  let id = "";
-  for (const b of bytes) id += ALPHABET[b % ALPHABET.length];
+export function generateInstallationId(nextInt: (max: number) => number = (max) => randomInt(max)): string {
   // Must start with a letter for maximum compatibility with naming rules.
-  return /^[a-z]/.test(id) ? id : `t${id.slice(1)}`;
+  let id = LETTERS.charAt(nextInt(LETTERS.length));
+  for (let i = 1; i < 8; i++) id += ALPHABET.charAt(nextInt(ALPHABET.length));
+  return id;
 }
 
 export function resourceNames(installationId: string): ResourceNames {
