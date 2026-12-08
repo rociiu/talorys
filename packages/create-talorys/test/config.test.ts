@@ -18,6 +18,16 @@ describe("configuration generation", () => {
     for (const id of ids) expect(id).toMatch(/^[a-z][a-z0-9]{7}$/);
   });
 
+  it("samples installation id characters uniformly without modulo bias", () => {
+    const bounds: number[] = [];
+    expect(generateInstallationId((max) => {
+      bounds.push(max);
+      return 0;
+    })).toBe("aaaaaaaa");
+    expect(bounds).toEqual([26, 36, 36, 36, 36, 36, 36, 36]);
+    expect(generateInstallationId((max) => max - 1)).toBe("z9999999");
+  });
+
   it("derives predictable resource names", () => {
     expect(resourceNames("abcd1234")).toEqual({
       installationId: "abcd1234",

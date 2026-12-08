@@ -259,7 +259,7 @@ function RecentEventsSection({ events }: { events: TodayEventsSummary }) {
         <ul className="divide-y divide-border border-t border-border">
           {events.recent.map((ev) => (
             <li key={ev.id}>
-              <Link to={ev.created_note_id ? `/notes/${ev.created_note_id}` : ev.created_task_id ? "/tasks" : "/events"} className="flex items-start gap-3 px-4 py-3 hover:bg-subtle">
+              <Link to={ev.created_note_id ? `/notes/${ev.created_note_id}` : ev.created_task_id ? `/tasks?view=open&task=${encodeURIComponent(ev.created_task_id)}` : "/events"} className="flex items-start gap-3 px-4 py-3 hover:bg-subtle">
                 <Webhook className="mt-0.5 h-4 w-4 shrink-0 text-fg-subtle" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium">{ev.title}</span>
