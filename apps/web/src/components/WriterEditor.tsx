@@ -20,7 +20,7 @@ export type WriterHandle = {
   insertTask: () => void;
 };
 
-const TASK_RE = /^((?:\s*>\s?)*\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\](\s|$)/;
+const TASK_RE = /^((?:\s*>)*\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\](\s|$)/;
 const LIST_RE = /^(\s*)([-*+]|(\d+)([.)]))(\s+)(\[[ xX]\]\s+)?/;
 const markdown = unified().use(remarkParse).use(remarkGfm);
 
