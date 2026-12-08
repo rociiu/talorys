@@ -116,6 +116,17 @@ export interface ActiveWebSearch {
   policy: WebSearchPolicy;
 }
 
+/** Controlled diagnostic categories for Worker logs; raw exception text is never logged. */
+type WebSearchFailureReason = "timeout" | "unsupported_redirect_option" | "network_or_request_error" | "unexpected_error";
+
+function classifyFetchFailure(error: unknown, timedOut: boolean): WebSearchFailureReason {
+  if (timedOut) return "timeout";
+  if (error instanceof TypeError) {
+    return /invalid redirect value/i.test(error.message) ? "unsupported_redirect_option" : "network_or_request_error";
+  }
+  return "unexpected_error";
+}
+
 /**
  * The built-in web search: one fixed endpoint per provider, called with only the query. It never
  * fetches a page or a URL the model chose.
@@ -162,9 +173,11 @@ export class WebSearchService {
     const timeout = AbortSignal.timeout(WEB_SEARCH_LIMITS.timeoutMs);
     let response: Response;
     try {
-      response = await this.fetch(ENDPOINTS[provider], { ...request(provider, this.key(provider)!, query), redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      // Workers rejects redirect: "error" without the fetch_redirect_error flag; "manual" still blocks redirects via !response.ok below.
+      response = await this.fetch(ENDPOINTS[provider], { ...request(provider, this.key(provider)!, query), redirect: "manual", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     } catch (error) {
       if (signal?.aborted) throw error;
+      console.error("Web search request failed", { provider, reason: classifyFetchFailure(error, timeout.aborted) });
       log(timeout.aborted ? "timed out" : "unreachable");
       throw new ToolError(timeout.aborted ? `${name} didn't answer in time.` : `Couldn't reach ${name}.`);
     }
