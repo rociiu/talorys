@@ -38,10 +38,18 @@ describe("todos in fenced code blocks", () => {
   });
 
   it("counts and toggles tasks inside blockquotes", () => {
-    const sample = ["> - [ ] quoted", "> > - [x] nested", "- [ ] outside"].join("\n");
-    expect(taskStats(sample)).toEqual({ done: 1, total: 3 });
+    const sample = ["> - [ ] quoted", "> > - [x] nested", ">  >  - [ ] spaced", ">> - [ ] tight", "- [ ] outside"].join("\n");
+    expect(taskStats(sample)).toEqual({ done: 1, total: 5 });
     expect(toggleTaskLine(sample, 0).split("\n")[0]).toBe("> - [x] quoted");
     expect(toggleTaskLine(sample, 1).split("\n")[1]).toBe("> > - [ ] nested");
-    expect(toggleTaskLine(sample, 2).split("\n")[2]).toBe("- [x] outside");
+    expect(toggleTaskLine(sample, 2).split("\n")[2]).toBe(">  >  - [x] spaced");
+    expect(toggleTaskLine(sample, 3).split("\n")[3]).toBe(">> - [x] tight");
+    expect(toggleTaskLine(sample, 4).split("\n")[4]).toBe("- [x] outside");
+  });
+
+  it("handles deeply nested blockquote task lines without backtracking", () => {
+    const prefix = ">".concat(" >".repeat(40));
+    const line = `${prefix} - [ ] deep`;
+    expect(toggleTaskLine(line, 0)).toBe(`${prefix} - [x] deep`);
   });
 });
