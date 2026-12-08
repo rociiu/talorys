@@ -162,9 +162,11 @@ export class WebSearchService {
     const timeout = AbortSignal.timeout(WEB_SEARCH_LIMITS.timeoutMs);
     let response: Response;
     try {
-      response = await this.fetch(ENDPOINTS[provider], { ...request(provider, this.key(provider)!, query), redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      // Workers rejects redirect: "error" without the fetch_redirect_error flag; "manual" still blocks redirects via !response.ok below.
+      response = await this.fetch(ENDPOINTS[provider], { ...request(provider, this.key(provider)!, query), redirect: "manual", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     } catch (error) {
       if (signal?.aborted) throw error;
+      console.error("Web search request failed", provider, error instanceof Error ? error.message : String(error));
       log(timeout.aborted ? "timed out" : "unreachable");
       throw new ToolError(timeout.aborted ? `${name} didn't answer in time.` : `Couldn't reach ${name}.`);
     }

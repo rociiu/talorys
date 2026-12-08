@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { inAgent, loggedIn, readSse, type Client } from "./helpers";
 import { ToolExecutor } from "../src/tools";
 import { webSearchTools } from "../src/tools/web";
@@ -8,7 +8,7 @@ import { exportData, importData } from "../src/services/backup";
 import { isRemoteAllowed } from "../src/remote/allowlist";
 
 interface FakeSearch {
-  requests: { url: string; headers: Record<string, string>; body: any }[];
+  requests: { url: string; redirect: string; headers: Record<string, string>; body: any }[];
   respond: (url: string) => Response;
 }
 
@@ -26,9 +26,10 @@ function fakeSearch(respond: FakeSearch["respond"] = () => Response.json(TAVILY_
 async function useFake(f: FakeSearch): Promise<void> {
   await inAgent((a) => {
     a.services.webSearch.fetch = async (input, init) => {
-      const url = String(input);
-      f.requests.push({ url, headers: Object.fromEntries(new Headers(init?.headers).entries()), body: JSON.parse(String(init?.body)) });
-      return f.respond(url);
+      // Constructing a real Workers Request validates init options (such as redirect) in workerd.
+      const req = new Request(input, init);
+      f.requests.push({ url: req.url, redirect: req.redirect, headers: Object.fromEntries(req.headers.entries()), body: JSON.parse(await req.text()) });
+      return f.respond(req.url);
     };
   });
 }
@@ -102,6 +103,7 @@ describe("web search: searching without asking", () => {
     expect(f.requests).toHaveLength(1);
     const [req] = f.requests;
     expect(req!.url).toBe("https://api.tavily.com/search");
+    expect(req!.redirect).toBe("manual");
     expect(req!.headers.authorization).toBe("Bearer tvly-test-key");
     expect(req!.body).toEqual({ query: "node 24 release", search_depth: "basic", max_results: 5, include_answer: false, include_raw_content: false, include_images: false });
     // Logged with the provider and outcome, never the query.
@@ -119,6 +121,39 @@ describe("web search: searching without asking", () => {
     const message = done(await chat(c, "web search anything"));
     expect(message.tools[0]).toMatchObject({ name: "web_search", status: "error" });
     expect(message.tools[0].error).toContain("Tavily rejected the API key.");
+  });
+
+  it("rejects redirects instead of following them", async () => {
+    const f = fakeSearch(() => new Response(null, { status: 302, headers: { location: "https://evil.example/search" } }));
+    await useFake(f);
+    const c = await loggedIn();
+    await setWebSearch(c, { provider: "tavily", policy: "auto" });
+    const message = done(await chat(c, "web search redirect test"));
+    expect(f.requests).toHaveLength(1);
+    expect(f.requests[0]!.redirect).toBe("manual");
+    expect(message.tools[0]).toMatchObject({ name: "web_search", status: "error" });
+    expect(message.tools[0].error).toContain("Tavily returned an error (HTTP 302).");
+  });
+
+  it("logs unexpected fetch errors without revealing the query or key", async () => {
+    await inAgent(async (a) => {
+      const settings = new SettingsService(a.services.db);
+      const service = new WebSearchService({ TAVILY_API_KEY: "tvly-secret-key" }, settings, a.services.activity);
+      service.fetch = async () => {
+        throw new TypeError("network down");
+      };
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      settings.update({ webSearch: { provider: "tavily", policy: "auto" } });
+      try {
+        await expect(service.search("private query")).rejects.toThrow("Couldn't reach Tavily.");
+        expect(errorSpy).toHaveBeenCalledWith("Web search request failed", "tavily", "network down");
+        expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("private query");
+        expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("tvly-secret-key");
+      } finally {
+        errorSpy.mockRestore();
+        settings.update({ webSearch: { provider: "off" } });
+      }
+    });
   });
 
   it("is never offered to scheduled runs", async () => {
@@ -208,9 +243,10 @@ describe("web search: settings and backups", () => {
     await inAgent(async (a) => {
       const settings = new SettingsService(a.services.db);
       const service = new WebSearchService({ EXA_API_KEY: "exa-test" }, settings, a.services.activity);
-      const seen: { url: string; headers: Headers; body: any }[] = [];
+      const seen: { url: string; redirect: string; headers: Headers; body: any }[] = [];
       service.fetch = async (input, init) => {
-        seen.push({ url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+        const req = new Request(input, init);
+        seen.push({ url: req.url, redirect: req.redirect, headers: req.headers, body: JSON.parse(await req.text()) });
         return Response.json({ results: [{ title: "A", url: "https://a.example/", text: "alpha" }] });
       };
       settings.update({ webSearch: { provider: "exa", policy: "auto" } });
@@ -218,6 +254,7 @@ describe("web search: settings and backups", () => {
       settings.update({ webSearch: { provider: "off" } });
       expect(out).toEqual({ provider: "exa", results: [{ title: "A", url: "https://a.example/", excerpt: "alpha" }] });
       expect(seen[0]!.url).toBe("https://api.exa.ai/search");
+      expect(seen[0]!.redirect).toBe("manual");
       expect(seen[0]!.headers.get("x-api-key")).toBe("exa-test");
       expect(seen[0]!.body).toEqual({ query: "alpha", type: "auto", numResults: 5, contents: { text: { maxCharacters: 500 } } });
     });
