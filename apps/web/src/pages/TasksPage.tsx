@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { zonedTimeToUtc, type Task, type TaskCategory, type TaskPriority } from "@talorys/shared";
+import { getZonedParts, zonedTimeToUtc, type Task, type TaskCategory, type TaskPriority } from "@talorys/shared";
 import { ArrowUpRight, CalendarDays, CheckCircle2, Circle, CircleDot, Flag, Plus, X } from "lucide-react";
 import { TaskEditor } from "../components/TaskEditor";
 import { Badge, Button, EmptyState, ErrorNotice, Input, PageHeader, Spinner } from "../components/ui";
@@ -9,13 +9,11 @@ import { api } from "../lib/api";
 import { cn, formatDue } from "../lib/utils";
 import { type MessageKey, useI18n } from "../lib/i18n";
 
-function endOfLocalDay(tz: string): string {
-  const p = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" })
-      .formatToParts(new Date())
-      .map((x) => [x.type, x.value]),
-  );
-  return zonedTimeToUtc(+p.year!, +p.month!, +p.day!, 23, 59, tz).toISOString();
+export function endOfLocalDay(tz: string, now = new Date()): string {
+  const p = getZonedParts(now, tz);
+  const next = new Date(Date.UTC(p.year, p.month - 1, p.day + 1));
+  const nextMidnight = zonedTimeToUtc(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), 0, 0, tz);
+  return new Date(nextMidnight.getTime() - 1).toISOString();
 }
 
 const PRIORITY_TONE: Record<TaskPriority, "neutral" | "accent" | "warning" | "danger"> = {
