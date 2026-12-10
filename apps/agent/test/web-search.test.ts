@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { inAgent, loggedIn, readSse, type Client } from "./helpers";
 import { ToolError, ToolExecutor } from "../src/tools/registry";
 import { webSearchTools } from "../src/tools/web";
-import { parseResults, WebSearchService } from "../src/services/web-search";
+import { parseResults, parseYoucomMcp, WEB_SEARCH_LIMITS, WebSearchService } from "../src/services/web-search";
 import { SettingsService } from "../src/services/settings";
 import { exportData, importData } from "../src/services/backup";
 import { isRemoteAllowed } from "../src/remote/allowlist";
@@ -74,8 +74,10 @@ describe("web search: off by default", () => {
     const text = await res.text();
     expect(text).not.toContain("tvly-test-key");
     expect(JSON.parse(text).providers).toEqual([
-      { id: "tavily", name: "Tavily", configured: true, secret: "TAVILY_API_KEY" },
-      { id: "exa", name: "Exa", configured: false, secret: "EXA_API_KEY" },
+      { id: "tavily", name: "Tavily", configured: true, secret: "TAVILY_API_KEY", keyless: false },
+      { id: "exa", name: "Exa", configured: false, secret: "EXA_API_KEY", keyless: false },
+      // You.com works without a key, so it can be picked on a fresh install.
+      { id: "youcom", name: "You.com", configured: true, secret: "YDC_API_KEY", keyless: true },
     ]);
   });
 
@@ -388,6 +390,22 @@ describe("web search: redirect rejection", () => {
       credentialHeader: "x-api-key",
       credentialValue: "exa-redirect-key",
     },
+    {
+      provider: "youcom" as const,
+      name: "You.com",
+      endpoint: "https://ydc-index.io/v1/search",
+      env: { YDC_API_KEY: "ydc-redirect-key" },
+      credentialHeader: "x-api-key",
+      credentialValue: "ydc-redirect-key",
+    },
+    {
+      provider: "youcom" as const,
+      name: "You.com",
+      endpoint: "https://api.you.com/mcp/free",
+      env: {},
+      credentialHeader: "user-agent",
+      credentialValue: "youdotcom-integration/rociiu-talorys",
+    },
   ];
   const CASES = PROVIDERS.flatMap((p) => REDIRECT_STATUSES.map((status) => ({ ...p, status })));
 
@@ -419,5 +437,180 @@ describe("web search: redirect rejection", () => {
         settings.update({ webSearch: { provider: "off" } });
       }
     });
+  });
+});
+
+describe("web search: You.com", () => {
+  const YOUCOM_REST_BODY = {
+    results: {
+      web: [
+        { url: "https://nodejs.org/en/blog/release/v24.0.0", title: "Node.js 24 is out", description: "Node.js 24   ships V8 13.6\nand npm 11.", snippets: ["unused"], page_age: "2026-05-06T00:00:00" },
+        { url: "javascript:alert(1)", title: "Bad link", description: "dropped" },
+        { url: "https://snippets.example/post", title: "Snippets only", description: "", snippets: ["first part.", "second part."] },
+      ],
+      news: [{ url: "https://news.example/story", title: "Story", description: "In the news." }],
+    },
+    metadata: { query: "node 24 release" },
+  };
+  const mcpReply = (body: unknown, extra: Record<string, unknown> = {}) =>
+    `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/message", params: { level: "info", data: "Search successful" } })}\n\n` +
+    `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: typeof body === "string" ? body : JSON.stringify(body) }], ...extra } })}\n\n`;
+  const sse = (text: string, status = 200) => new Response(text, { status, headers: { "content-type": "text/event-stream" } });
+
+  interface Seen {
+    url: string;
+    redirect: string;
+    method: string;
+    headers: Headers;
+    body: any;
+  }
+  /** Runs one search with the given env and fake provider response, then turns web search back off. */
+  async function run(env: { YDC_API_KEY?: string }, respond: () => Response, query = "node 24 release") {
+    return inAgent(async (a) => {
+      const settings = new SettingsService(a.services.db);
+      const service = new WebSearchService(env, settings, a.services.activity);
+      const seen: Seen[] = [];
+      service.fetch = async (input, init) => {
+        const req = new Request(input, init);
+        seen.push({ url: req.url, redirect: req.redirect, method: req.method, headers: req.headers, body: JSON.parse(await req.text()) });
+        return respond();
+      };
+      settings.update({ webSearch: { provider: "youcom", policy: "auto" } });
+      try {
+        const out = await service.search(query).then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error: error as Error }),
+        );
+        const summary = a.services.activity.list(5).find((e: any) => e.type === "web_search.call")?.summary as string | undefined;
+        return { ...out, seen, summary };
+      } finally {
+        settings.update({ webSearch: { provider: "off" } });
+      }
+    }) as Promise<{ value?: { provider: string; results: unknown[] }; error?: Error; seen: Seen[]; summary?: string }>;
+  }
+
+  it("maps You.com results: description, snippets as a fallback, web before news, http(s) links only", () => {
+    expect(parseResults("youcom", YOUCOM_REST_BODY)).toEqual([
+      { title: "Node.js 24 is out", url: "https://nodejs.org/en/blog/release/v24.0.0", excerpt: "Node.js 24 ships V8 13.6 and npm 11.", published: "2026-05-06" },
+      { title: "Snippets only", url: "https://snippets.example/post", excerpt: "first part. second part." },
+      { title: "Story", url: "https://news.example/story", excerpt: "In the news." },
+    ]);
+    expect(parseResults("youcom", { results: { web: "nope" } })).toEqual([]);
+    expect(parseResults("youcom", { results: [] })).toEqual([]);
+    expect(parseResults("youcom", null)).toEqual([]);
+  });
+
+  it("reads the search body out of an MCP event stream, plain JSON, and tool errors", () => {
+    expect(parseYoucomMcp(mcpReply(YOUCOM_REST_BODY))).toEqual({ body: YOUCOM_REST_BODY });
+    const plain = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify(YOUCOM_REST_BODY) }] } });
+    expect(parseYoucomMcp(plain)).toEqual({ body: YOUCOM_REST_BODY });
+    const structured = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [], structuredContent: YOUCOM_REST_BODY } });
+    expect(parseYoucomMcp(structured)).toEqual({ body: YOUCOM_REST_BODY });
+    expect(parseYoucomMcp(mcpReply({}, { isError: true }))).toEqual({ error: "{}" });
+    expect(parseYoucomMcp(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "x" } })}\n\n`)).toEqual({ error: "error" });
+    // Another request's reply, notifications only, and junk are not an answer.
+    expect(parseYoucomMcp(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 2, result: {} })}\n\n`)).toBeNull();
+    expect(parseYoucomMcp("event: message\ndata: not json\n\n")).toBeNull();
+    expect(parseYoucomMcp("")).toBeNull();
+  });
+
+  it("without a key, calls the free MCP server's you-search tool with only the query and fixed options", async () => {
+    const r = await run({}, () => sse(mcpReply(YOUCOM_REST_BODY)));
+    expect(r.error).toBeUndefined();
+    expect(r.value?.provider).toBe("youcom");
+    expect(r.value?.results).toHaveLength(3);
+    expect(r.value?.results[0]).toEqual({ title: "Node.js 24 is out", url: "https://nodejs.org/en/blog/release/v24.0.0", excerpt: "Node.js 24 ships V8 13.6 and npm 11.", published: "2026-05-06" });
+    expect(r.seen).toHaveLength(1);
+    const [req] = r.seen;
+    expect(req!.url).toBe("https://api.you.com/mcp/free");
+    expect(req!.method).toBe("POST");
+    expect(req!.redirect).toBe("manual");
+    expect(req!.headers.get("user-agent")).toBe("youdotcom-integration/rociiu-talorys");
+    expect(req!.headers.get("accept")).toBe("application/json, text/event-stream");
+    expect(req!.headers.get("x-api-key")).toBeNull();
+    expect(req!.headers.get("authorization")).toBeNull();
+    expect(req!.body).toEqual({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "you-search", arguments: { query: "node 24 release", count: 5, extraction: "none", knowledge: { mode: "off" } } },
+    });
+    // Logged with the provider and outcome, never the query.
+    expect(r.summary).toMatch(/^You\.com → 3 result\(s\)/);
+    expect(r.summary).not.toContain("node 24 release");
+  });
+
+  it("with YDC_API_KEY, calls the search API with the key and the same limits", async () => {
+    const r = await run({ YDC_API_KEY: "ydc-test-key" }, () => Response.json(YOUCOM_REST_BODY));
+    expect(r.error).toBeUndefined();
+    expect(r.value?.results).toHaveLength(3);
+    const [req] = r.seen;
+    expect(req!.url).toBe("https://ydc-index.io/v1/search");
+    expect(req!.method).toBe("POST");
+    expect(req!.redirect).toBe("manual");
+    expect(req!.headers.get("x-api-key")).toBe("ydc-test-key");
+    expect(req!.headers.get("user-agent")).toBe("youdotcom-integration/rociiu-talorys");
+    expect(req!.body).toEqual({ query: "node 24 release", count: 5 });
+    expect(r.summary).not.toContain("ydc-test-key");
+  });
+
+  it("treats a blank YDC_API_KEY as no key", async () => {
+    const r = await run({ YDC_API_KEY: "  " }, () => sse(mcpReply(YOUCOM_REST_BODY)));
+    expect(r.seen[0]!.url).toBe("https://api.you.com/mcp/free");
+  });
+
+  it("is chosen in settings without a key and searches through chat", async () => {
+    const f = fakeSearch(() => sse(mcpReply(YOUCOM_REST_BODY)));
+    await useFake(f);
+    const c = await loggedIn();
+    expect((await setWebSearch(c, { provider: "youcom", policy: "auto" })).status).toBe(200);
+    const message = done(await chat(c, "web search node 24 release"));
+    expect(message.tools[0]).toMatchObject({ name: "web_search", status: "success" });
+    expect(message.content).toContain("https://nodejs.org/en/blog/release/v24.0.0");
+    expect(f.requests.map((r) => r.url)).toEqual(["https://api.you.com/mcp/free"]);
+    expect(f.requests[0]!.body.params.arguments.query).toBe("node 24 release");
+  });
+
+  it("tells the owner about YDC_API_KEY when the free MCP server rate limits", async () => {
+    const viaTool = await run({}, () => sse(mcpReply("Error: Rate limited by You.com API. Please try again later.", { isError: true })));
+    expect(viaTool.error).toEqual(new ToolError("You.com's usage limit was reached. Try again later, or set the YDC_API_KEY Worker secret for higher limits."));
+    expect(viaTool.summary).toMatch(/^You\.com → usage limit reached/);
+    const viaHttp = await run({}, () => new Response("slow down", { status: 429 }));
+    expect(viaHttp.error).toEqual(new ToolError("You.com's usage limit was reached. Try again later, or set the YDC_API_KEY Worker secret for higher limits."));
+    expect(viaHttp.summary).toMatch(/^You\.com → HTTP 429/);
+  });
+
+  it("does not suggest a key to an owner who already has one", async () => {
+    const r = await run({ YDC_API_KEY: "ydc-test-key" }, () => new Response("{}", { status: 429 }));
+    expect(r.error).toEqual(new ToolError("You.com's usage limit was reached. Try again later."));
+    const rejected = await run({ YDC_API_KEY: "ydc-test-key" }, () => new Response("{}", { status: 401 }));
+    expect(rejected.error).toEqual(new ToolError("You.com rejected the API key."));
+  });
+
+  it("turns other You.com failures into short errors without relaying provider text", async () => {
+    const other = await run({}, () => sse(mcpReply("Error: boom with secret details", { isError: true })));
+    expect(other.error).toEqual(new ToolError("You.com returned an error."));
+    expect(other.error?.message).not.toContain("secret details");
+    const server = await run({}, () => new Response("down", { status: 503 }));
+    expect(server.error).toEqual(new ToolError("You.com returned an error (HTTP 503)."));
+    const unreadable = await run({}, () => sse("event: message\ndata: nope\n\n"));
+    expect(unreadable.error).toEqual(new ToolError("You.com sent a response Talorys couldn't read."));
+    expect(unreadable.summary).toMatch(/^You\.com → unreadable response/);
+    const badKeyedJson = await run({ YDC_API_KEY: "ydc-test-key" }, () => new Response("<html>", { status: 200 }));
+    expect(badKeyedJson.error).toEqual(new ToolError("You.com sent a response Talorys couldn't read."));
+  });
+
+  it("keeps the 512 KiB response cap on the MCP path", async () => {
+    const r = await run({}, () => sse(`data: ${"x".repeat(WEB_SEARCH_LIMITS.maxResponseBytes + 1)}\n\n`));
+    expect(r.error).toEqual(new ToolError("The search provider sent too much data."));
+  });
+
+  it("stays off until the owner picks it: a fresh install sends nothing to You.com", async () => {
+    const f = fakeSearch();
+    await useFake(f);
+    const c = await loggedIn();
+    expect((await c.json("/api/settings")).settings.webSearch.provider).toBe("off");
+    done(await chat(c, "web search node 24 release"));
+    expect(f.requests).toEqual([]);
   });
 });

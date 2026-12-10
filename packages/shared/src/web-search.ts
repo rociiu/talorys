@@ -1,18 +1,26 @@
 import { z } from "zod";
 
-/** Search APIs the built-in web_search tool can use. Each needs its own key, set as a Worker secret. */
-export const WEB_SEARCH_PROVIDERS = ["tavily", "exa"] as const;
+/**
+ * Search APIs the built-in web_search tool can use. Most need their own key, set as a Worker secret;
+ * the providers in `WEB_SEARCH_KEYLESS` also work without one.
+ */
+export const WEB_SEARCH_PROVIDERS = ["tavily", "exa", "youcom"] as const;
 export type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number];
 
 /** The Worker secret that holds each provider's API key. */
 export const WEB_SEARCH_KEY_SECRETS: Record<WebSearchProvider, string> = {
   tavily: "TAVILY_API_KEY",
   exa: "EXA_API_KEY",
+  youcom: "YDC_API_KEY",
 };
+
+/** Providers that can be picked without a key. Setting their secret is optional and raises the limits. */
+export const WEB_SEARCH_KEYLESS: readonly WebSearchProvider[] = ["youcom"];
 
 export const WEB_SEARCH_PROVIDER_NAMES: Record<WebSearchProvider, string> = {
   tavily: "Tavily",
   exa: "Exa",
+  youcom: "You.com",
 };
 
 /** The name of the built-in web search tool. */
@@ -36,5 +44,5 @@ export const DEFAULT_WEB_SEARCH: WebSearchSettings = { provider: "off", policy: 
 
 /** Which providers this deployment has a key for. Keys themselves never leave the backend. */
 export interface WebSearchStatus {
-  providers: { id: WebSearchProvider; name: string; configured: boolean; secret: string }[];
+  providers: { id: WebSearchProvider; name: string; configured: boolean; secret: string; keyless: boolean }[];
 }

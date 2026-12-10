@@ -74,7 +74,8 @@ to add the keys. To connect MCP servers that need a token, also set
 `MCP_CREDENTIAL_KEY` (see [Remote MCP servers](mcp.md#configuration)). To add
 GitHub webhook sources with encrypted signing secrets, set `EVENT_CREDENTIAL_KEY`
 (see [Event Ingestion Pipeline](event-ingestion.md)). For web
-search, set `TAVILY_API_KEY` or `EXA_API_KEY` (see [Web search](web-search.md)).
+search, set `TAVILY_API_KEY` or `EXA_API_KEY`, or optionally `YDC_API_KEY` for
+You.com, which also works without a key (see [Web search](web-search.md)).
 
 `OWNER_PASSWORD` is the plain password, for deploys that cannot hash it
 beforehand. It must pass the installer's strength check (10+ characters, mixed

@@ -1,5 +1,6 @@
 import {
   WEB_SEARCH_KEY_SECRETS,
+  WEB_SEARCH_KEYLESS,
   WEB_SEARCH_PROVIDER_NAMES,
   WEB_SEARCH_PROVIDERS,
   type WebSearchPolicy,
@@ -33,9 +34,43 @@ export interface WebSearchResult {
 const ENDPOINTS: Record<WebSearchProvider, string> = {
   tavily: "https://api.tavily.com/search",
   exa: "https://api.exa.ai/search",
+  youcom: "https://ydc-index.io/v1/search",
 };
 
-function request(provider: WebSearchProvider, key: string, query: string): RequestInit {
+/** You.com's free MCP server: what You.com searches use when no YDC_API_KEY is set. */
+export const YOUCOM_MCP_ENDPOINT = "https://api.you.com/mcp/free";
+/** Sent on You.com requests only, so You.com can tell traffic from this integration apart. */
+export const YOUCOM_USER_AGENT = "youdotcom-integration/rociiu-talorys";
+const MCP_REQUEST_ID = 1;
+
+function endpoint(provider: WebSearchProvider, key: string | null): string {
+  return provider === "youcom" && !key ? YOUCOM_MCP_ENDPOINT : ENDPOINTS[provider];
+}
+
+/**
+ * With a key, You.com's search API. Without one, a single `tools/call` to You.com's free MCP server
+ * (the server answers without a session). Both send only the query and fixed options.
+ */
+function youcomRequest(key: string | null, query: string): RequestInit {
+  const headers: Record<string, string> = { "content-type": "application/json", "user-agent": YOUCOM_USER_AGENT };
+  if (key) {
+    headers.accept = "application/json";
+    headers["x-api-key"] = key;
+    return { method: "POST", headers, body: JSON.stringify({ query, count: WEB_SEARCH_LIMITS.maxResults }) };
+  }
+  headers.accept = "application/json, text/event-stream";
+  const call = {
+    jsonrpc: "2.0",
+    id: MCP_REQUEST_ID,
+    method: "tools/call",
+    params: { name: "you-search", arguments: { query, count: WEB_SEARCH_LIMITS.maxResults, extraction: "none", knowledge: { mode: "off" } } },
+  };
+  return { method: "POST", headers, body: JSON.stringify(call) };
+}
+
+function request(provider: WebSearchProvider, key: string | null, query: string): RequestInit {
+  if (provider === "youcom") return youcomRequest(key, query);
+  if (!key) throw new ToolError(`${WEB_SEARCH_PROVIDER_NAMES[provider]} needs an API key.`);
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
   if (provider === "tavily") {
     headers.authorization = `Bearer ${key}`;
@@ -65,9 +100,58 @@ function safeUrl(value: unknown): string | null {
   }
 }
 
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+/** You.com groups results by section: `{ results: { web: [...], news: [...] } }`. Web results come first. */
+function youcomItems(body: unknown): unknown[] {
+  const results = body && typeof body === "object" ? (body as { results?: unknown }).results : null;
+  if (!results || typeof results !== "object" || Array.isArray(results)) return [];
+  const sections = results as { web?: unknown; news?: unknown };
+  return [...list(sections.web), ...list(sections.news)];
+}
+
+/** A You.com result's excerpt: its description, else its snippets. */
+function youcomExcerpt(r: Record<string, unknown>): unknown {
+  if (typeof r.description === "string" && r.description.trim()) return r.description;
+  return list(r.snippets).filter((s) => typeof s === "string").join(" ");
+}
+
+/**
+ * Reads the answer of You.com's MCP `tools/call`, sent as a server-sent event stream (or plain JSON).
+ * Returns the search body the tool carries, `"error"` when the tool reported a failure, or null when
+ * there is nothing readable.
+ */
+export function parseYoucomMcp(text: string): { body: unknown } | { error: string } | null {
+  const messages: unknown[] = [];
+  const whole = tryParse(text);
+  if (whole !== undefined) messages.push(...(Array.isArray(whole) ? whole : [whole]));
+  else for (const line of text.split(/\r?\n/)) if (line.startsWith("data:")) messages.push(tryParse(line.slice(5).trim()));
+  const reply = messages.find((m): m is { result?: unknown; error?: unknown } => !!m && typeof m === "object" && (m as { id?: unknown }).id === MCP_REQUEST_ID);
+  if (!reply) return null;
+  if (reply.error) return { error: "error" };
+  const result = reply.result as { isError?: unknown; content?: unknown; structuredContent?: unknown } | undefined;
+  if (!result || typeof result !== "object") return null;
+  const first = list(result.content).find((c): c is { text: string } => !!c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string");
+  if (result.isError) return { error: first?.text ?? "" };
+  const body = first ? tryParse(first.text) : undefined;
+  if (body !== undefined) return { body };
+  return result.structuredContent === undefined ? null : { body: result.structuredContent };
+}
+
+function tryParse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Reads the provider's results into one shape, dropping anything without a usable http(s) link. */
 export function parseResults(provider: WebSearchProvider, body: unknown): WebSearchResult[] {
-  const raw = body && typeof body === "object" && Array.isArray((body as { results?: unknown }).results) ? (body as { results: unknown[] }).results : [];
+  const raw =
+    provider === "youcom" ? youcomItems(body)
+    : body && typeof body === "object" ? list((body as { results?: unknown }).results)
+    : [];
   const out: WebSearchResult[] = [];
   for (const item of raw) {
     if (out.length >= WEB_SEARCH_LIMITS.maxResults) break;
@@ -75,11 +159,12 @@ export function parseResults(provider: WebSearchProvider, body: unknown): WebSea
     const r = item as Record<string, unknown>;
     const url = safeUrl(r.url);
     if (!url) continue;
-    const published = provider === "tavily" ? r.published_date : r.publishedDate;
+    const published = provider === "tavily" ? r.published_date : provider === "youcom" ? r.page_age : r.publishedDate;
+    const excerpt = provider === "tavily" ? r.content : provider === "youcom" ? youcomExcerpt(r) : r.text;
     out.push({
       title: oneLine(r.title, WEB_SEARCH_LIMITS.maxTitle) || new URL(url).host,
       url,
-      excerpt: oneLine(provider === "tavily" ? r.content : r.text, WEB_SEARCH_LIMITS.maxExcerpt),
+      excerpt: oneLine(excerpt, WEB_SEARCH_LIMITS.maxExcerpt),
       ...(typeof published === "string" && published ? { published: published.slice(0, 10) } : {}),
     });
   }
@@ -110,6 +195,10 @@ async function readCapped(response: Response): Promise<string> {
   return new TextDecoder().decode(all);
 }
 
+function limitReached(name: string, keylessYoucom: boolean): string {
+  return `${name}'s usage limit was reached. Try again later${keylessYoucom ? ", or set the YDC_API_KEY Worker secret for higher limits" : ""}.`;
+}
+
 /** What the active web search is right now; null when it is off or the chosen provider has no key. */
 export interface ActiveWebSearch {
   provider: WebSearchProvider;
@@ -136,23 +225,24 @@ export class WebSearchService {
   fetch: typeof fetch = (input, init) => fetch(input, init);
 
   constructor(
-    private readonly env: Pick<Env, "TAVILY_API_KEY" | "EXA_API_KEY">,
+    private readonly env: Pick<Env, "TAVILY_API_KEY" | "EXA_API_KEY" | "YDC_API_KEY">,
     private readonly settings: SettingsService,
     private readonly activity: ActivityLog,
   ) {}
 
   private key(provider: WebSearchProvider): string | null {
-    const value = provider === "tavily" ? this.env.TAVILY_API_KEY : this.env.EXA_API_KEY;
+    const value = provider === "tavily" ? this.env.TAVILY_API_KEY : provider === "exa" ? this.env.EXA_API_KEY : this.env.YDC_API_KEY;
     return value?.trim() ? value.trim() : null;
   }
 
+  /** A provider can be used when it has a key, or when it works without one. */
   configured(provider: WebSearchProvider): boolean {
-    return this.key(provider) !== null;
+    return this.key(provider) !== null || WEB_SEARCH_KEYLESS.includes(provider);
   }
 
   status(): WebSearchStatus {
     return {
-      providers: WEB_SEARCH_PROVIDERS.map((id) => ({ id, name: WEB_SEARCH_PROVIDER_NAMES[id], configured: this.configured(id), secret: WEB_SEARCH_KEY_SECRETS[id] })),
+      providers: WEB_SEARCH_PROVIDERS.map((id) => ({ id, name: WEB_SEARCH_PROVIDER_NAMES[id], configured: this.configured(id), secret: WEB_SEARCH_KEY_SECRETS[id], keyless: WEB_SEARCH_KEYLESS.includes(id) })),
     };
   }
 
@@ -168,13 +258,15 @@ export class WebSearchService {
     if (!active) throw new ToolError("Web search is turned off.");
     const { provider } = active;
     const name = WEB_SEARCH_PROVIDER_NAMES[provider];
+    const key = this.key(provider);
+    const keylessYoucom = provider === "youcom" && !key;
     const started = Date.now();
     const log = (outcome: string) => this.activity.record("web_search.call", `${name} → ${outcome} (${Date.now() - started} ms)`);
     const timeout = AbortSignal.timeout(WEB_SEARCH_LIMITS.timeoutMs);
     let response: Response;
     try {
       // Workers rejects redirect: "error" without the fetch_redirect_error flag; "manual" still blocks redirects via !response.ok below.
-      response = await this.fetch(ENDPOINTS[provider], { ...request(provider, this.key(provider)!, query), redirect: "manual", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      response = await this.fetch(endpoint(provider, key), { ...request(provider, key, query), redirect: "manual", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     } catch (error) {
       if (signal?.aborted) throw error;
       console.error("Web search request failed", { provider, reason: classifyFetchFailure(error, timeout.aborted) });
@@ -186,17 +278,28 @@ export class WebSearchService {
       log(`HTTP ${response.status}`);
       const reason =
         response.status === 401 || response.status === 403 ? `${name} rejected the API key.`
-        : response.status === 429 || response.status === 432 || response.status === 402 ? `${name}'s usage limit was reached. Try again later.`
+        : response.status === 429 || response.status === 432 || response.status === 402 ? limitReached(name, keylessYoucom)
         : `${name} returned an error (HTTP ${response.status}).`;
       throw new ToolError(reason);
     }
     let body: unknown;
     try {
-      body = JSON.parse(await readCapped(response));
+      const text = await readCapped(response);
+      body = keylessYoucom ? parseYoucomMcp(text) : JSON.parse(text);
+      if (body === null) throw new SyntaxError("unreadable MCP reply");
     } catch (error) {
       log("unreadable response");
       if (error instanceof ToolError) throw error;
       throw new ToolError(`${name} sent a response Talorys couldn't read.`);
+    }
+    if (keylessYoucom) {
+      const reply = body as ReturnType<typeof parseYoucomMcp> & object;
+      if ("error" in reply) {
+        const limited = /rate.?limit|too many|quota/i.test(reply.error);
+        log(limited ? "usage limit reached" : "error");
+        throw new ToolError(limited ? limitReached(name, true) : `${name} returned an error.`);
+      }
+      body = reply.body;
     }
     const results = parseResults(provider, body);
     log(`${results.length} result(s)`);

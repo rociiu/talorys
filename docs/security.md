@@ -169,10 +169,12 @@ Optional and off by default. Full details: [Web search](web-search.md).
 
 - Turned on only from an owner session in Settings → Integrations, and only for
   a provider whose key is set (`TAVILY_API_KEY` or `EXA_API_KEY`, Worker
-  secrets that never reach the browser, logs or backups). Access tokens can't
+  secrets that never reach the browser, logs or backups), or You.com, which
+  also works without a key (`YDC_API_KEY` is optional). Access tokens can't
   reach the setting, and a backup import never changes it.
 - The `web_search` tool sends only the query, plus fixed options, to one fixed
-  endpoint per provider (`api.tavily.com/search`, `api.exa.ai/search`), with
+  endpoint per provider (`api.tavily.com/search`, `api.exa.ai/search`,
+  `ydc-index.io/v1/search`, or `api.you.com/mcp/free` for You.com without a key), with
   redirects refused, a 10-second timeout and a 512 KiB response cap. It never
   fetches a page or a URL the model chose.
 - A query can carry private data out, for example after prompt injection. By
