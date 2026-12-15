@@ -88,10 +88,11 @@ leaves out the exact version and schema. The agent instance name is fixed server
   automatic retries are off so no call goes uncounted. A scheduled AI run and an
   embedding request are also counted before the call, so concurrent requests
   cannot overrun their caps.
-- No shell, code execution, credentials or deployment tools exist, and no
-  built-in tool makes outbound HTTP requests. Web Push sends are made by the
-  notification service, never by a tool. The only tools that reach the network
-  are remote MCP tools the owner connected and turned on (below).
+- No shell, code execution, credentials or deployment tools exist. The only
+  built-in tool that makes outbound HTTP requests is `web_search`, off by
+  default and described under Web search below. Web Push sends are made by the
+  notification service, never by a tool. The only other tools that reach the
+  network are remote MCP tools the owner connected and turned on (below).
 
 ## Push notifications
 
