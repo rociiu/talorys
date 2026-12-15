@@ -507,7 +507,9 @@ describe("web search: You.com", () => {
     const structured = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [], structuredContent: YOUCOM_REST_BODY } });
     expect(parseYoucomMcp(structured)).toEqual({ body: YOUCOM_REST_BODY });
     expect(parseYoucomMcp(mcpReply({}, { isError: true }))).toEqual({ error: "{}" });
-    expect(parseYoucomMcp(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "x" } })}\n\n`)).toEqual({ error: "error" });
+    const rpcError = (error: unknown) => `data: ${JSON.stringify({ jsonrpc: "2.0", id: 1, error })}\n\n`;
+    expect(parseYoucomMcp(rpcError({ code: -32000, message: "Rate limited" }))).toEqual({ error: "Rate limited" });
+    expect(parseYoucomMcp(rpcError({ code: -32000 }))).toEqual({ error: "" });
     // Another request's reply, notifications only, and junk are not an answer.
     expect(parseYoucomMcp(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 2, result: {} })}\n\n`)).toBeNull();
     expect(parseYoucomMcp("event: message\ndata: not json\n\n")).toBeNull();
@@ -578,6 +580,47 @@ describe("web search: You.com", () => {
     const viaHttp = await run({}, () => new Response("slow down", { status: 429 }));
     expect(viaHttp.error).toEqual(new ToolError("You.com's usage limit was reached. Try again later, or set the YDC_API_KEY Worker secret for higher limits."));
     expect(viaHttp.summary).toMatch(/^You\.com → HTTP 429/);
+  });
+
+  it("does not call a keyless 401 or 403 a rejected key", async () => {
+    for (const status of [401, 403]) {
+      const keyless = await run({}, () => new Response("blocked", { status }));
+      expect(keyless.error).toEqual(new ToolError(`You.com returned an error (HTTP ${status}).`));
+      expect(keyless.summary).toMatch(new RegExp(`^You\\.com → HTTP ${status}\\b`));
+      const keyed = await run({ YDC_API_KEY: "ydc-test-key" }, () => new Response("blocked", { status }));
+      expect(keyed.error).toEqual(new ToolError("You.com rejected the API key."));
+    }
+  });
+
+  it("recognises a rate limit sent as a JSON-RPC error, without relaying its message", async () => {
+    const rpc = (message: string) => sse(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message } })}\n\n`);
+    const limited = await run({}, () => rpc("Too many requests, secret detail"));
+    expect(limited.error).toEqual(new ToolError("You.com's usage limit was reached. Try again later, or set the YDC_API_KEY Worker secret for higher limits."));
+    expect(limited.error?.message).not.toContain("secret detail");
+    expect(limited.summary).toMatch(/^You\.com → usage limit reached/);
+    const other = await run({}, () => rpc("Internal failure, secret detail"));
+    expect(other.error).toEqual(new ToolError("You.com returned an error."));
+    expect(other.error?.message).not.toContain("secret detail");
+  });
+
+  it("only treats an empty body as an unreadable MCP reply on the keyless path", async () => {
+    const keyed = await run({ YDC_API_KEY: "ydc-test-key" }, () => Response.json(null));
+    expect(keyed.error).toBeUndefined();
+    expect(keyed.value?.results).toEqual([]);
+    const keyless = await run({}, () => sse("event: message\ndata: null\n\n"));
+    expect(keyless.error).toEqual(new ToolError("You.com sent a response Talorys couldn't read."));
+  });
+
+  it("reports You.com as keyless in the status only while no key is set", async () => {
+    await inAgent(async (a) => {
+      const settings = new SettingsService(a.services.db);
+      const youcom = (env: { YDC_API_KEY?: string }) => new WebSearchService(env, settings, a.services.activity).status().providers.find((p) => p.id === "youcom");
+      expect(youcom({})).toMatchObject({ configured: true, keyless: true });
+      expect(youcom({ YDC_API_KEY: "  " })).toMatchObject({ configured: true, keyless: true });
+      expect(youcom({ YDC_API_KEY: "ydc-test-key" })).toMatchObject({ configured: true, keyless: false });
+      const text = JSON.stringify(new WebSearchService({ YDC_API_KEY: "ydc-test-key" }, settings, a.services.activity).status());
+      expect(text).not.toContain("ydc-test-key");
+    });
   });
 
   it("does not suggest a key to an owner who already has one", async () => {

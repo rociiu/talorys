@@ -44,5 +44,6 @@ export const DEFAULT_WEB_SEARCH: WebSearchSettings = { provider: "off", policy: 
 
 /** Which providers this deployment has a key for. Keys themselves never leave the backend. */
 export interface WebSearchStatus {
+  /** `keyless` is true while a provider that works without a key is running without one. */
   providers: { id: WebSearchProvider; name: string; configured: boolean; secret: string; keyless: boolean }[];
 }

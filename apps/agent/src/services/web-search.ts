@@ -128,7 +128,11 @@ export function parseYoucomMcp(text: string): { body: unknown } | { error: strin
   else for (const line of text.split(/\r?\n/)) if (line.startsWith("data:")) messages.push(tryParse(line.slice(5).trim()));
   const reply = messages.find((m): m is { result?: unknown; error?: unknown } => !!m && typeof m === "object" && (m as { id?: unknown }).id === MCP_REQUEST_ID);
   if (!reply) return null;
-  if (reply.error) return { error: "error" };
+  if (reply.error) {
+    // Kept only so a rate limit can be recognised; never shown to the owner.
+    const message = (reply.error as { message?: unknown }).message;
+    return { error: typeof message === "string" ? message : "" };
+  }
   const result = reply.result as { isError?: unknown; content?: unknown; structuredContent?: unknown } | undefined;
   if (!result || typeof result !== "object") return null;
   const first = list(result.content).find((c): c is { text: string } => !!c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string");
@@ -242,7 +246,7 @@ export class WebSearchService {
 
   status(): WebSearchStatus {
     return {
-      providers: WEB_SEARCH_PROVIDERS.map((id) => ({ id, name: WEB_SEARCH_PROVIDER_NAMES[id], configured: this.configured(id), secret: WEB_SEARCH_KEY_SECRETS[id], keyless: WEB_SEARCH_KEYLESS.includes(id) })),
+      providers: WEB_SEARCH_PROVIDERS.map((id) => ({ id, name: WEB_SEARCH_PROVIDER_NAMES[id], configured: this.configured(id), secret: WEB_SEARCH_KEY_SECRETS[id], keyless: this.key(id) === null && WEB_SEARCH_KEYLESS.includes(id) })),
     };
   }
 
@@ -277,7 +281,7 @@ export class WebSearchService {
       await response.body?.cancel();
       log(`HTTP ${response.status}`);
       const reason =
-        response.status === 401 || response.status === 403 ? `${name} rejected the API key.`
+        (response.status === 401 || response.status === 403) && !keylessYoucom ? `${name} rejected the API key.`
         : response.status === 429 || response.status === 432 || response.status === 402 ? limitReached(name, keylessYoucom)
         : `${name} returned an error (HTTP ${response.status}).`;
       throw new ToolError(reason);
@@ -286,7 +290,7 @@ export class WebSearchService {
     try {
       const text = await readCapped(response);
       body = keylessYoucom ? parseYoucomMcp(text) : JSON.parse(text);
-      if (body === null) throw new SyntaxError("unreadable MCP reply");
+      if (keylessYoucom && body === null) throw new SyntaxError("unreadable MCP reply");
     } catch (error) {
       log("unreadable response");
       if (error instanceof ToolError) throw error;
