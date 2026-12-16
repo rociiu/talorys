@@ -2,21 +2,37 @@
 
 All notable changes to Talorys are listed here. Versions match the `create-talorys` package.
 
-## Unreleased
+## 0.4.0 — 2026-12-16
 
 ### Added
 
-- **Event Ingestion Pipeline** (#86) — receive, validate, deduplicate, and process authenticated webhooks from GitHub (HMAC-SHA256), Home Assistant, iOS Shortcuts, and custom applications inside your own SQLite Durable Object, with zero paid Cloudflare services required
+- **Event Ingestion Pipeline** (#86, #126) — receive, validate, deduplicate, and process authenticated webhooks from GitHub (HMAC-SHA256), Home Assistant, iOS Shortcuts, and custom applications inside your own SQLite Durable Object, with zero paid Cloudflare services required
 - **Event Sources, Deterministic Rules & Safe Templates** — manage sources with one-time 256-bit credentials, build Trigger → Conditions → Actions rules (`create_task`, `create_note`, `send_notification`, `propose_memory`, `record_activity`, `ignore_event`), preview rules with zero side effects, and use four built-in GitHub rule templates
 - **Coalesced Durable Object Event Dispatcher** — persistent batch processing, lease-based restart recovery, exponential retry backoff, atomic idempotent actions, bounded retention cleanup, and optional off-by-default AI classification with independent daily budgets
-- **Events UI, Today Integration & 4-Language Localization** — Activity, Sources, and Rules views with event detail inspection, pending approval resolution, Today recent activity card, and full English, Korean, Simplified Chinese, and Traditional Chinese translations
-- **Backup & Installer Support** — portable event metadata export/import without credentials (imported sources and rules arrive disabled; historical events are never replayed) and safe provisioning of `EVENT_CREDENTIAL_KEY` in `create-talorys`
-- **Optional You.com web search provider** (#113) — pick You.com in Settings → Integrations → Web search. It works without a key through You.com's free MCP server; set `YDC_API_KEY` to use the search API with higher limits. Off by default, like the other providers.
-- **Complete Web UI Localization & Polish Support** (#46) — extracted all remaining web UI screens (Chat, Notes, Markdown, Automations, Settings, and all integration/security cards), added complete **Polish (`pl`)** localization alongside English, Korean, Simplified Chinese, and Traditional Chinese with full key parity, localized wall-clock schedule formatting, and structured error codes for backend/client validation and password-policy feedback.
+- **Events UI & Today Integration** — Activity, Sources, and Rules views with event detail inspection, pending approval resolution, and a Today recent activity card
+- **Backup & Installer Support for Events** — portable event metadata export/import without credentials (imported sources and rules arrive disabled; historical events are never replayed) and safe provisioning of `EVENT_CREDENTIAL_KEY` in `create-talorys`
+- **Optional You.com web search provider** (#113, #133) — pick You.com in Settings → Integrations → Web search. Works without a key through You.com's free MCP server, or set `YDC_API_KEY` to use the search API with higher limits. Off by default, like the other providers.
+- **Complete Web UI Localization & Polish Support** (#46, #138) — localized all remaining web UI screens (Chat, Notes, Markdown, Automations, Settings, Events, and all integration/security cards), added complete **Polish (`pl`)** localization alongside English, Korean, Simplified Chinese, and Traditional Chinese with full 1,193-key parity, locale-aware wall-clock schedule formatting, structured validation and password-policy error localization, and presentation-only default note titles
+
+### Fixed
+
+- Improved Markdown editor correctness and note saving reliability (#123)
+- Used `redirect: "manual"` in web search fetches for Cloudflare Workers compatibility (#128)
+- Avoided modulo bias in `create-talorys` installation ID generation (#129)
+- Eliminated exponential regex backtracking in `WriterEditor` task parsing (#130)
+- Used the last millisecond of the local day for Today quick-add tasks (#132)
+
+### Changed
+
+- Required Node.js 22.12+ to match Wrangler 4.171.0 (#125)
+- Updated dependencies: `react-router` 8.5.1 (#124), `cross-spawn` 7.1.2, and `ws` 8.23.1 (#125)
+- Hardened GitHub Actions workflows with explicit read-only contents permissions and SHA-pinned actions (#131, #136)
+- Named `web_search` in tool-safety documentation (#137)
 
 ### Upgrading
 
-- Migration 13 adds `tal_event_sources`, `tal_events`, `tal_event_rules`, `tal_event_action_runs`, `tal_event_dedup`, and `tal_event_daily_counts`. Existing data is untouched. Run `npx create-talorys@latest update` to provision `EVENT_CREDENTIAL_KEY` (required for GitHub webhook signing secrets; generic bearer-token sources continue working with `SESSION_SECRET`).
+- Requires Node.js 22.12 or newer.
+- Migration 13 adds `tal_event_sources`, `tal_events`, `tal_event_rules`, `tal_event_action_runs`, `tal_event_dedup`, and `tal_event_daily_counts`. Existing data is untouched. Run `npx create-talorys@latest update` to update and provision `EVENT_CREDENTIAL_KEY` (required for GitHub webhook signing secrets; generic bearer-token sources continue working with `SESSION_SECRET`).
 
 ## 0.3.0 — 2026-11-23
 
