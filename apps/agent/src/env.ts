@@ -34,10 +34,12 @@ export interface Env {
   TALORYS_MCP_MAX_TOOLS?: string;
   /**
    * API keys for the built-in web search (Worker secrets). Web search stays off until the owner
-   * picks a provider whose key is set; without keys nothing changes.
+   * picks a provider; Tavily and Exa need their key first, You.com also works without one.
    */
   TAVILY_API_KEY?: string;
   EXA_API_KEY?: string;
+  /** Optional: You.com searches through its free MCP server without a key; with one it uses the search API. */
+  YDC_API_KEY?: string;
   /** "development" enables local-only conveniences (mock AI, http cookies). Never set in production. */
   TALORYS_ENV?: string;
   /** Development only: use the deterministic mock AI provider. */

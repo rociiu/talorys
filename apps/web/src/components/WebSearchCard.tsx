@@ -33,6 +33,7 @@ export function WebSearchCard({ settings }: { settings: Settings }) {
   const ws = settings.webSearch;
   const providers = status.data?.providers ?? [];
   const missing = providers.filter((p) => !p.configured);
+  const keyless = providers.find((p) => p.keyless && p.id === ws.provider);
 
   return (
     <section className="space-y-2">
@@ -67,7 +68,7 @@ export function WebSearchCard({ settings }: { settings: Settings }) {
                   {providers.map((p) => (
                     <option key={p.id} value={p.id} disabled={!p.configured && ws.provider !== p.id}>
                       {p.name}
-                      {p.configured ? "" : " (no API key)"}
+                      {p.configured ? (p.keyless ? " (no key needed)" : "") : " (no API key)"}
                     </option>
                   ))}
                 </Select>
@@ -87,6 +88,17 @@ export function WebSearchCard({ settings }: { settings: Settings }) {
                     {ws.policy === "auto" && <p className="text-xs leading-5 text-warning">{AUTO_WARNING}</p>}
                   </div>
                 </Row>
+              )}
+              {keyless && (
+                <Row
+                  label={`${keyless.name} API key (optional)`}
+                  hint={
+                    <>
+                      {keyless.name} works without a key. For higher limits, set one as a Worker secret:{" "}
+                      <code className="rounded bg-subtle px-1 font-mono">npx wrangler secret put {keyless.secret}</code>.
+                    </>
+                  }
+                />
               )}
               {missing.length > 0 && (
                 <Row
