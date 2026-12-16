@@ -31,7 +31,7 @@
     "@vitejs/plugin-react": "^6.1.2",
     "tailwindcss": "^4.3.3",
     "typescript": "^6.0.3",
-    "vite": "^8.3.4",
+    "vite": "^8.4.4",
     "vitest": "^4.1.12",
     "wrangler": "^4.171.0"
   }
