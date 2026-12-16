@@ -79,7 +79,11 @@ export const mcpServerCreateSchema = z
     auth_type: z.enum(MCP_AUTH_TYPES).default("none"),
     token: mcpToken.optional(),
   })
-  .refine((v) => v.auth_type !== "bearer" || v.token !== undefined, { message: "Enter the bearer token.", path: ["token"] });
+  .refine((v) => v.auth_type !== "bearer" || v.token !== undefined, {
+    message: "Enter the bearer token.",
+    path: ["token"],
+    params: { reason: "MCP_BEARER_TOKEN_REQUIRED" },
+  });
 
 export const mcpServerUpdateSchema = z.object({
   name: z.string().trim().min(1).max(64).optional(),

@@ -278,10 +278,10 @@ const safeFieldPath = z
   .trim()
   .min(1)
   .max(120)
-  .regex(/^[a-zA-Z0-9_.]+$/, "Field path may contain only letters, digits, underscores, and dots.")
+  .refine((p) => /^[a-zA-Z0-9_.]+$/.test(p), { message: "Field path may contain only letters, digits, underscores, and dots.", params: { reason: "EVENT_INVALID_FIELD_PATH" } })
   .refine(
     (p) => !p.split(".").some((seg) => seg === "__proto__" || seg === "constructor" || seg === "prototype" || seg === ""),
-    "Invalid field path.",
+    { message: "Invalid field path.", params: { reason: "EVENT_INVALID_FIELD_PATH" } },
   );
 
 export const eventConditionSchema = z.object({
@@ -305,9 +305,18 @@ export const eventConditionGroupSchema: z.ZodType<EventConditionGroup> = z.objec
   conditions: z.array(conditionNodeSchema).max(EVENT_LIMITS.maxConditionsPerRule),
 });
 
-function validateConditionDepthAndCount(group: EventConditionGroup, depth = 1): { ok: boolean; count: number; reason?: string } {
+function validateConditionDepthAndCount(
+  group: EventConditionGroup,
+  depth = 1,
+): { ok: boolean; count: number; reason?: string; code?: "EVENT_CONDITION_DEPTH" | "EVENT_CONDITION_LIMIT"; limit?: number } {
   if (depth > EVENT_LIMITS.maxConditionDepth) {
-    return { ok: false, count: 0, reason: `Condition nesting exceeds maximum depth of ${EVENT_LIMITS.maxConditionDepth}.` };
+    return {
+      ok: false,
+      count: 0,
+      reason: `Condition nesting exceeds maximum depth of ${EVENT_LIMITS.maxConditionDepth}.`,
+      code: "EVENT_CONDITION_DEPTH",
+      limit: EVENT_LIMITS.maxConditionDepth,
+    };
   }
   let count = 0;
   for (const item of group.conditions) {
@@ -319,7 +328,13 @@ function validateConditionDepthAndCount(group: EventConditionGroup, depth = 1): 
       count += 1;
     }
     if (count > EVENT_LIMITS.maxConditionsPerRule) {
-      return { ok: false, count, reason: `Rules may have at most ${EVENT_LIMITS.maxConditionsPerRule} conditions.` };
+      return {
+        ok: false,
+        count,
+        reason: `Rules may have at most ${EVENT_LIMITS.maxConditionsPerRule} conditions.`,
+        code: "EVENT_CONDITION_LIMIT",
+        limit: EVENT_LIMITS.maxConditionsPerRule,
+      };
     }
   }
   return { ok: true, count };
@@ -328,7 +343,11 @@ function validateConditionDepthAndCount(group: EventConditionGroup, depth = 1): 
 export const validatedConditionGroupSchema = eventConditionGroupSchema.superRefine((val, ctx) => {
   const check = validateConditionDepthAndCount(val);
   if (!check.ok) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: check.reason ?? "Invalid condition group." });
+    ctx.addIssue({
+      code: "custom",
+      message: check.reason ?? "Invalid condition group.",
+      params: check.code ? { reason: check.code, limit: check.limit } : undefined,
+    });
   }
 });
 
@@ -340,7 +359,7 @@ const safeInternalPathSchema = z
   .max(120)
   .refine(
     (p) => p === "" || (p.startsWith("/") && !p.startsWith("//") && !p.includes("://") && EVENT_NOTIFICATION_PATHS.some((prefix) => p === prefix || p.startsWith(`${prefix}/`) || p.startsWith(`${prefix}?`))),
-    "Navigation path must be an internal Talorys page.",
+    { message: "Navigation path must be an internal Talorys page.", params: { reason: "EVENT_INVALID_NAVIGATION_PATH" } },
   );
 
 export const eventRuleActionSchema = z.discriminatedUnion("type", [
@@ -429,14 +448,17 @@ const eventTypeFilterSchema = z
   .trim()
   .min(1)
   .max(EVENT_LIMITS.maxEventTypeLength)
-  .regex(/^(\*|[a-zA-Z0-9][a-zA-Z0-9._:/-]*(\.\*)?)$/, "Invalid event type pattern.");
+  .refine((v) => /^(\*|[a-zA-Z0-9][a-zA-Z0-9._:/-]*(\.\*)?)$/.test(v), { message: "Invalid event type pattern.", params: { reason: "EVENT_INVALID_TYPE_PATTERN" } });
 
 const exactEventTypeSchema = z
   .string()
   .trim()
   .min(1)
   .max(EVENT_LIMITS.maxEventTypeLength)
-  .regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/, "Event type may contain letters, digits, dots, underscores, colons, slashes, and hyphens.");
+  .refine((v) => /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(v), {
+    message: "Event type may contain letters, digits, dots, underscores, colons, slashes, and hyphens.",
+    params: { reason: "EVENT_INVALID_TYPE" },
+  });
 
 export const eventSourceCreateSchema = z.object({
   name: z.string().trim().min(1).max(80),

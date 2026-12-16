@@ -263,7 +263,7 @@ function AiTab({ settings }: { settings: Settings }) {
         <Row label={t("settings.temperature")} hint={t("settings.temperatureHint")}>
           <div className="flex items-center gap-3">
             <input type="range" min={0} max={1.5} step={0.1} value={temperature} onChange={(e) => setTemperature(Number(e.target.value))} className="flex-1 accent-[var(--accent)]" aria-label={t("settings.temperature")} />
-            <span className="w-8 text-right text-sm tabular-nums">{temperature.toFixed(1)}</span>
+            <span className="w-8 text-right text-sm tabular-nums">{temperature.toLocaleString(i18n.locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</span>
           </div>
         </Row>
         {LIMIT_FIELDS.map((f) => (

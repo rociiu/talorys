@@ -59,35 +59,31 @@ embeddings.
 
 ### UI text and languages
 
-UI text lives in `apps/web/src/lib/i18n/en.ts`. Components read it through
-`useI18n()`: `t("key")` for plain strings and attributes, `rich("key", {...})`
-when a parameter is an element such as `<code>`. Placeholders are written as
-`{name}` and their names are type-checked against the English text. A plural
-message is an object keyed by `Intl.PluralRules` categories (`one`, `few`,
-`many`, `other`, ...) and takes `{count}`.
+Talorys ships the web UI in five languages: English (`en`, default and fallback), Korean (`ko`), Polish (`pl`), Simplified Chinese (`zh-CN`), and Traditional Chinese (`zh-TW`). In Settings → General, the owner can pick a language or keep **Browser default** (`"system"`), which matches `navigator.languages` (falling back to English) and keeps `<html lang>` in sync.
 
-Keys are grouped by where the text appears: `nav.*` for the app shell,
-`tasks.*`, `memory.*` and so on for each page. Labels that many screens share,
-such as Cancel, Delete and Close, live under `common.*`.
+UI text lives in `apps/web/src/lib/i18n/en.ts`. Components read it through `useI18n()`: `t("key")` for plain strings and attributes, `rich("key", {...})` when a parameter is an element such as `<code>`. Placeholders are written as `{name}` and their names are type-checked against the English text. A plural message is an object keyed by `Intl.PluralRules` categories (`one`, `few`, `many`, `other`, ...) and takes `{count}`. Missing keys fall back to English and use English grammatical plural rules while still formatting numbers for the active locale.
 
-Pass `locale` from `useI18n()` to `formatDateTime`, `relativeTime`,
-`toLocaleString` and other display formatters. With the default "Browser
-default" language it is the browser's locale, so nothing changes for owners who
-never pick a language.
+Keys are grouped by where the text appears: `nav.*` for the app shell, `tasks.*`, `memory.*`, `notes.*`, `chat.*`, `automations.*`, `events.*`, `settings.*` and so on for each page, `errors.*` and `validation.*` for localized error messages, and `common.*` for shared labels such as Cancel, Delete and Close.
 
-To add a language:
+Pass `locale` from `useI18n()` to `formatDateTime`, `formatDue`, `relativeTime`, `formatSchedule`, `toLocaleString` and other display formatters. With `"system"` it resolves to the browser's locale, so nothing changes for owners who never pick a language. Schedule formatting in `apps/web/src/lib/i18n/schedule.ts` formats the owner's configured wall-clock times using `Intl.DateTimeFormat` with `timeZone: "UTC"` so presentation never shifts into the browser's timezone.
+
+Structured validation and domain errors are translated through `apps/web/src/lib/i18n/errors.ts`:
+
+- `packages/shared/src/password-policy.ts` exports `evaluatePasswordStrength()` returning a stable `PasswordPolicyCode` alongside the English message (while `checkPasswordStrength()` preserves the string API).
+- `packages/shared/src/validation.ts` serializes Zod errors into safe `ValidationIssue` entries (schema constraints and stable `ValidationIssueReason` codes only — never raw user input or credentials). `ValidationError.fromZod()` attaches these to `error.details`, and `AppError` carries optional `reason?: ApiErrorReason` codes alongside existing English messages.
+- `translateApiError()` translates known `reason` codes first, then structured `ValidationIssue` entries, falling back cleanly to the server's English message or a localized generic message.
+
+To add or maintain a language:
 
 1. Add its code to `LANGUAGES` in `packages/shared/src/constants.ts`.
-2. Create `apps/web/src/lib/i18n/<code>.ts` exporting an object that
-   `satisfies Translation`. Keys missing from it fall back to English; keys
-   that don't exist in English are a type error.
-3. Register it in `translations` in `apps/web/src/lib/i18n/core.ts` and add its
-   name, in that language, to `LANGUAGE_NAMES` in `apps/web/src/lib/i18n/index.tsx`.
+2. Create `apps/web/src/lib/i18n/<code>.ts` exporting an object that `satisfies Translation`. Every shipped dictionary is tested in `apps/web/test/i18n.test.ts` for full key parity with `en.ts`, matching placeholders across every plural form, and non-empty strings.
+3. Register it in `translations` in `apps/web/src/lib/i18n/core.ts` and add its name, in that language, to `LANGUAGE_NAMES` in `apps/web/src/lib/i18n/index.tsx`.
 
-Text generated on the server stays in English for now: reminder, digest and
-push notifications, and API error messages. The agent's system prompt and tool
-descriptions are not translated; the model answers in the language the owner
-writes in.
+Intentionally untranslated surfaces:
+
+- User-generated content (notes, tasks, titles, memories, messages), AI-generated replies, and third-party MCP/search tool outputs.
+- Server-generated reminder, digest, and Web Push notification bodies, as well as generic or third-party provider error text without an application error code.
+- The agent's system prompt and tool descriptions (the model replies in the language the owner writes in), CLI commands, URLs, and internal identifiers.
 
 ### Adding a migration
 

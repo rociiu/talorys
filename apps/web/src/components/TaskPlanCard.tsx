@@ -8,6 +8,7 @@ import { keys, taskDataKeys, useApiMutation, useProjects } from "../hooks/querie
 import { api } from "../lib/api";
 import { cn } from "../lib/utils";
 import { type I18n, type PlainMessageKey, useI18n } from "../lib/i18n";
+import { formatWallTime } from "../lib/i18n/schedule";
 
 const PRIORITY_TONE: Record<TaskPriority, "neutral" | "accent" | "warning" | "danger"> = {
   low: "neutral",
@@ -26,8 +27,9 @@ const PRIORITY_LABEL: Record<TaskPriority, PlainMessageKey> = {
 function dueLabel(due: string, locale: string): string {
   const [date, time] = due.split("T");
   const [y, m, d] = date!.split("-").map(Number);
-  const label = new Date(y!, m! - 1, d!).toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric" });
-  return time ? `${label}, ${time}` : label;
+  const utc = new Date(Date.UTC(y!, m! - 1, d!));
+  const label = new Intl.DateTimeFormat(locale, { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }).format(utc);
+  return time ? `${label}, ${formatWallTime(time, locale)}` : label;
 }
 
 function projectLabel(project: TaskPlanContent["project"], t: I18n["t"]): string | null {

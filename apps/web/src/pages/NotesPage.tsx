@@ -9,6 +9,7 @@ import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, S
 import { keys, taskDataKeys, useApiMutation, useNotes, useProjects } from "../hooks/queries";
 import { api } from "../lib/api";
 import { cn, relativeTime } from "../lib/utils";
+import { DEFAULT_NOTE_TITLE, displayNoteTitle, isNoteDirty, normalizeSavedNoteTitle } from "../lib/noteTitle";
 import { useI18n } from "../lib/i18n";
 
 export default function NotesPage() {
@@ -25,12 +26,10 @@ export default function NotesPage() {
   }, [q]);
   const { data: notes, isLoading, error, refetch } = useNotes(debounced || undefined);
 
-  const create = useApiMutation(() => api<{ note: Note }>("/notes", { method: "POST", body: { title: "Untitled", content: "" } }), {
+  const create = useApiMutation(() => api<{ note: Note }>("/notes", { method: "POST", body: { title: DEFAULT_NOTE_TITLE, content: "" } }), {
     invalidate: [["notes"]],
     onSuccess: (r) => navigate(`/notes/${r.note.id}?edit=1`),
   });
-
-  const displayTitle = (title: string) => (title === "Untitled" ? t("notes.untitled") : title);
 
   return (
     <div className="flex h-full min-h-[calc(100vh-3.5rem)] md:min-h-full">
@@ -79,7 +78,7 @@ export default function NotesPage() {
                     )}
                   >
                     <div className="flex items-center gap-2">
-                      <p className="min-w-0 flex-1 truncate text-sm font-medium">{displayTitle(n.title)}</p>
+                      <p className="min-w-0 flex-1 truncate text-sm font-medium">{displayNoteTitle(n.title, t)}</p>
                       {tasks.total > 0 && (
                         <span className={cn("flex shrink-0 items-center gap-1 text-[11px] tabular-nums", tasks.done === tasks.total ? "text-success" : "text-fg-subtle")}>
                           <CircleCheck className="h-3 w-3" />
@@ -146,7 +145,7 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
       .then((r) => {
         if (stale) return;
         setNote(r.note);
-        setTitle(r.note.title === "Untitled" ? t("notes.untitled") : r.note.title);
+        setTitle(r.note.title);
         setContent(r.note.content);
         setProjectId(r.note.project_id ?? "");
         if (!r.note.content) setMode("edit");
@@ -159,11 +158,10 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
     };
   }, [id]);
 
-  // Compare the title as it will be stored (trimmed, "Untitled" when empty or still the localized untitled label);
-  // comparing the raw input would keep the note dirty forever and autosave in a loop.
-  const trimmedTitle = title.trim();
-  const savedTitle = !trimmedTitle || trimmedTitle === t("notes.untitled") ? "Untitled" : trimmedTitle;
-  const dirty = !!note && (savedTitle !== note.title || content !== note.content || projectId !== (note.project_id ?? ""));
+  // Keep the persisted title as the source of truth: trim whitespace and only fall back to
+  // DEFAULT_NOTE_TITLE when empty, never by comparing against localized text.
+  const savedTitle = normalizeSavedNoteTitle(title);
+  const dirty = isNoteDirty(note, { title, content, projectId });
   const body = { title: savedTitle, content, project_id: projectId || null };
 
   const saveFailures = useRef(0);
@@ -302,7 +300,7 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             maxLength={300}
-            placeholder={t("notes.titlePlaceholder")}
+            placeholder={t("notes.untitled")}
             aria-label={t("notes.titleLabel")}
             className="w-full bg-transparent text-2xl font-semibold tracking-tight placeholder:text-fg-subtle focus:outline-none"
           />
@@ -340,7 +338,7 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
       <ConfirmDialog
         open={confirmDelete}
         title={t("notes.deleteTitle")}
-        message={t("notes.deleteMessage", { title: note.title === "Untitled" ? t("notes.untitled") : note.title })}
+        message={t("notes.deleteMessage", { title: displayNoteTitle(note.title, t) })}
         onCancel={() => setConfirmDelete(false)}
         onConfirm={() => remove.mutate(undefined)}
         loading={remove.isPending}

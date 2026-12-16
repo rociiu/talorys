@@ -1,4 +1,4 @@
-import type { ApiErrorBody, ApiErrorCode, ApiErrorReason, ValidationIssue } from "@talorys/shared";
+import { serializeZodIssues, type ApiErrorBody, type ApiErrorCode, type ApiErrorReason } from "@talorys/shared";
 import type { ZodError } from "zod";
 
 const STATUS: Record<ApiErrorCode, number> = {
@@ -56,7 +56,7 @@ export class ValidationError extends AppError {
   }
 
   static fromZod(error: ZodError): ValidationError {
-    const issues: ValidationIssue[] = error.issues.map((i) => ({ path: i.path.join("."), code: i.code, message: i.message }));
+    const issues = serializeZodIssues(error);
     const first = issues[0];
     return new ValidationError(first ? `${first.path ? `${first.path}: ` : ""}${first.message}` : "Invalid input", issues);
   }

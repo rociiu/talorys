@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { BACKUP_FORMAT, LANGUAGES, LIMIT_CEILINGS, TASK_PRIORITIES } from "./constants";
 import type { PasswordPolicyCode } from "./password-policy";
+import type { ValidationIssue } from "./validation";
 import { isValidTimeZone, scheduleSpecSchema } from "./recurrence";
 import { type TaskPlanDraft, taskPlanDraftSchema } from "./plans";
 import { DEFAULT_WEB_SEARCH, webSearchSettingsSchema } from "./web-search";
@@ -352,14 +353,14 @@ export const languagePreferenceSchema = z.enum(["system", ...LANGUAGES]);
 
 export const settingsSchema = z.object({
   agentName: shortText(60),
-  timezone: z.string().refine(isValidTimeZone, "Unknown IANA timezone"),
+  timezone: z.string().refine(isValidTimeZone, { message: "Unknown IANA timezone", params: { reason: "INVALID_TIMEZONE" } }),
   theme: z.enum(["system", "light", "dark"]),
   /**
    * Reads an unknown language (saved by a newer version, before a rollback) as "system",
    * so it can't fail validation and reset every other setting.
    */
   language: languagePreferenceSchema.catch("system"),
-  model: z.string().regex(/^@(cf|hf)\/[\w.\-/]+$/, "Must be a Workers AI model id"),
+  model: z.string().refine((v) => /^@(cf|hf)\/[\w.\-/]+$/.test(v), { message: "Must be a Workers AI model id", params: { reason: "INVALID_MODEL_ID" } }),
   temperature: z.number().min(0).max(1.5),
   limits: limitsSchema,
   autoMemory: z.boolean(),
@@ -481,15 +482,11 @@ export type ApiErrorReason =
   | "MCP_URL_FRAGMENT_FORBIDDEN"
   | "MCP_URL_PRIVATE_HOST";
 
-export interface ValidationIssue {
-  path: string;
-  code: string;
-  message: string;
-}
-
 export interface ApiErrorBody {
   error: { code: ApiErrorCode; reason?: ApiErrorReason; message: string; details?: unknown };
 }
+
+export type { ValidationIssue };
 
 /** Server-sent events emitted by POST /api/chat. */
 export type ChatStreamEvent =

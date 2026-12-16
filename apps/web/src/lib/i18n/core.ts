@@ -79,9 +79,10 @@ export function formatMessage<V>(
   return parts.filter((part) => part !== "");
 }
 
-/** Looks up `key` in `language`, falling back to English, and formats it. */
+/** Looks up `key` in `language`, falling back to English, and formats it using the chosen message's plural rules. */
 export function format<V>(language: Language, locale: string, key: MessageKey, params?: Record<string, V | number>): (string | V)[] {
-  return formatMessage(translations[language][key] ?? en[key], language, locale, params);
+  const localized = translations[language][key];
+  return formatMessage(localized ?? en[key], localized !== undefined ? language : "en", locale, params);
 }
 
 /** Plain-text translation, for strings, attributes and anything that isn't JSX. */

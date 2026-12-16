@@ -7,6 +7,7 @@ import { keys, useApiMutation, useAutomationRuns, useAutomations } from "../hook
 import { api } from "../lib/api";
 import { cn, formatDateTime, relativeTime } from "../lib/utils";
 import { type PlainMessageKey, useI18n } from "../lib/i18n";
+import { translateZodError } from "../lib/i18n/errors";
 import { formatSchedule, shortWeekdays } from "../lib/i18n/schedule";
 
 const KIND_META: Record<AutomationKind, { label: PlainMessageKey; icon: typeof Bell; hint: PlainMessageKey }> = {
@@ -411,12 +412,26 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
 
   const preview = useMemo(() => {
     const parsed = scheduleSpecSchema.safeParse(schedule);
-    if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? t("automations.invalidSchedule"), runs: [] as Date[] };
+    if (!parsed.success) {
+      return {
+        valid: false as const,
+        spec: null,
+        error: translateZodError(parsed.error, i18n, t("automations.invalidSchedule")),
+        runs: [] as Date[],
+      };
+    }
     const runs = upcomingRuns(parsed.data, tz, new Date(), 3);
-    if (!runs.length) return { error: type === "once" ? t("errors.scheduleTimeInPast") : t("automations.neverRuns"), runs };
-    return { error: null, runs };
+    if (!runs.length) {
+      return {
+        valid: true as const,
+        spec: parsed.data,
+        error: type === "once" ? t("errors.scheduleTimeInPast") : t("automations.neverRuns"),
+        runs,
+      };
+    }
+    return { valid: true as const, spec: parsed.data, error: null, runs };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(schedule), tz, t]);
+  }, [JSON.stringify(schedule), tz, i18n, t]);
 
   const reset = () => {
     setName("");
@@ -575,7 +590,14 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
           </div>
         )}
         <p className="rounded-lg bg-subtle px-3 py-2 text-xs text-fg-muted">
-          <span className="font-medium text-fg">{type === "weekly" && !days.length ? t("automations.noDaysSelected") : formatSchedule(schedule, i18n)}</span> · {tz}
+          <span className="font-medium text-fg">
+            {type === "weekly" && !days.length
+              ? t("automations.noDaysSelected")
+              : preview.spec
+                ? formatSchedule(preview.spec, i18n)
+                : t("automations.invalidSchedule")}
+          </span>{" "}
+          · {tz}
           {preview.error ? (
             <span className="mt-1 block text-danger">{preview.error}</span>
           ) : (

@@ -24,7 +24,7 @@ export const localDueSchema = z.string().trim().refine((v) => {
   if (!m) return false;
   if (!isValidCalendarDate(Number(m[1]), Number(m[2]), Number(m[3]))) return false;
   return m[4] === undefined || (Number(m[4]) <= 23 && Number(m[5]) <= 59);
-}, "Use a real date as YYYY-MM-DD or YYYY-MM-DDTHH:MM");
+}, { message: "Use a real date as YYYY-MM-DD or YYYY-MM-DDTHH:MM", params: { reason: "PLAN_INVALID_DUE" } });
 
 export const planTaskSchema = z.object({
   /** Stable id of the proposed task within its plan; never a database id. */
@@ -56,7 +56,9 @@ export const taskPlanContentSchema = z
   .superRefine((plan, ctx) => {
     const ids = new Set<string>();
     plan.tasks.forEach((t, i) => {
-      if (ids.has(t.client_id)) ctx.addIssue({ code: "custom", path: ["tasks", i, "client_id"], message: "Duplicate task id" });
+      if (ids.has(t.client_id)) {
+        ctx.addIssue({ code: "custom", path: ["tasks", i, "client_id"], message: "Duplicate task id", params: { reason: "PLAN_DUPLICATE_TASK_ID" } });
+      }
       ids.add(t.client_id);
     });
   });
