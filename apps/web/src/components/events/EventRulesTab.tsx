@@ -405,7 +405,7 @@ function RuleEditorDialog({
         },
       });
     } catch {
-      setPreviewError("Sample event JSON is invalid.");
+      setPreviewError(t("events.rulePreviewInvalidJson"));
     }
   };
 
@@ -516,12 +516,12 @@ function RuleEditorDialog({
               <Input
                 value={cond.field}
                 placeholder={t("events.ruleFieldPlaceholder")}
-                aria-label={`Condition ${idx + 1} field`}
+                aria-label={t("events.conditionFieldLabel", { n: idx + 1 })}
                 onChange={(e) => setConditions((prev) => prev.map((c, i) => (i === idx ? { ...c, field: e.target.value } : c)))}
               />
               <Select
                 value={cond.operator}
-                aria-label={`Condition ${idx + 1} operator`}
+                aria-label={t("events.conditionOperatorLabel", { n: idx + 1 })}
                 onChange={(e) => setConditions((prev) => prev.map((c, i) => (i === idx ? { ...c, operator: e.target.value as EventConditionOperator } : c)))}
               >
                 {EVENT_CONDITION_OPERATORS.map((op) => (
@@ -534,7 +534,7 @@ function RuleEditorDialog({
                 <Input
                   value={String(cond.value ?? "")}
                   placeholder={t("events.ruleValuePlaceholder")}
-                  aria-label={`Condition ${idx + 1} value`}
+                  aria-label={t("events.conditionValueLabel", { n: idx + 1 })}
                   onChange={(e) => setConditions((prev) => prev.map((c, i) => (i === idx ? { ...c, value: e.target.value } : c)))}
                 />
               ) : (
@@ -575,7 +575,7 @@ function RuleEditorDialog({
               <div className="flex items-center justify-between gap-2">
                 <Select
                   value={action.type}
-                  aria-label={`Action ${idx + 1} type`}
+                  aria-label={t("events.actionTypeLabel", { n: idx + 1 })}
                   className="h-9 max-w-xs text-sm"
                   onChange={(e) => updateAction(idx, defaultAction(e.target.value as EventActionType))}
                 >
@@ -767,7 +767,7 @@ function RuleEditorDialog({
                   <div key={a.action_id} className="rounded border border-border bg-subtle p-2">
                     <div className="flex items-center gap-2 font-medium">
                       <span>{t(actionTypeKey(a.type))}</span>
-                      {!a.valid && <Badge tone="danger">{a.error ?? "Invalid"}</Badge>}
+                      {!a.valid && <Badge tone="danger">{a.error ?? t("events.rulePreviewActionInvalid")}</Badge>}
                     </div>
                     <pre className="mt-1 overflow-auto font-mono text-[11px] text-fg-muted">{JSON.stringify(a.rendered, null, 2)}</pre>
                   </div>

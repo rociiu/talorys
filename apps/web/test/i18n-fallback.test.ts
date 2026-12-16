@@ -14,10 +14,10 @@ describe("English fallback", () => {
     expect(format("ko", "ko", "login.notConfigured", { command: "talorys" })).toEqual(format("en", "en", "login.notConfigured", { command: "talorys" }));
   });
 
-  it("formats a fallen-back message with the active language's plural rules and number locale", () => {
-    // Korean has only the "other" category, so a count of 1 does not pick the English "one" form.
+  it("formats a fallen-back message with English plural rules and the active number locale", () => {
+    // Missing Korean keys fall back to English text, so English grammatical plural rules apply while numbers still follow the active locale.
     expect(translate("en", "en", "memory.olderKept", { count: 1 })).toBe("the older version was kept as history");
-    expect(translate("ko", "ko", "memory.olderKept", { count: 1 })).toBe("1 older versions were kept as history");
+    expect(translate("ko", "ko", "memory.olderKept", { count: 1 })).toBe("the older version was kept as history");
     expect(translate("ko", "de-DE", "memory.olderKept", { count: 1500 })).toBe("1.500 older versions were kept as history");
   });
 });

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { BACKUP_FORMAT, LANGUAGES, LIMIT_CEILINGS, TASK_PRIORITIES } from "./constants";
+import type { PasswordPolicyCode } from "./password-policy";
+import type { ValidationIssue } from "./validation";
 import { isValidTimeZone, scheduleSpecSchema } from "./recurrence";
 import { type TaskPlanDraft, taskPlanDraftSchema } from "./plans";
 import { DEFAULT_WEB_SEARCH, webSearchSettingsSchema } from "./web-search";
@@ -351,14 +353,14 @@ export const languagePreferenceSchema = z.enum(["system", ...LANGUAGES]);
 
 export const settingsSchema = z.object({
   agentName: shortText(60),
-  timezone: z.string().refine(isValidTimeZone, "Unknown IANA timezone"),
+  timezone: z.string().refine(isValidTimeZone, { message: "Unknown IANA timezone", params: { reason: "INVALID_TIMEZONE" } }),
   theme: z.enum(["system", "light", "dark"]),
   /**
    * Reads an unknown language (saved by a newer version, before a rollback) as "system",
    * so it can't fail validation and reset every other setting.
    */
   language: languagePreferenceSchema.catch("system"),
-  model: z.string().regex(/^@(cf|hf)\/[\w.\-/]+$/, "Must be a Workers AI model id"),
+  model: z.string().refine((v) => /^@(cf|hf)\/[\w.\-/]+$/.test(v), { message: "Must be a Workers AI model id", params: { reason: "INVALID_MODEL_ID" } }),
   temperature: z.number().min(0).max(1.5),
   limits: limitsSchema,
   autoMemory: z.boolean(),
@@ -446,9 +448,45 @@ export type ApiErrorCode =
   | "SERVICE_UNAVAILABLE"
   | "INTERNAL_ERROR";
 
+export type ApiErrorReason =
+  | PasswordPolicyCode
+  | "INCORRECT_PASSWORD"
+  | "CURRENT_PASSWORD_INCORRECT"
+  | "LOGIN_RATE_LIMITED"
+  | "REMINDER_MESSAGE_REQUIRED"
+  | "AUTOMATION_PROMPT_REQUIRED"
+  | "SCHEDULE_TIME_IN_PAST"
+  | "AUTOMATION_ALREADY_RUNNING"
+  | "MEMORY_CYCLE"
+  | "MEMORY_ALREADY_REMOVED"
+  | "MEMORY_UNCHANGED"
+  | "ACTION_EXPIRED"
+  | "ACTION_ALREADY_HANDLED"
+  | "NOTHING_TO_RETRY"
+  | "IMPORTED_MESSAGE_NOT_RETRYABLE"
+  | "BACKUP_VERSION_UNSUPPORTED"
+  | "PLAN_ALREADY_CONFIRMED"
+  | "PLAN_EXPIRED"
+  | "PLAN_CANCELLED"
+  | "PLAN_STALE"
+  | "PLAN_NO_ADDING_TASKS"
+  | "PLAN_DUPLICATE_TASK"
+  | "PLAN_PROJECT_REMOVED"
+  | "PLAN_INVALID_DUE_DATE"
+  | "REMOTE_ACCESS_DISABLED"
+  | "REMOTE_TOKEN_LIMIT_REACHED"
+  | "REMOTE_TOKEN_NAME_EXISTS"
+  | "MCP_URL_INVALID"
+  | "MCP_URL_HTTPS_REQUIRED"
+  | "MCP_URL_CREDENTIALS_FORBIDDEN"
+  | "MCP_URL_FRAGMENT_FORBIDDEN"
+  | "MCP_URL_PRIVATE_HOST";
+
 export interface ApiErrorBody {
-  error: { code: ApiErrorCode; message: string; details?: unknown };
+  error: { code: ApiErrorCode; reason?: ApiErrorReason; message: string; details?: unknown };
 }
+
+export type { ValidationIssue };
 
 /** Server-sent events emitted by POST /api/chat. */
 export type ChatStreamEvent =

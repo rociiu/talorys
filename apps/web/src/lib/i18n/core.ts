@@ -1,6 +1,7 @@
 import { type Language, LANGUAGES } from "@talorys/shared";
 import { en } from "./en";
 import { ko } from "./ko";
+import { pl } from "./pl";
 import { zhCN } from "./zhCN";
 import { zhTW } from "./zhTW";
 
@@ -26,8 +27,10 @@ type ParamName<K extends MessageKey> = Placeholders<MessageText<Messages[K]>> | 
  * take none. Numbers are formatted for the active locale.
  */
 export type MessageParams<K extends MessageKey, V> = [ParamName<K>] extends [never] ? [] : [params: Record<ParamName<K>, V | number>];
+/** A message key that takes no parameters. */
+export type PlainMessageKey = { [K in MessageKey]: MessageParams<K, string> extends [] ? K : never }[MessageKey];
 
-const translations: Record<Language, Translation> = { en, ko, "zh-CN": zhCN, "zh-TW": zhTW };
+const translations: Record<Language, Translation> = { en, ko, pl, "zh-CN": zhCN, "zh-TW": zhTW };
 
 const pluralRules = new Map<string, Intl.PluralRules>();
 const numberFormats = new Map<string, Intl.NumberFormat>();
@@ -76,9 +79,10 @@ export function formatMessage<V>(
   return parts.filter((part) => part !== "");
 }
 
-/** Looks up `key` in `language`, falling back to English, and formats it. */
+/** Looks up `key` in `language`, falling back to English, and formats it using the chosen message's plural rules. */
 export function format<V>(language: Language, locale: string, key: MessageKey, params?: Record<string, V | number>): (string | V)[] {
-  return formatMessage(translations[language][key] ?? en[key], language, locale, params);
+  const localized = translations[language][key];
+  return formatMessage(localized ?? en[key], localized !== undefined ? language : "en", locale, params);
 }
 
 /** Plain-text translation, for strings, attributes and anything that isn't JSX. */

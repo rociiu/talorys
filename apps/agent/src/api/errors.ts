@@ -1,4 +1,4 @@
-import type { ApiErrorBody, ApiErrorCode } from "@talorys/shared";
+import { serializeZodIssues, type ApiErrorBody, type ApiErrorCode, type ApiErrorReason } from "@talorys/shared";
 import type { ZodError } from "zod";
 
 const STATUS: Record<ApiErrorCode, number> = {
@@ -22,6 +22,7 @@ export class AppError extends Error {
     message: string,
     readonly details?: unknown,
     readonly headers?: Record<string, string>,
+    readonly reason?: ApiErrorReason,
   ) {
     super(message);
     this.name = "AppError";
@@ -32,7 +33,14 @@ export class AppError extends Error {
   }
 
   toBody(): ApiErrorBody {
-    return { error: { code: this.code, message: this.message, ...(this.details !== undefined ? { details: this.details } : {}) } };
+    return {
+      error: {
+        code: this.code,
+        ...(this.reason ? { reason: this.reason } : {}),
+        message: this.message,
+        ...(this.details !== undefined ? { details: this.details } : {}),
+      },
+    };
   }
 }
 
@@ -43,12 +51,12 @@ export class NotFoundError extends AppError {
 }
 
 export class ValidationError extends AppError {
-  constructor(message: string, details?: unknown) {
-    super("VALIDATION_ERROR", message, details);
+  constructor(message: string, details?: unknown, reason?: ApiErrorReason) {
+    super("VALIDATION_ERROR", message, details, undefined, reason);
   }
 
   static fromZod(error: ZodError): ValidationError {
-    const issues = error.issues.map((i) => ({ path: i.path.join("."), message: i.message }));
+    const issues = serializeZodIssues(error);
     const first = issues[0];
     return new ValidationError(first ? `${first.path ? `${first.path}: ` : ""}${first.message}` : "Invalid input", issues);
   }

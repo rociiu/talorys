@@ -128,7 +128,7 @@ export class MemoryHistoryService {
   ): Promise<WriteResult> {
     const old = this.repo.require(id);
     const created = this.repo.create({ content, category: category ?? old.category, source: opts.source ?? "manual", valid_from: extractStatedDate(content) });
-    if (created.id === old.id) throw new ValidationError("That is the same as the current memory.");
+    if (created.id === old.id) throw new ValidationError("That is the same as the current memory.", undefined, "MEMORY_UNCHANGED");
     const superseded = [this.lifecycle.supersede(old.id, created.id, {})];
     const rest = await this.afterWrite(this.repo.require(created.id), opts.signal);
     return { memory: this.repo.require(created.id), superseded: [...superseded, ...rest.superseded], reviews: rest.reviews };

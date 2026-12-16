@@ -1,23 +1,24 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
-import { type Automation, type AutomationKind, type AutomationRun, type ScheduleSpec, describeSchedule, getZonedParts, scheduleSpecSchema, upcomingRuns } from "@talorys/shared";
+import { type Automation, type AutomationKind, type AutomationRun, type ScheduleSpec, getZonedParts, scheduleSpecSchema, upcomingRuns } from "@talorys/shared";
 import { AlarmClock, Bell, Bot, CalendarClock, ChevronDown, History, ListChecks, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { Badge, Button, Card, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, Label, PageHeader, Select, Spinner, Switch, Textarea } from "../components/ui";
 import { keys, useApiMutation, useAutomationRuns, useAutomations } from "../hooks/queries";
 import { api } from "../lib/api";
 import { cn, formatDateTime, relativeTime } from "../lib/utils";
-import { useI18n } from "../lib/i18n";
+import { type PlainMessageKey, useI18n } from "../lib/i18n";
+import { translateZodError } from "../lib/i18n/errors";
+import { formatSchedule, shortWeekdays } from "../lib/i18n/schedule";
 
-const KIND_META: Record<AutomationKind, { label: string; icon: typeof Bell; hint: string }> = {
-  reminder: { label: "Reminder", icon: Bell, hint: "Shows your message in the notification center. No AI used." },
-  task_digest: { label: "Task digest", icon: ListChecks, hint: "Summarizes overdue and due-today tasks. No AI used." },
-  agent_prompt: { label: "AI routine", icon: Bot, hint: "Runs a prompt with read-only tools. Uses Workers AI and counts toward the daily scheduled-AI budget." },
+const KIND_META: Record<AutomationKind, { label: PlainMessageKey; icon: typeof Bell; hint: PlainMessageKey }> = {
+  reminder: { label: "automations.kindReminder", icon: Bell, hint: "automations.kindReminderHint" },
+  task_digest: { label: "automations.kindTaskDigest", icon: ListChecks, hint: "automations.kindTaskDigestHint" },
+  agent_prompt: { label: "automations.kindAgentPrompt", icon: Bot, hint: "automations.kindAgentPromptHint" },
 };
-
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export default function AutomationsPage() {
   const i18n = useI18n();
+  const { t } = i18n;
   const { data, isLoading, error, refetch } = useAutomations();
   const [searchParams, setSearchParams] = useSearchParams();
   const creating = searchParams.get("new") === "1";
@@ -47,7 +48,7 @@ export default function AutomationsPage() {
   );
   const remove = useApiMutation((id: string) => api(`/automations/${id}`, { method: "DELETE" }), {
     invalidate: [keys.automations, keys.today],
-    success: "Schedule deleted",
+    success: t("automations.deleted"),
     onSuccess: () => setDeleting(null),
   });
 
@@ -55,7 +56,12 @@ export default function AutomationsPage() {
     (a: Automation) => api<{ run: AutomationRun }>(`/automations/${a.id}/run`, { method: "POST" }),
     {
       invalidate: [keys.automations, keys.notifications],
-      success: ({ run }) => (run.status === "error" ? `Run failed: ${run.error ?? "unknown error"}` : run.status === "skipped" ? "Run skipped" : "Ran successfully"),
+      success: ({ run }) =>
+        run.status === "error"
+          ? t("automations.runFailed", { error: run.error ?? t("automations.unknownError") })
+          : run.status === "skipped"
+            ? t("automations.runSkipped")
+            : t("automations.runSucceeded"),
     },
   );
 
@@ -90,15 +96,21 @@ export default function AutomationsPage() {
         <div className="min-w-0 flex-1 basis-[calc(100%-3.25rem)] sm:basis-0">
           <div className="flex flex-wrap items-center gap-2">
             <p className="max-w-full truncate font-medium">{a.name}</p>
-            {a.status === "failed" && <Badge tone="danger">Last run failed</Badge>}
-            {a.status === "completed" && <Badge>Completed</Badge>}
-            {a.status === "running" && <Badge tone="accent">Running</Badge>}
+            {a.status === "failed" && <Badge tone="danger">{t("automations.lastRunFailed")}</Badge>}
+            {a.status === "completed" && <Badge>{t("automations.statusCompleted")}</Badge>}
+            {a.status === "running" && <Badge tone="accent">{t("automations.statusRunning")}</Badge>}
           </div>
-          <p className="mt-0.5 text-sm text-fg-muted">{a.schedule_description}</p>
+          <p className="mt-0.5 text-sm text-fg-muted">{formatSchedule(a.schedule, i18n)}</p>
           <p className="mt-0.5 text-xs text-fg-subtle">
-            {a.next_run && a.enabled ? `Next: ${formatDateTime(a.next_run, tz, i18n.locale)} (${relativeTime(a.next_run, i18n)})` : a.status === "completed" ? "Finished" : a.enabled ? "Not scheduled" : "Paused"}
-            {a.last_run && ` · Last run ${relativeTime(a.last_run, i18n)}`}
-            {a.run_count > 0 && ` · ${a.run_count} run${a.run_count === 1 ? "" : "s"}`}
+            {a.next_run && a.enabled
+              ? t("automations.nextRun", { when: formatDateTime(a.next_run, tz, i18n.locale), relative: relativeTime(a.next_run, i18n) })
+              : a.status === "completed"
+                ? t("automations.finished")
+                : a.enabled
+                  ? t("automations.notScheduled")
+                  : t("automations.paused")}
+            {a.last_run && ` · ${t("automations.lastRun", { when: relativeTime(a.last_run, i18n) })}`}
+            {a.run_count > 0 && ` · ${t("automations.runCount", { count: a.run_count })}`}
           </p>
           {a.last_error && <p className="mt-1 text-xs text-danger">{a.last_error}</p>}
         </div>
@@ -108,21 +120,21 @@ export default function AutomationsPage() {
             size="icon"
             onClick={() => runNow.mutate(a)}
             disabled={a.status === "running" || (runNow.isPending && runNow.variables?.id === a.id)}
-            aria-label={`Run ${a.name} now`}
-            title="Run now"
+            aria-label={t("automations.runNowLabel", { name: a.name })}
+            title={t("automations.runNowTitle")}
           >
             {runNow.isPending && runNow.variables?.id === a.id ? <Spinner className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           </Button>
-          <Button variant="ghost" size="icon" onClick={() => setHistory(a)} aria-label={`Run history for ${a.name}`} title="Run history">
+          <Button variant="ghost" size="icon" onClick={() => setHistory(a)} aria-label={t("automations.runHistoryLabel", { name: a.name })} title={t("automations.runHistoryTitle")}>
             <History className="h-4 w-4" />
           </Button>
           {a.status !== "completed" && (
-            <Switch checked={a.enabled} onChange={() => toggle.mutate(a)} label={a.enabled ? `Pause ${a.name}` : `Resume ${a.name}`} />
+            <Switch checked={a.enabled} onChange={() => toggle.mutate(a)} label={a.enabled ? t("automations.pauseName", { name: a.name }) : t("automations.resumeName", { name: a.name })} />
           )}
-          <Button variant="ghost" size="icon" onClick={() => openForm(a.id)} aria-label={`Edit ${a.name}`}>
+          <Button variant="ghost" size="icon" onClick={() => openForm(a.id)} aria-label={t("automations.editName", { name: a.name })}>
             <Pencil className="h-4 w-4" />
           </Button>
-          <Button variant="ghost" size="icon" onClick={() => setDeleting(a)} aria-label={`Delete ${a.name}`}>
+          <Button variant="ghost" size="icon" onClick={() => setDeleting(a)} aria-label={t("automations.deleteName", { name: a.name })}>
             <Trash2 className="h-4 w-4" />
           </Button>
         </div>
@@ -133,11 +145,11 @@ export default function AutomationsPage() {
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-8 md:px-8">
       <PageHeader
-        title="Automations"
-        description={<>Reminders and routines run inside your Cloudflare account, even when this page is closed. Times use {tz}.</>}
+        title={t("automations.title")}
+        description={t("automations.description", { tz })}
         actions={
           <Button onClick={() => openForm()}>
-            <Plus className="h-4 w-4" /> New
+            <Plus className="h-4 w-4" /> {t("automations.new")}
           </Button>
         }
       />
@@ -151,16 +163,16 @@ export default function AutomationsPage() {
       ) : !data?.automations.length && !data?.runs.length ? (
         <EmptyState
           icon={<CalendarClock className="h-9 w-9" />}
-          title="No automations yet"
-          action={<Button variant="outline" onClick={() => openForm()}>Create a reminder</Button>}
+          title={t("automations.emptyTitle")}
+          action={<Button variant="outline" onClick={() => openForm()}>{t("automations.emptyAction")}</Button>}
         >
-          Try asking in chat: “Remind me tomorrow at 9 AM to exercise” or “Every Friday, review my unfinished tasks.”
+          {t("automations.emptyBody")}
         </EmptyState>
       ) : (
         <div className="space-y-8">
           {upcoming.length > 0 && (
             <section>
-              <h2 className="mb-2 text-xs font-medium uppercase tracking-wider text-fg-subtle">Upcoming</h2>
+              <h2 className="mb-2 text-xs font-medium uppercase tracking-wider text-fg-subtle">{t("automations.upcoming")}</h2>
               <div className="flex gap-2 overflow-x-auto pb-1">
                 {upcoming.map((a) => (
                   <div key={a.id} className="min-w-44 rounded-xl border border-border bg-surface px-4 py-3">
@@ -175,7 +187,7 @@ export default function AutomationsPage() {
           )}
           {active.length > 0 && (
             <section>
-              <h2 className="mb-2 text-xs font-medium uppercase tracking-wider text-fg-subtle">Active schedules</h2>
+              <h2 className="mb-2 text-xs font-medium uppercase tracking-wider text-fg-subtle">{t("automations.activeSchedules")}</h2>
               <Card>
                 <ul className="divide-y divide-border">{active.map(row)}</ul>
               </Card>
@@ -183,7 +195,7 @@ export default function AutomationsPage() {
           )}
           {inactive.length > 0 && (
             <section>
-              <h2 className="mb-2 text-xs font-medium uppercase tracking-wider text-fg-subtle">Paused & completed</h2>
+              <h2 className="mb-2 text-xs font-medium uppercase tracking-wider text-fg-subtle">{t("automations.pausedCompleted")}</h2>
               <Card>
                 <ul className="divide-y divide-border">{inactive.map(row)}</ul>
               </Card>
@@ -191,11 +203,13 @@ export default function AutomationsPage() {
           )}
           <section>
             <div className="mb-2 flex items-center justify-between gap-2">
-              <h2 className="text-xs font-medium uppercase tracking-wider text-fg-subtle">Recent executions</h2>
+              <h2 className="text-xs font-medium uppercase tracking-wider text-fg-subtle">{t("automations.recentExecutions")}</h2>
               <RunFilterTabs value={runFilter} onChange={setRunFilter} />
             </div>
             {!recentRuns.length ? (
-              <p className="text-sm text-fg-subtle">{runFilter === "all" ? "Nothing has run yet." : `No ${RUN_FILTERS[runFilter].toLowerCase()} runs.`}</p>
+              <p className="text-sm text-fg-subtle">
+                {runFilter === "all" ? t("automations.nothingRunYet") : runFilter === "error" ? t("automations.noFailedRuns") : t("automations.noSkippedRuns")}
+              </p>
             ) : (
               <Card>
                 <ul className="divide-y divide-border">
@@ -214,8 +228,8 @@ export default function AutomationsPage() {
       <RunHistoryDialog key={history?.id ?? "none"} automation={history} tz={tz} onClose={() => setHistory(null)} />
       <ConfirmDialog
         open={!!deleting}
-        title="Delete schedule?"
-        message={`“${deleting?.name}” will stop running and be removed.`}
+        title={t("automations.deleteTitle")}
+        message={t("automations.deleteMessage", { name: deleting?.name ?? "" })}
         onCancel={() => setDeleting(null)}
         onConfirm={() => deleting && remove.mutate(deleting.id)}
         loading={remove.isPending}
@@ -225,13 +239,19 @@ export default function AutomationsPage() {
 }
 
 type RunFilter = "all" | "error" | "skipped";
-const RUN_FILTERS: Record<RunFilter, string> = { all: "All", error: "Failed", skipped: "Skipped" };
+const RUN_FILTERS: Record<RunFilter, PlainMessageKey> = { all: "automations.filterAll", error: "automations.filterFailed", skipped: "automations.filterSkipped" };
 const RUN_TONE = { success: "success", error: "danger", skipped: "warning", running: "accent" } as const;
-const RUN_LABEL = { success: "Success", error: "Failed", skipped: "Skipped", running: "Running" } as const;
+const RUN_LABEL: Record<AutomationRun["status"], PlainMessageKey> = {
+  success: "automations.statusSuccess",
+  error: "automations.statusFailed",
+  skipped: "automations.statusSkipped",
+  running: "automations.statusRunning",
+};
 
 function RunFilterTabs({ value, onChange }: { value: RunFilter; onChange: (v: RunFilter) => void }) {
+  const { t } = useI18n();
   return (
-    <div className="flex gap-1 rounded-lg bg-subtle p-0.5" role="group" aria-label="Filter runs">
+    <div className="flex gap-1 rounded-lg bg-subtle p-0.5" role="group" aria-label={t("automations.filterRunsLabel")}>
       {(Object.keys(RUN_FILTERS) as RunFilter[]).map((f) => (
         <button
           type="button"
@@ -240,7 +260,7 @@ function RunFilterTabs({ value, onChange }: { value: RunFilter; onChange: (v: Ru
           aria-pressed={value === f}
           className={cn("rounded-md px-2 py-0.5 text-xs font-medium", value === f ? "bg-surface text-fg shadow-sm" : "text-fg-muted hover:text-fg")}
         >
-          {RUN_FILTERS[f]}
+          {t(RUN_FILTERS[f])}
         </button>
       ))}
     </div>
@@ -257,8 +277,9 @@ function duration(run: AutomationRun): string {
 /** One execution; click to expand the full output or error. */
 function RunItem({ run, tz, showName, onOpenHistory }: { run: AutomationRun; tz: string; showName?: boolean; onOpenHistory?: () => void }) {
   const i18n = useI18n();
+  const { t } = i18n;
   const [open, setOpen] = useState(false);
-  const detail = run.error ?? run.result ?? (run.status === "running" ? "Running…" : "");
+  const detail = run.error ?? run.result ?? (run.status === "running" ? t("automations.runningEllipsis") : "");
   const took = duration(run);
   return (
     <li className="text-sm">
@@ -270,7 +291,7 @@ function RunItem({ run, tz, showName, onOpenHistory }: { run: AutomationRun; tz:
           <p className={cn("text-xs", open ? "hidden" : "truncate", run.status === "error" ? "text-danger" : "text-fg-subtle")}>{detail}</p>
         </div>
         <div className="shrink-0 text-right">
-          <Badge tone={RUN_TONE[run.status]}>{RUN_LABEL[run.status]}</Badge>
+          <Badge tone={RUN_TONE[run.status]}>{t(RUN_LABEL[run.status])}</Badge>
           <p className="mt-0.5 text-xs text-fg-subtle" title={formatDateTime(run.started_at, tz, i18n.locale)}>
             {relativeTime(run.started_at, i18n)}
             {took && ` · ${took}`}
@@ -283,16 +304,16 @@ function RunItem({ run, tz, showName, onOpenHistory }: { run: AutomationRun; tz:
           {detail ? (
             <p className={cn("whitespace-pre-wrap break-words rounded-lg bg-subtle px-3 py-2 text-xs", run.status === "error" ? "text-danger" : "text-fg-muted")}>{detail}</p>
           ) : (
-            <p className="text-xs text-fg-subtle">No output recorded.</p>
+            <p className="text-xs text-fg-subtle">{t("automations.noOutput")}</p>
           )}
           <p className="text-xs text-fg-subtle">
-            Started {formatDateTime(run.started_at, tz, i18n.locale)}
-            {run.finished_at && ` · finished ${formatDateTime(run.finished_at, tz, i18n.locale)}`}
+            {t("automations.started", { when: formatDateTime(run.started_at, tz, i18n.locale) })}
+            {run.finished_at && ` · ${t("automations.finishedAt", { when: formatDateTime(run.finished_at, tz, i18n.locale) })}`}
             {onOpenHistory && (
               <>
                 {" · "}
                 <button type="button" onClick={onOpenHistory} className="text-accent hover:underline">
-                  All runs of this automation
+                  {t("automations.allRunsOfAutomation")}
                 </button>
               </>
             )}
@@ -304,17 +325,19 @@ function RunItem({ run, tz, showName, onOpenHistory }: { run: AutomationRun; tz:
 }
 
 function RunHistoryDialog({ automation, tz, onClose }: { automation: Automation | null; tz: string; onClose: () => void }) {
+  const i18n = useI18n();
+  const { t } = i18n;
   const [filter, setFilter] = useState<RunFilter>("all");
   const query = useAutomationRuns(automation?.id ?? null, filter === "all" ? undefined : filter);
   const runs = query.data?.pages.flatMap((p) => p.runs) ?? [];
   return (
-    <Dialog open={!!automation} onClose={onClose} title={automation ? `Run history · ${automation.name}` : "Run history"}>
+    <Dialog open={!!automation} onClose={onClose} title={automation ? t("automations.runHistoryDialogTitle", { name: automation.name }) : t("automations.runHistoryTitle")}>
       {automation && (
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs text-fg-subtle">
-              {automation.schedule_description}
-              {automation.run_count > 0 && ` · ${automation.run_count} run${automation.run_count === 1 ? "" : "s"} in total`}
+              {formatSchedule(automation.schedule, i18n)}
+              {automation.run_count > 0 && ` · ${t("automations.runsInTotal", { count: automation.run_count })}`}
             </p>
             <RunFilterTabs value={filter} onChange={setFilter} />
           </div>
@@ -325,7 +348,9 @@ function RunHistoryDialog({ automation, tz, onClose }: { automation: Automation 
               <Spinner />
             </div>
           ) : !runs.length ? (
-            <p className="py-6 text-center text-sm text-fg-subtle">{filter === "all" ? "This automation hasn't run yet." : `No ${RUN_FILTERS[filter].toLowerCase()} runs.`}</p>
+            <p className="py-6 text-center text-sm text-fg-subtle">
+              {filter === "all" ? t("automations.neverRan") : filter === "error" ? t("automations.noFailedRuns") : t("automations.noSkippedRuns")}
+            </p>
           ) : (
             <Card>
               <ul className="max-h-[50vh] divide-y divide-border overflow-y-auto">
@@ -337,7 +362,7 @@ function RunHistoryDialog({ automation, tz, onClose }: { automation: Automation 
           )}
           {query.hasNextPage && (
             <Button variant="outline" className="w-full" onClick={() => void query.fetchNextPage()} loading={query.isFetchingNextPage}>
-              Load more
+              {t("common.loadMore")}
             </Button>
           )}
         </div>
@@ -360,6 +385,8 @@ export function tomorrowAt9(timeZone: string, now = new Date()): string {
 
 function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onClose: () => void; tz: string; automation?: Automation | null }) {
   const i18n = useI18n();
+  const { t } = i18n;
+  const weekdays = useMemo(() => shortWeekdays(i18n.locale), [i18n.locale]);
   // Remounted per automation (via `key`), so editing starts from the saved values.
   const initial = automation?.schedule;
   const [kind, setKind] = useState<AutomationKind>(automation?.kind ?? "reminder");
@@ -385,12 +412,26 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
 
   const preview = useMemo(() => {
     const parsed = scheduleSpecSchema.safeParse(schedule);
-    if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Invalid schedule", runs: [] as Date[] };
+    if (!parsed.success) {
+      return {
+        valid: false as const,
+        spec: null,
+        error: translateZodError(parsed.error, i18n, t("automations.invalidSchedule")),
+        runs: [] as Date[],
+      };
+    }
     const runs = upcomingRuns(parsed.data, tz, new Date(), 3);
-    if (!runs.length) return { error: type === "once" ? "That time is in the past. Choose a future time." : "This schedule never runs.", runs };
-    return { error: null, runs };
+    if (!runs.length) {
+      return {
+        valid: true as const,
+        spec: parsed.data,
+        error: type === "once" ? t("errors.scheduleTimeInPast") : t("automations.neverRuns"),
+        runs,
+      };
+    }
+    return { valid: true as const, spec: parsed.data, error: null, runs };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(schedule), tz]);
+  }, [JSON.stringify(schedule), tz, i18n, t]);
 
   const reset = () => {
     setName("");
@@ -401,7 +442,7 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
   };
   const save = useApiMutation(
     () => {
-      const finalName = name.trim() || message.trim().slice(0, 80) || KIND_META[kind].label;
+      const finalName = name.trim() || message.trim().slice(0, 80) || t(KIND_META[kind].label);
       if (!automation) return api("/automations", { method: "POST", body: { name: finalName, kind, message, schedule } });
       // Saving a finished one-off with a new schedule brings it back to life.
       const revive = automation.status === "completed" ? { enabled: true } : {};
@@ -409,7 +450,7 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
     },
     {
       invalidate: [keys.automations, keys.today],
-      success: automation ? "Saved" : "Scheduled",
+      success: automation ? t("automations.savedToast") : t("automations.scheduledToast"),
       onSuccess: () => {
         if (!automation) reset();
         onClose();
@@ -422,14 +463,14 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
     <Dialog
       open={open}
       onClose={onClose}
-      title={automation ? "Edit automation" : "New automation"}
+      title={automation ? t("automations.editTitle") : t("automations.newTitle")}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {t("common.cancel")}
           </Button>
           <Button onClick={() => save.mutate(undefined)} loading={save.isPending} disabled={(needsMessage && !message.trim()) || !!preview.error}>
-            {automation ? "Save" : "Create"}
+            {automation ? t("common.save") : t("common.create")}
           </Button>
         </>
       }
@@ -449,57 +490,57 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
                 )}
               >
                 <Icon className="h-4 w-4" />
-                {KIND_META[k].label}
+                {t(KIND_META[k].label)}
               </button>
             );
           })}
         </div>
         )}
-        <p className="text-xs text-fg-subtle">{KIND_META[kind].hint}</p>
+        <p className="text-xs text-fg-subtle">{t(KIND_META[kind].hint)}</p>
         <div>
-          <Label htmlFor="auto-name" hint="Optional">
-            Name
+          <Label htmlFor="auto-name" hint={t("common.optional")}>
+            {t("automations.fieldName")}
           </Label>
-          <Input id="auto-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} placeholder={kind === "task_digest" ? "Morning priorities" : "Exercise"} />
+          <Input id="auto-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} placeholder={kind === "task_digest" ? t("automations.namePlaceholderDigest") : t("automations.namePlaceholderReminder")} />
         </div>
         {needsMessage && (
           <div>
-            <Label htmlFor="auto-message">{kind === "reminder" ? "Reminder message" : "Prompt"}</Label>
+            <Label htmlFor="auto-message">{kind === "reminder" ? t("automations.fieldReminderMessage") : t("automations.fieldPrompt")}</Label>
             <Textarea
               id="auto-message"
               rows={kind === "agent_prompt" ? 3 : 2}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
               maxLength={4000}
-              placeholder={kind === "reminder" ? "Time to exercise" : "Review my unfinished tasks and suggest three priorities"}
+              placeholder={kind === "reminder" ? t("automations.placeholderReminder") : t("automations.placeholderPrompt")}
             />
           </div>
         )}
         <div className="grid grid-cols-2 gap-3">
           <div className="col-span-2 sm:col-span-1">
-            <Label htmlFor="auto-type">Repeat</Label>
+            <Label htmlFor="auto-type">{t("automations.fieldRepeat")}</Label>
             <Select id="auto-type" value={type} onChange={(e) => setType(e.target.value as ScheduleSpec["type"])}>
-              <option value="once">Once</option>
-              <option value="daily">Daily</option>
-              <option value="weekly">Weekly</option>
-              <option value="monthly">Monthly</option>
-              <option value="interval">Every N minutes</option>
+              <option value="once">{t("automations.repeatOnce")}</option>
+              <option value="daily">{t("automations.repeatDaily")}</option>
+              <option value="weekly">{t("automations.repeatWeekly")}</option>
+              <option value="monthly">{t("automations.repeatMonthly")}</option>
+              <option value="interval">{t("automations.repeatInterval")}</option>
             </Select>
           </div>
           <div className="col-span-2 sm:col-span-1">
             {type === "once" ? (
               <>
-                <Label htmlFor="auto-at">When</Label>
+                <Label htmlFor="auto-at">{t("automations.fieldWhen")}</Label>
                 <Input id="auto-at" type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} />
               </>
             ) : type === "interval" ? (
               <>
-                <Label htmlFor="auto-min" hint="At least 15">Minutes</Label>
+                <Label htmlFor="auto-min" hint={t("automations.minutesHint")}>{t("automations.fieldMinutes")}</Label>
                 <Input id="auto-min" type="number" min={15} max={44640} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} />
               </>
             ) : (
               <>
-                <Label htmlFor="auto-time">Time</Label>
+                <Label htmlFor="auto-time">{t("automations.fieldTime")}</Label>
                 <Input id="auto-time" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
               </>
             )}
@@ -508,21 +549,25 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
         {type === "weekly" && (
           <div className="space-y-2">
           <div className="flex flex-wrap gap-1.5">
-            {([["Weekdays", [1, 2, 3, 4, 5]], ["Weekends", [0, 6]], ["Every day", [0, 1, 2, 3, 4, 5, 6]]] as const).map(([label, set]) => (
+            {([
+              ["automations.presetWeekdays", [1, 2, 3, 4, 5]],
+              ["automations.presetWeekends", [0, 6]],
+              ["automations.presetEveryDay", [0, 1, 2, 3, 4, 5, 6]],
+            ] as const).map(([key, set]) => (
               <button
                 type="button"
-                key={label}
+                key={key}
                 onClick={() => setDays([...set])}
                 className="rounded-full border border-border px-2.5 py-0.5 text-xs text-fg-muted hover:bg-subtle"
               >
-                {label}
+                {t(key)}
               </button>
             ))}
           </div>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Days of week">
-            {DAYS.map((d, i) => (
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("automations.daysOfWeek")}>
+            {weekdays.map((d, i) => (
               <button type="button"
-                key={d}
+                key={i}
                 onClick={() => setDays((cur) => (cur.includes(i) ? cur.filter((x) => x !== i) : [...cur, i]))}
                 aria-pressed={days.includes(i)}
                 className={cn(
@@ -538,20 +583,28 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
         )}
         {type === "monthly" && (
           <div>
-            <Label htmlFor="auto-day" hint="Months without this day use their last day.">
-              Day of month
+            <Label htmlFor="auto-day" hint={t("automations.dayOfMonthHint")}>
+              {t("automations.fieldDayOfMonth")}
             </Label>
             <Input id="auto-day" type="number" min={1} max={31} value={day} onChange={(e) => setDay(Number(e.target.value))} />
           </div>
         )}
         <p className="rounded-lg bg-subtle px-3 py-2 text-xs text-fg-muted">
-          <span className="font-medium text-fg">{type === "weekly" && !days.length ? "No days selected" : describeSchedule(schedule)}</span> · {tz}
+          <span className="font-medium text-fg">
+            {type === "weekly" && !days.length
+              ? t("automations.noDaysSelected")
+              : preview.spec
+                ? formatSchedule(preview.spec, i18n)
+                : t("automations.invalidSchedule")}
+          </span>{" "}
+          · {tz}
           {preview.error ? (
             <span className="mt-1 block text-danger">{preview.error}</span>
           ) : (
             <span className="mt-1 block">
-              {preview.runs.length === 1 ? "Runs " : "Next runs: "}
-              {preview.runs.map((d) => `${formatDateTime(d.toISOString(), tz, i18n.locale)} (${relativeTime(d.toISOString(), i18n)})`).join(" · ")}
+              {preview.runs.length === 1
+                ? t("automations.runsSingle", { runs: preview.runs.map((d) => `${formatDateTime(d.toISOString(), tz, i18n.locale)} (${relativeTime(d.toISOString(), i18n)})`).join(" · ") })
+                : t("automations.nextRuns", { runs: preview.runs.map((d) => `${formatDateTime(d.toISOString(), tz, i18n.locale)} (${relativeTime(d.toISOString(), i18n)})`).join(" · ") })}
             </span>
           )}
         </p>

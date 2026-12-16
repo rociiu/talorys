@@ -23,7 +23,7 @@ export interface PushStatus {
 }
 
 const b64url = (min: number, max: number) =>
-  z.string().min(min).max(max).regex(/^[A-Za-z0-9_-]+=*$/, "Must be base64url");
+  z.string().min(min).max(max).refine((v) => /^[A-Za-z0-9_-]+=*$/.test(v), { message: "Must be base64url", params: { reason: "INVALID_BASE64URL" } });
 
 /** The browser's PushSubscription.toJSON(), plus an optional device label. */
 export const pushSubscribeSchema = z.object({

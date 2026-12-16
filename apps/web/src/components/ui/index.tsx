@@ -12,6 +12,7 @@ import {
 import { Loader2, X } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { useI18n } from "../../lib/i18n";
+import { translateApiError } from "../../lib/i18n/errors";
 
 // Small shadcn-style primitives, styled with the Talorys tokens.
 
@@ -134,8 +135,9 @@ export function PageHeader({ title, description, actions }: { title: string; des
 }
 
 export function ErrorNotice({ error, onRetry, onDismiss }: { error: unknown; onRetry?: () => void; onDismiss?: () => void }) {
-  const { t } = useI18n();
-  const message = error instanceof Error ? error.message : t("common.somethingWentWrong");
+  const i18n = useI18n();
+  const { t } = i18n;
+  const message = translateApiError(error, i18n, t("common.somethingWentWrong"));
   return (
     <div role="alert" className="flex items-start justify-between gap-3 rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger">
       <span>{message}</span>
@@ -147,7 +149,7 @@ export function ErrorNotice({ error, onRetry, onDismiss }: { error: unknown; onR
             </button>
           )}
           {onDismiss && (
-            <button type="button" className="rounded p-0.5 hover:bg-danger/10" onClick={onDismiss} aria-label="Dismiss error">
+            <button type="button" className="rounded p-0.5 hover:bg-danger/10" onClick={onDismiss} aria-label={t("common.dismissError")}>
               <X className="h-4 w-4" aria-hidden />
             </button>
           )}

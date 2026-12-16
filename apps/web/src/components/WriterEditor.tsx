@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { cn } from "../lib/utils";
+import { useI18n } from "../lib/i18n";
 
 /**
  * A distraction-free Markdown editor.
@@ -137,6 +138,7 @@ type Props = {
 };
 
 export const WriterEditor = forwardRef<WriterHandle, Props>(function WriterEditor({ value, onChange, focusMode, placeholder, ...rest }, ref) {
+  const { t } = useI18n();
   const ta = useRef<HTMLTextAreaElement>(null);
   const leaveOnTab = useRef(false);
   const [cursor, setCursor] = useState(0);
@@ -283,7 +285,7 @@ export const WriterEditor = forwardRef<WriterHandle, Props>(function WriterEdito
         {...rest}
         value={value}
         spellCheck
-        aria-description="Press Escape, then Tab to leave the editor"
+        aria-description={t("writer.leaveEditorHint")}
         onChange={(e) => {
           onChange(e.target.value);
           setCursor(e.target.selectionStart);

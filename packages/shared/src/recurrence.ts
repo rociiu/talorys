@@ -11,7 +11,9 @@ import { z } from "zod";
  *    earlier occurrence.
  */
 
-const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Expected HH:MM (24h)");
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const ONCE_AT_RE = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/;
+const hhmm = z.string().refine((v) => HHMM_RE.test(v), { message: "Expected HH:MM (24h)", params: { reason: "SCHEDULE_INVALID_TIME" } });
 
 /** True when year/month/day name a real calendar date (rejects e.g. 2026-02-31). */
 export function isValidCalendarDate(year: number, month: number, day: number): boolean {
@@ -31,16 +33,23 @@ export const scheduleSpecSchema = z.discriminatedUnion("type", [
     type: z.literal("once"),
     at: z
       .string()
-      .regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/, "Expected YYYY-MM-DDTHH:MM local time")
-      .refine((v) => {
-        const [y, m, d] = v.slice(0, 10).split("-").map(Number);
-        return isValidCalendarDate(y!, m!, d!);
-      }, "Not a valid calendar date"),
+      .refine((v) => ONCE_AT_RE.test(v), { message: "Expected YYYY-MM-DDTHH:MM local time", params: { reason: "SCHEDULE_INVALID_DATETIME" } })
+      .refine(
+        (v) => {
+          if (!ONCE_AT_RE.test(v)) return true;
+          const [y, m, d] = v.slice(0, 10).split("-").map(Number);
+          return isValidCalendarDate(y!, m!, d!);
+        },
+        { message: "Not a valid calendar date", params: { reason: "SCHEDULE_INVALID_DATE" } },
+      ),
   }),
   z.object({ type: z.literal("daily"), time: hhmm }),
   z.object({
     type: z.literal("weekly"),
-    days: z.array(z.number().int().min(0).max(6)).min(1, "Choose at least one day.").max(7),
+    days: z
+      .array(z.number().int().min(0).max(6))
+      .max(7)
+      .refine((d) => d.length >= 1, { message: "Choose at least one day.", params: { reason: "SCHEDULE_NO_DAYS" } }),
     time: hhmm,
   }),
   z.object({ type: z.literal("monthly"), day: z.number().int().min(1).max(31), time: hhmm }),

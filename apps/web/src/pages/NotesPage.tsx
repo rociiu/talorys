@@ -9,10 +9,12 @@ import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, S
 import { keys, taskDataKeys, useApiMutation, useNotes, useProjects } from "../hooks/queries";
 import { api } from "../lib/api";
 import { cn, relativeTime } from "../lib/utils";
+import { DEFAULT_NOTE_TITLE, displayNoteTitle, isNoteDirty, normalizeSavedNoteTitle } from "../lib/noteTitle";
 import { useI18n } from "../lib/i18n";
 
 export default function NotesPage() {
   const i18n = useI18n();
+  const { t } = i18n;
   const { noteId } = useParams();
   const navigate = useNavigate();
   const [q, setQ] = useState("");
@@ -24,7 +26,7 @@ export default function NotesPage() {
   }, [q]);
   const { data: notes, isLoading, error, refetch } = useNotes(debounced || undefined);
 
-  const create = useApiMutation(() => api<{ note: Note }>("/notes", { method: "POST", body: { title: "Untitled", content: "" } }), {
+  const create = useApiMutation(() => api<{ note: Note }>("/notes", { method: "POST", body: { title: DEFAULT_NOTE_TITLE, content: "" } }), {
     invalidate: [["notes"]],
     onSuccess: (r) => navigate(`/notes/${r.note.id}?edit=1`),
   });
@@ -34,19 +36,19 @@ export default function NotesPage() {
       <aside className={cn("w-full shrink-0 flex-col border-r border-border md:flex md:w-80", noteId ? "hidden" : "flex")}>
         <div className="space-y-3 p-4">
           <div className="flex items-center justify-between">
-            <h1 className="text-2xl font-semibold tracking-tight">Notes</h1>
+            <h1 className="text-2xl font-semibold tracking-tight">{t("notes.title")}</h1>
             <div className="flex gap-1">
-              <Button variant="ghost" size="icon" onClick={() => setProjectsOpen(true)} aria-label="Manage projects">
+              <Button variant="ghost" size="icon" onClick={() => setProjectsOpen(true)} aria-label={t("notes.manageProjects")}>
                 <FolderKanban className="h-4 w-4" />
               </Button>
-              <Button size="icon" onClick={() => create.mutate(undefined)} loading={create.isPending} aria-label="New note">
+              <Button size="icon" onClick={() => create.mutate(undefined)} loading={create.isPending} aria-label={t("notes.newNote")}>
                 {!create.isPending && <Plus className="h-4 w-4" />}
               </Button>
             </div>
           </div>
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-subtle" />
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search notes" className="h-9 pl-9 text-sm" aria-label="Search notes" />
+            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("notes.search")} className="h-9 pl-9 text-sm" aria-label={t("notes.search")} />
           </div>
         </div>
         <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 pb-4">
@@ -59,8 +61,8 @@ export default function NotesPage() {
               <Spinner />
             </div>
           ) : !notes?.length ? (
-            <EmptyState icon={<NotebookPen className="h-8 w-8" />} title={debounced ? "No matches" : "No notes yet"}>
-              {debounced ? "Try another search." : "Capture ideas, plans and reference material. Markdown supported."}
+            <EmptyState icon={<NotebookPen className="h-8 w-8" />} title={debounced ? t("notes.noMatches") : t("notes.emptyTitle")}>
+              {debounced ? t("notes.emptySearch") : t("notes.emptyBody")}
             </EmptyState>
           ) : (
             <ul className="space-y-0.5">
@@ -76,11 +78,11 @@ export default function NotesPage() {
                     )}
                   >
                     <div className="flex items-center gap-2">
-                      <p className="min-w-0 flex-1 truncate text-sm font-medium">{n.title}</p>
+                      <p className="min-w-0 flex-1 truncate text-sm font-medium">{displayNoteTitle(n.title, t)}</p>
                       {tasks.total > 0 && (
                         <span className={cn("flex shrink-0 items-center gap-1 text-[11px] tabular-nums", tasks.done === tasks.total ? "text-success" : "text-fg-subtle")}>
                           <CircleCheck className="h-3 w-3" />
-                          {tasks.done}/{tasks.total}
+                          {t("notes.todosCount", { done: tasks.done, total: tasks.total })}
                         </span>
                       )}
                     </div>
@@ -101,8 +103,8 @@ export default function NotesPage() {
         {noteId ? (
           <NoteEditor key={noteId} id={noteId} onBack={() => navigate("/notes")} />
         ) : (
-          <EmptyState icon={<NotebookPen className="h-9 w-9" />} title="Select a note">
-            Or create a new one with the + button.
+          <EmptyState icon={<NotebookPen className="h-9 w-9" />} title={t("notes.selectTitle")}>
+            {t("notes.selectBody")}
           </EmptyState>
         )}
       </section>
@@ -117,6 +119,7 @@ export function autosaveDelay(failures: number): number {
 }
 
 function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
+  const { t } = useI18n();
   const projects = useProjects();
   const [note, setNote] = useState<Note | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
@@ -155,10 +158,10 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
     };
   }, [id]);
 
-  // Compare the title as it will be stored (trimmed, "Untitled" when empty); comparing the raw
-  // input would keep the note dirty forever and autosave in a loop.
-  const savedTitle = title.trim() || "Untitled";
-  const dirty = !!note && (savedTitle !== note.title || content !== note.content || projectId !== (note.project_id ?? ""));
+  // Keep the persisted title as the source of truth: trim whitespace and only fall back to
+  // DEFAULT_NOTE_TITLE when empty, never by comparing against localized text.
+  const savedTitle = normalizeSavedNoteTitle(title);
+  const dirty = isNoteDirty(note, { title, content, projectId });
   const body = { title: savedTitle, content, project_id: projectId || null };
 
   const saveFailures = useRef(0);
@@ -216,7 +219,7 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
     },
     {
       invalidate: [["notes"]],
-      success: "Note deleted",
+      success: t("notes.deleted"),
       onSuccess: onBack,
     },
   );
@@ -247,46 +250,46 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
     <div className="flex h-full flex-col">
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
         <div className="flex items-center gap-1">
-          <Button variant="ghost" size="icon" onClick={onBack} className="md:hidden" aria-label="Back to notes">
+          <Button variant="ghost" size="icon" onClick={onBack} className="md:hidden" aria-label={t("notes.backToNotes")}>
             <ArrowLeft className="h-4 w-4" />
           </Button>
           <div className="flex rounded-lg bg-muted p-0.5">
             <button type="button" onClick={() => setMode("edit")} aria-pressed={mode === "edit"} className={cn("flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium", mode === "edit" ? "bg-surface shadow-sm" : "text-fg-muted")}>
-              <Pencil className="h-3 w-3" /> <span className="max-sm:sr-only">Write</span>
+              <Pencil className="h-3 w-3" /> <span className="max-sm:sr-only">{t("notes.write")}</span>
             </button>
             <button type="button" onClick={() => setMode("preview")} aria-pressed={mode === "preview"} className={cn("flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium", mode === "preview" ? "bg-surface shadow-sm" : "text-fg-muted")}>
-              <Eye className="h-3 w-3" /> <span className="max-sm:sr-only">Preview</span>
+              <Eye className="h-3 w-3" /> <span className="max-sm:sr-only">{t("notes.preview")}</span>
             </button>
           </div>
           {mode === "edit" && (
             <>
-              <Button variant="ghost" size="icon" onClick={() => setFocusMode((f) => !f)} aria-label="Focus mode" aria-pressed={focusMode} title="Focus mode — dim everything but the current paragraph" className={cn(focusMode && "text-accent")}>
+              <Button variant="ghost" size="icon" onClick={() => setFocusMode((f) => !f)} aria-label={t("notes.focusMode")} aria-pressed={focusMode} title={t("notes.focusModeHint")} className={cn(focusMode && "text-accent")}>
                 <Crosshair className="h-4 w-4" />
               </Button>
-              <Button variant="ghost" size="icon" onClick={() => editorRef.current?.insertTask()} aria-label="Add todo" title="Add todo (⌘↵ toggles the current line)">
+              <Button variant="ghost" size="icon" onClick={() => editorRef.current?.insertTask()} aria-label={t("notes.addTodo")} title={t("notes.addTodoHint")}>
                 <ListTodo className="h-4 w-4" />
               </Button>
             </>
           )}
           <span role="status" className="ml-1 flex items-center">
             {saveFailures.current > 0 && dirty ? (
-              <Badge tone="danger">Couldn't save</Badge>
+              <Badge tone="danger">{t("notes.couldNotSave")}</Badge>
             ) : save.isPending ? (
-              <span className="text-xs text-fg-subtle">Saving…</span>
+              <span className="text-xs text-fg-subtle">{t("notes.saving")}</span>
             ) : dirty ? (
-              <Badge tone="warning">Unsaved</Badge>
+              <Badge tone="warning">{t("notes.unsaved")}</Badge>
             ) : (
-              <span className="hidden text-xs text-fg-subtle sm:inline">Saved</span>
+              <span className="hidden text-xs text-fg-subtle sm:inline">{t("notes.saved")}</span>
             )}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <Button variant="ghost" size="icon" onClick={() => setConfirmDelete(true)} aria-label="Delete note">
+          <Button variant="ghost" size="icon" onClick={() => setConfirmDelete(true)} aria-label={t("notes.deleteNote")}>
             <Trash2 className="h-4 w-4" />
           </Button>
           {/* Autosave makes this a retry; on a phone it only takes up room when there's something to save. */}
           <Button size="sm" onClick={() => save.mutate(undefined)} disabled={!dirty} loading={save.isPending} className={cn(!dirty && "max-sm:hidden")}>
-            Save
+            {t("common.save")}
           </Button>
         </div>
       </div>
@@ -297,14 +300,14 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             maxLength={300}
-            placeholder="Title"
-            aria-label="Note title"
+            placeholder={t("notes.untitled")}
+            aria-label={t("notes.titleLabel")}
             className="w-full bg-transparent text-2xl font-semibold tracking-tight placeholder:text-fg-subtle focus:outline-none"
           />
           <NoteMeta content={content} updatedAt={note.updated_at} />
           <div className="mt-3 w-44 max-w-full">
-            <Select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="h-8 text-xs" aria-label="Project">
-              <option value="">No project</option>
+            <Select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="h-8 text-xs" aria-label={t("notes.projectLabel")}>
+              <option value="">{t("notes.noProject")}</option>
               {projects.data?.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -320,22 +323,22 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
                   value={content}
                   onChange={setContent}
                   focusMode={focusMode}
-                  placeholder="Start writing…  (- [ ] makes a todo, ⌘↵ toggles it)"
-                  aria-label="Note content"
+                  placeholder={t("notes.contentPlaceholder")}
+                  aria-label={t("notes.contentLabel")}
                 />
               </div>
             ) : content ? (
               <Markdown content={content} onToggleTask={toggleTask} />
             ) : (
-              <p className="text-sm text-fg-subtle">Empty note.</p>
+              <p className="text-sm text-fg-subtle">{t("notes.emptyNote")}</p>
             )}
           </div>
         </div>
       </div>
       <ConfirmDialog
         open={confirmDelete}
-        title="Delete note?"
-        message={`“${note.title}” will be permanently deleted.`}
+        title={t("notes.deleteTitle")}
+        message={t("notes.deleteMessage", { title: displayNoteTitle(note.title, t) })}
         onCancel={() => setConfirmDelete(false)}
         onConfirm={() => remove.mutate(undefined)}
         loading={remove.isPending}
@@ -346,19 +349,20 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
 
 function NoteMeta({ content, updatedAt }: { content: string; updatedAt: string }) {
   const i18n = useI18n();
+  const { t } = i18n;
   const words = content.trim() ? content.trim().split(/\s+/).length : 0;
   const tasks = taskStats(content);
   const pct = tasks.total ? Math.round((tasks.done / tasks.total) * 100) : 0;
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-subtle">
-      <span>Edited {relativeTime(updatedAt, i18n)}</span>
-      <span>{words} {words === 1 ? "word" : "words"} · {Math.max(1, Math.round(words / 230))} min read</span>
+      <span>{t("notes.edited", { when: relativeTime(updatedAt, i18n) })}</span>
+      <span>{t("notes.words", { count: words })} · {t("notes.minRead", { minutes: Math.max(1, Math.round(words / 230)) })}</span>
       {tasks.total > 0 && (
         <span className="flex items-center gap-2">
           <span className="h-1 w-16 overflow-hidden rounded-full bg-muted">
             <span className="block h-full rounded-full bg-success transition-all" style={{ width: `${pct}%` }} />
           </span>
-          {tasks.done}/{tasks.total} done
+          {t("notes.todosDone", { done: tasks.done, total: tasks.total })}
         </span>
       )}
     </div>
@@ -366,6 +370,7 @@ function NoteMeta({ content, updatedAt }: { content: string; updatedAt: string }
 }
 
 function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t } = useI18n();
   const { data: projects } = useProjects();
   const [name, setName] = useState("");
   const [deleting, setDeleting] = useState<Project | null>(null);
@@ -378,13 +383,13 @@ function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () => void 
   });
   const remove = useApiMutation((id: string) => api(`/projects/${id}`, { method: "DELETE" }), {
     invalidate: [keys.projects, ...taskDataKeys, ["notes"]],
-    success: "Project deleted",
+    success: t("projects.deleted"),
     onSuccess: () => setDeleting(null),
   });
   return (
     <>
-      <Dialog open={open && !deleting} onClose={onClose} title="Projects">
-        <p className="mb-4 text-sm text-fg-muted">Lightweight projects group tasks and notes and give Talorys context.</p>
+      <Dialog open={open && !deleting} onClose={onClose} title={t("projects.title")}>
+        <p className="mb-4 text-sm text-fg-muted">{t("projects.dialogDescription")}</p>
         <form
           className="mb-4 flex gap-2"
           onSubmit={(e) => {
@@ -392,25 +397,25 @@ function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () => void 
             if (name.trim()) create.mutate(undefined);
           }}
         >
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="New project name" maxLength={200} aria-label="Project name" />
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("projects.newName")} maxLength={200} aria-label={t("projects.nameLabel")} />
           <Button type="submit" loading={create.isPending} disabled={!name.trim()}>
-            Add
+            {t("common.add")}
           </Button>
         </form>
         {!projects?.length ? (
-          <p className="py-4 text-center text-sm text-fg-subtle">No projects yet.</p>
+          <p className="py-4 text-center text-sm text-fg-subtle">{t("projects.emptyShort")}</p>
         ) : (
           <ul className="divide-y divide-border">
             {projects.map((p) => (
               <li key={p.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-2 sm:grid-cols-[minmax(0,1fr)_8rem_auto]">
                 <span className="col-span-2 min-w-0 text-sm [overflow-wrap:anywhere] sm:col-span-1">{p.name}</span>
-                <Select value={p.status} onChange={(e) => update.mutate({ id: p.id, status: e.target.value as Project["status"] })} className="text-xs" aria-label={`Status of ${p.name}`}>
-                  <option value="active">Active</option>
-                  <option value="paused">Paused</option>
-                  <option value="completed">Completed</option>
-                  <option value="archived">Archived</option>
+                <Select value={p.status} onChange={(e) => update.mutate({ id: p.id, status: e.target.value as Project["status"] })} className="text-xs" aria-label={t("projects.statusOf", { name: p.name })}>
+                  <option value="active">{t("projects.statusActive")}</option>
+                  <option value="paused">{t("projects.statusPaused")}</option>
+                  <option value="completed">{t("projects.statusCompleted")}</option>
+                  <option value="archived">{t("projects.statusArchived")}</option>
                 </Select>
-                <Button variant="ghost" size="icon" onClick={() => setDeleting(p)} aria-label={`Delete ${p.name}`}>
+                <Button variant="ghost" size="icon" onClick={() => setDeleting(p)} aria-label={t("projects.deleteName", { name: p.name })}>
                   <Trash2 className="h-4 w-4" />
                 </Button>
               </li>
@@ -420,8 +425,8 @@ function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () => void 
       </Dialog>
       <ConfirmDialog
         open={!!deleting}
-        title="Delete project?"
-        message={`“${deleting?.name}” will be deleted. Its tasks and notes are kept and simply unassigned.`}
+        title={t("projects.deleteTitle")}
+        message={t("projects.deleteMessage", { name: deleting?.name ?? "" })}
         onCancel={() => setDeleting(null)}
         onConfirm={() => deleting && remove.mutate(deleting.id)}
         loading={remove.isPending}

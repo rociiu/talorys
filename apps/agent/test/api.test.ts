@@ -40,8 +40,25 @@ describe("tasks", () => {
     const c = await loggedIn();
     const res = await c.call("/api/tasks", { method: "POST", body: { title: "", priority: "extreme" } });
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ error: { code: "VALIDATION_ERROR" } });
+    const body = (await res.json()) as {
+      error: {
+        code: string;
+        details: { path: string; code: string; message: string; origin?: string; minimum?: number; options?: string[] }[];
+      };
+    };
+    expect(body).toMatchObject({ error: { code: "VALIDATION_ERROR" } });
+    expect(body.error.details[0]).toMatchObject({ path: "title", code: "too_small", origin: "string", minimum: 1 });
+    expect(body.error.details[1]).toMatchObject({ path: "priority", code: "invalid_value" });
+    expect(body.error.details[1]?.options).toContain("high");
+    expect(JSON.stringify(body)).not.toContain("extreme");
     expect((await c.call("/api/tasks", { method: "POST", body: { title: "x", project_id: "missing" } })).status).toBe(400);
+
+    // Custom validation rules expose stable reason identifiers without leaking raw input.
+    const badModel = await c.call("/api/settings", { method: "PATCH", body: { model: "secret-user-input-123" } });
+    expect(badModel.status).toBe(400);
+    const badModelBody = (await badModel.json()) as { error: { code: string; details: { path: string; code: string; reason?: string }[] } };
+    expect(badModelBody.error.details[0]).toMatchObject({ path: "model", code: "custom", reason: "INVALID_MODEL_ID" });
+    expect(JSON.stringify(badModelBody)).not.toContain("secret-user-input-123");
   });
 });
 
@@ -242,6 +259,8 @@ describe("settings, usage, export and import", () => {
     const c = await loggedIn();
     expect((await c.json("/api/settings")).settings.language).toBe("system");
     expect((await c.call("/api/settings", { method: "PATCH", body: { language: "xx" } })).status).toBe(400);
+    await c.json("/api/settings", { method: "PATCH", body: { language: "pl" } });
+    expect(await c.json("/api/auth/session")).toMatchObject({ authenticated: true, language: "pl" });
     await c.json("/api/settings", { method: "PATCH", body: { language: "zh-TW" } });
     expect(await c.json("/api/auth/session")).toMatchObject({ authenticated: true, language: "zh-TW" });
     expect((await client().json("/api/auth/session")).language).toBeUndefined();

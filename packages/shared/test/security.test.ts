@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkPasswordStrength } from "../src/password-policy";
+import { checkPasswordStrength, evaluatePasswordStrength } from "../src/password-policy";
 import { hashPassword, isPasswordHash, verifyPassword, hmacSha256Hex, timingSafeEqual } from "../src/crypto";
 import { settingsSchema, backupSchema, taskCreateSchema } from "../src/schemas";
 
@@ -14,6 +14,15 @@ describe("password policy", () => {
     expect(checkPasswordStrength("password1234")).toMatch(/common/);
     expect(checkPasswordStrength("Sunny-Garden-42")).toBeNull();
     expect(checkPasswordStrength("a long passphrase of words")).toBeNull();
+  });
+
+  it("returns stable error codes alongside English messages", () => {
+    expect(evaluatePasswordStrength("short1!")?.code).toBe("PASSWORD_TOO_SHORT");
+    expect(evaluatePasswordStrength("a".repeat(257))?.code).toBe("PASSWORD_TOO_LONG");
+    expect(evaluatePasswordStrength("aaaaaaaaaaaa")?.code).toBe("PASSWORD_REPEATED_CHAR");
+    expect(evaluatePasswordStrength("alllowercase")?.code).toBe("PASSWORD_WEAK_VARIETY");
+    expect(evaluatePasswordStrength("password1234")?.code).toBe("PASSWORD_COMMON_WORD");
+    expect(evaluatePasswordStrength("Sunny-Garden-42")).toBeNull();
   });
 });
 

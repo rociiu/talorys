@@ -14,7 +14,7 @@ export const semanticConfigSchema = z.object({
     .trim()
     .min(1)
     .max(200)
-    .regex(/^@(cf|hf)\/[\w.\-/]+$/, "Must be a Workers AI model id"),
+    .refine((v) => /^@(cf|hf)\/[\w.\-/]+$/.test(v), { message: "Must be a Workers AI model id", params: { reason: "INVALID_MODEL_ID" } }),
   maxEmbeddingsPerDay: z.number().int().min(0).max(10_000),
   /** Item embedding requests per UTC day for tasks, notes and automations, apart from the memory cap. */
   maxItemEmbeddingsPerDay: z.number().int().min(0).max(10_000),

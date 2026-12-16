@@ -149,7 +149,11 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
   if (!parsed.success) throw ValidationError.fromZod(parsed.error);
   const backup = parsed.data;
   if (backup.version > BACKUP_VERSION) {
-    throw new ValidationError(`This backup was made by a newer Talorys (format v${backup.version}). Update Talorys first.`);
+    throw new ValidationError(
+      `This backup was made by a newer Talorys (format v${backup.version}). Update Talorys first.`,
+      { version: backup.version },
+      "BACKUP_VERSION_UNSUPPORTED",
+    );
   }
   const previousTimezone = s.settings.get().timezone;
   const d = backup.data;

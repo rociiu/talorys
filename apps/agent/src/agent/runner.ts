@@ -113,9 +113,11 @@ export class AgentRunner {
       const last = s.conversations.lastMessage(conversation.id);
       if (last?.role === "assistant" && last.status !== "complete") s.conversations.deleteMessage(last.id);
       const prev = s.conversations.lastMessage(conversation.id);
-      if (prev?.role !== "user") throw new AppError("CONFLICT", "Nothing to retry.");
+      if (prev?.role !== "user") throw new AppError("CONFLICT", "Nothing to retry.", undefined, undefined, "NOTHING_TO_RETRY");
       // Restored backup content is data, never live owner input.
-      if (prev.source === "import") throw new AppError("CONFLICT", "Messages restored from a backup can't be retried. Send a new message instead.");
+      if (prev.source === "import") {
+        throw new AppError("CONFLICT", "Messages restored from a backup can't be retried. Send a new message instead.", undefined, undefined, "IMPORTED_MESSAGE_NOT_RETRYABLE");
+      }
       userMessage = prev;
     } else {
       if (!conversation) {

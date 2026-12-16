@@ -12,6 +12,7 @@ All notable changes to Talorys are listed here. Versions match the `create-talor
 - **Events UI, Today Integration & 4-Language Localization** — Activity, Sources, and Rules views with event detail inspection, pending approval resolution, Today recent activity card, and full English, Korean, Simplified Chinese, and Traditional Chinese translations
 - **Backup & Installer Support** — portable event metadata export/import without credentials (imported sources and rules arrive disabled; historical events are never replayed) and safe provisioning of `EVENT_CREDENTIAL_KEY` in `create-talorys`
 - **Optional You.com web search provider** (#113) — pick You.com in Settings → Integrations → Web search. It works without a key through You.com's free MCP server; set `YDC_API_KEY` to use the search API with higher limits. Off by default, like the other providers.
+- **Complete Web UI Localization & Polish Support** (#46) — extracted all remaining web UI screens (Chat, Notes, Markdown, Automations, Settings, and all integration/security cards), added complete **Polish (`pl`)** localization alongside English, Korean, Simplified Chinese, and Traditional Chinese with full key parity, localized wall-clock schedule formatting, and structured error codes for backend/client validation and password-policy feedback.
 
 ### Upgrading
 

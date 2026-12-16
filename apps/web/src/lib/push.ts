@@ -1,5 +1,6 @@
 import type { PushDevice, PushStatus } from "@talorys/shared";
 import { api } from "./api";
+import { i18nNow } from "./i18n";
 
 /** Why this browser cannot turn on push right now, or null when it can. */
 export type PushBlocker = "unsupported" | "ios-not-installed" | "denied" | null;
@@ -53,13 +54,13 @@ export async function currentSubscription(): Promise<PushSubscription | null> {
 
 function keyBytes(base64url: string): Uint8Array<ArrayBuffer> {
   if (!/^[A-Za-z0-9_-]+=*$/.test(base64url) || base64url.length % 4 === 1) {
-    throw new Error("The deployment's VAPID public key is not valid base64url.");
+    throw new Error(i18nNow().t("push.errInvalidVapidBase64"));
   }
   const base64 = base64url.replace(/-/g, "+").replace(/_/g, "/");
   const bin = atob(base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "="));
   const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
   if (bytes.length !== 65 || bytes[0] !== 4) {
-    throw new Error("The deployment's VAPID public key is not an uncompressed P-256 public key.");
+    throw new Error(i18nNow().t("push.errInvalidVapidP256"));
   }
   return bytes;
 }
@@ -99,13 +100,13 @@ async function activeRegistration(): Promise<ServiceWorkerRegistration> {
       if (registration.active?.state === "activated") {
         finish();
       } else if (candidates.length === 0) {
-        finish(new Error("The service worker registration has no worker to activate."));
+        finish(new Error(i18nNow().t("push.errNoWorker")));
       } else if (candidates.every((worker) => worker.state === "redundant")) {
-        finish(new Error("The Talorys service worker became redundant before activation."));
+        finish(new Error(i18nNow().t("push.errWorkerRedundant")));
       }
     };
     registration.addEventListener("updatefound", onUpdate);
-    timeout = setTimeout(() => finish(new Error("The Talorys service worker did not activate within 15 seconds. Try again.")), ACTIVATION_TIMEOUT_MS);
+    timeout = setTimeout(() => finish(new Error(i18nNow().t("push.errWorkerTimeout"))), ACTIVATION_TIMEOUT_MS);
     check();
   });
   return registration;
@@ -120,18 +121,19 @@ function exception(error: unknown): { name: string; message: string } {
 }
 
 function registrationError(stage: PushRegistrationStage, error: unknown, state: Omit<PushRegistrationDiagnostics, "stage" | "exceptionName" | "exceptionMessage">): PushRegistrationError {
+  const { t } = i18nNow();
   const original = exception(error);
   let message: string;
   if (stage === "browser-subscription" && /Registration failed - push service error/i.test(original.message)) {
-    message = "Chrome could not register with its push service. Check Google services and network connectivity on this device, then try again.";
+    message = t("push.errChromePushService");
   } else if (stage === "backend") {
-    message = `The browser subscribed, but Talorys could not register this device: ${original.message}`;
+    message = t("push.errBackend", { detail: original.message });
   } else if (stage === "service-worker") {
-    message = `Talorys could not start its notification service worker: ${original.message}`;
+    message = t("push.errServiceWorker", { detail: original.message });
   } else if (stage === "permission") {
-    message = `Could not request notification permission: ${original.message}`;
+    message = t("push.errPermission", { detail: original.message });
   } else {
-    message = `The browser could not create a push subscription: ${original.message}`;
+    message = t("push.errBrowserSub", { detail: original.message });
   }
   return new PushRegistrationError(message, { stage, ...state, exceptionName: original.name, exceptionMessage: original.message }, error);
 }
@@ -152,7 +154,7 @@ export async function enablePush(publicKey: string): Promise<{ device: PushDevic
     throw registrationError("permission", error, state);
   }
   if (permission !== "granted") {
-    throw new PushRegistrationError("Notifications were not allowed for this site.", { stage: "permission", ...state, exceptionName: null, exceptionMessage: null });
+    throw new PushRegistrationError(i18nNow().t("push.errPermissionDenied"), { stage: "permission", ...state, exceptionName: null, exceptionMessage: null });
   }
 
   let applicationServerKey: Uint8Array<ArrayBuffer>;
@@ -220,9 +222,9 @@ export async function disablePush(): Promise<PushStatus> {
   try {
     unsubscribed = await sub.unsubscribe();
   } catch (error) {
-    throw new Error("Talorys removed this device, but the browser could not remove its push subscription. Retry to finish turning notifications off.", { cause: error });
+    throw new Error(i18nNow().t("push.errDisableUnsubscribe"), { cause: error });
   }
-  if (!unsubscribed) throw new Error("Talorys removed this device, but the browser could not remove its push subscription. Retry to finish turning notifications off.");
+  if (!unsubscribed) throw new Error(i18nNow().t("push.errDisableUnsubscribe"));
   remember(null);
   return status;
 }
