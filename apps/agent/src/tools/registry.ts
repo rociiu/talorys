@@ -220,7 +220,13 @@ export async function runApprovedAction(tools: ToolDefinition[], ctx: ToolContex
   if (tool?.permission !== "destructive") throw new NotFoundError("This action no longer exists.");
   if (!pending.resolve(actionId, "approved")) {
     const status = pending.view(actionId)?.status;
-    throw new AppError("CONFLICT", status === "expired" ? "This request expired. Ask again to get a new one." : "This action was already handled.");
+    throw new AppError(
+      "CONFLICT",
+      status === "expired" ? "This request expired. Ask again to get a new one." : "This action was already handled.",
+      undefined,
+      undefined,
+      status === "expired" ? "ACTION_EXPIRED" : "ACTION_ALREADY_HANDLED",
+    );
   }
   try {
     const version = await targetVersion(tool, stored.target_id, ctx);

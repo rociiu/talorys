@@ -405,7 +405,7 @@ function RuleEditorDialog({
         },
       });
     } catch {
-      setPreviewError("Sample event JSON is invalid.");
+      setPreviewError(t("events.rulePreviewInvalidJson"));
     }
   };
 
@@ -767,7 +767,7 @@ function RuleEditorDialog({
                   <div key={a.action_id} className="rounded border border-border bg-subtle p-2">
                     <div className="flex items-center gap-2 font-medium">
                       <span>{t(actionTypeKey(a.type))}</span>
-                      {!a.valid && <Badge tone="danger">{a.error ?? "Invalid"}</Badge>}
+                      {!a.valid && <Badge tone="danger">{a.error ?? t("events.rulePreviewActionInvalid")}</Badge>}
                     </div>
                     <pre className="mt-1 overflow-auto font-mono text-[11px] text-fg-muted">{JSON.stringify(a.rendered, null, 2)}</pre>
                   </div>

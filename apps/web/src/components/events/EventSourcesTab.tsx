@@ -233,7 +233,7 @@ export function EventSourcesTab() {
               </div>
             </div>
             <div>
-              <Label>{credentialReveal.source.auth_type === "github_hmac" ? "GitHub Webhook Secret" : "Bearer Token"}</Label>
+              <Label>{credentialReveal.source.auth_type === "github_hmac" ? t("events.credentialGithubSecret") : t("events.credentialBearerToken")}</Label>
               <div className="flex items-center gap-2 rounded-lg border border-border bg-subtle px-3 py-2">
                 <code data-testid="event-source-credential" className="min-w-0 flex-1 break-all font-mono text-xs">
                   {credentialReveal.credential}

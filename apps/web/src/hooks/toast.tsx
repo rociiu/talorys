@@ -1,7 +1,8 @@
 import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
 import { CheckCircle2, AlertCircle, X } from "lucide-react";
 import { cn } from "../lib/utils";
-import { useI18n } from "../lib/i18n";
+import { i18nNow, useI18n } from "../lib/i18n";
+import { translateApiError } from "../lib/i18n/errors";
 
 interface Toast {
   id: number;
@@ -48,7 +49,7 @@ export function useToast() {
   return useContext(ToastContext);
 }
 
-/** The error's own message, else `fallback`, which callers pass translated. */
+/** The translated error message (if a stable code is present), else the error's own message or `fallback`. */
 export function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error ? error.message : fallback;
+  return translateApiError(error, i18nNow(), fallback);
 }

@@ -156,7 +156,7 @@ export class TaskPlanService {
     const dues = plan.tasks.map((t) => {
       if (!t.due) return null;
       const iso = parseLocalDateTime(t.due, timezone);
-      if (!iso) throw new ValidationError(`“${t.title}” has an invalid due date.`);
+      if (!iso) throw new ValidationError(`“${t.title}” has an invalid due date.`, { title: t.title }, "PLAN_INVALID_DUE_DATE");
       return iso;
     });
 
@@ -194,7 +194,15 @@ export class TaskPlanService {
   cancel(conversationId: string, id: string): TaskPlanDraft {
     const draft = this.require(conversationId, id);
     if (draft.status === "cancelled") return draft;
-    if (draft.status !== "pending") throw new AppError("CONFLICT", draft.status === "confirmed" ? "This plan was already confirmed." : "This plan expired.");
+    if (draft.status !== "pending") {
+      throw new AppError(
+        "CONFLICT",
+        draft.status === "confirmed" ? "This plan was already confirmed." : "This plan expired.",
+        undefined,
+        undefined,
+        draft.status === "confirmed" ? "PLAN_ALREADY_CONFIRMED" : "PLAN_EXPIRED",
+      );
+    }
     this.db.run(`UPDATE tal_task_plan_drafts SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'pending'`, now(), id);
     return this.syncMessage(this.require(conversationId, id));
   }
@@ -235,9 +243,9 @@ export class TaskPlanService {
 
   private requirePending(conversationId: string, id: string, revision: number): TaskPlanDraft {
     const draft = this.require(conversationId, id);
-    if (draft.status === "expired") throw new AppError("CONFLICT", "This plan expired. Ask again to get a new one.");
-    if (draft.status === "cancelled") throw new AppError("CONFLICT", "This plan was cancelled.");
-    if (draft.status === "confirmed") throw new AppError("CONFLICT", "This plan was already confirmed.");
+    if (draft.status === "expired") throw new AppError("CONFLICT", "This plan expired. Ask again to get a new one.", undefined, undefined, "PLAN_EXPIRED");
+    if (draft.status === "cancelled") throw new AppError("CONFLICT", "This plan was cancelled.", undefined, undefined, "PLAN_CANCELLED");
+    if (draft.status === "confirmed") throw new AppError("CONFLICT", "This plan was already confirmed.", undefined, undefined, "PLAN_ALREADY_CONFIRMED");
     if (draft.revision !== revision) throw stale();
     return draft;
   }
@@ -252,17 +260,19 @@ export class TaskPlanService {
     const plan = parsed.data;
     if (proposed) {
       const allowed = new Set(proposed.tasks.map((t) => t.client_id));
-      if (plan.tasks.some((t) => !allowed.has(t.client_id))) throw new ValidationError("Tasks can be edited or removed, not added.");
+      if (plan.tasks.some((t) => !allowed.has(t.client_id))) {
+        throw new ValidationError("Tasks can be edited or removed, not added.", undefined, "PLAN_NO_ADDING_TASKS");
+      }
     }
     const seen = new Set<string>();
     for (const t of plan.tasks) {
       const key = normalizeTitle(t.title);
-      if (seen.has(key)) throw new ValidationError(`“${t.title}” is in the plan twice.`);
+      if (seen.has(key)) throw new ValidationError(`“${t.title}” is in the plan twice.`, { title: t.title }, "PLAN_DUPLICATE_TASK");
       seen.add(key);
     }
     if (plan.project.mode === "existing") {
       const project = this.projects.get(plan.project.id);
-      if (!project) throw new ValidationError("The selected project no longer exists.");
+      if (!project) throw new ValidationError("The selected project no longer exists.", undefined, "PLAN_PROJECT_REMOVED");
       plan.project = { mode: "existing", id: project.id, name: project.name };
     } else if (plan.project.mode === "new") {
       // A suggested name equal to an existing project reuses it instead of creating a duplicate.
@@ -278,4 +288,4 @@ export class TaskPlanService {
 /** A message's copy of a pruned draft. One still pending was never confirmed, so it has expired. */
 const lapsed = (plan: TaskPlanDraft): TaskPlanDraft => (plan.status === "pending" ? { ...plan, status: "expired" } : plan);
 
-const stale = () => new AppError("CONFLICT", "This plan changed or expired since you opened it. Reload to see the latest version.");
+const stale = () => new AppError("CONFLICT", "This plan changed or expired since you opened it. Reload to see the latest version.", undefined, undefined, "PLAN_STALE");

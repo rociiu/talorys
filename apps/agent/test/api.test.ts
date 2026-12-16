@@ -40,7 +40,9 @@ describe("tasks", () => {
     const c = await loggedIn();
     const res = await c.call("/api/tasks", { method: "POST", body: { title: "", priority: "extreme" } });
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ error: { code: "VALIDATION_ERROR" } });
+    const body = (await res.json()) as { error: { code: string; details: { path: string; code: string; message: string }[] } };
+    expect(body).toMatchObject({ error: { code: "VALIDATION_ERROR" } });
+    expect(body.error.details[0]?.code).toBeTruthy();
     expect((await c.call("/api/tasks", { method: "POST", body: { title: "x", project_id: "missing" } })).status).toBe(400);
   });
 });

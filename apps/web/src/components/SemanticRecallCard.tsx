@@ -6,6 +6,7 @@ import { useApiMutation } from "../hooks/queries";
 import { api } from "../lib/api";
 import { statusRefetchInterval } from "./semanticPolling";
 import { isValidCap } from "./semanticCaps";
+import { type PlainMessageKey, useI18n } from "../lib/i18n";
 
 // Local mirrors of the /api/semantic/* responses (apps/agent/src/semantic/routes.ts).
 interface SemanticConfig {
@@ -36,7 +37,11 @@ interface ReindexReport {
 
 const DEFAULT_CAP = 500;
 const DEFAULT_ITEM_CAP = 50;
-const EMBEDDERS: Record<SemanticStatus["embedder"], string> = { "workers-ai": "Workers AI", mock: "Mock (local dev)", none: "Not available" };
+const EMBEDDERS: Record<SemanticStatus["embedder"], PlainMessageKey> = {
+  "workers-ai": "semantic.embedderWorkersAi",
+  mock: "semantic.embedderMock",
+  none: "semantic.embedderNone",
+};
 
 function Row({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
@@ -55,6 +60,7 @@ function Row({ label, hint, children }: { label: string; hint?: ReactNode; child
  * index status (polled while memories are pending or an item pass runs) and the reindex and delete actions.
  */
 export function SemanticRecallCard() {
+  const { t, locale, rich } = useI18n();
   const qc = useQueryClient();
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -81,16 +87,16 @@ export function SemanticRecallCard() {
   useEffect(() => setModel(savedModel), [savedModel]);
 
   const saveConfig = useApiMutation((patch: Partial<SemanticConfig>) => api<{ config: SemanticConfig }>("/semantic/config", { method: "PUT", body: patch }), {
-    success: (r) => (r.config.enabled ? "Semantic recall settings saved" : "Semantic recall turned off"),
+    success: (r) => (r.config.enabled ? t("semantic.saved") : t("semantic.turnedOff")),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["semantic"] }),
   });
   const reindex = useApiMutation(() => api<ReindexReport>("/semantic/reindex", { method: "POST" }), {
     invalidate: [["semantic"]],
-    success: (r) => `Reindexed: ${r.embedded} embedded, ${r.pending} pending`,
+    success: (r) => t("semantic.reindexed", { embedded: r.embedded, pending: r.pending }),
   });
   const wipe = useApiMutation(() => api("/semantic/data", { method: "DELETE", body: { confirm: "DELETE" } }), {
     invalidate: [["semantic"]],
-    success: "Semantic data deleted",
+    success: t("semantic.deleted"),
     onSuccess: () => setConfirmDelete(false),
   });
 
@@ -104,29 +110,29 @@ export function SemanticRecallCard() {
   };
   const s = status.data;
   const itemCap = s?.items?.items_cap ?? DEFAULT_ITEM_CAP;
-  const stats: [string, string][] = s
+  const stats: [statKey: string, label: string, value: string][] = s
     ? [
-        ["Embedder", EMBEDDERS[s.embedder] ?? s.embedder],
-        ["Vectors", String(s.vectors)],
-        ["Pending", String(s.pending)],
-        ["Embeddings today", `${s.embeddings_today} / ${s.cap}`],
+        ["Embedder", t("semantic.statEmbedder"), EMBEDDERS[s.embedder] ? t(EMBEDDERS[s.embedder]) : s.embedder],
+        ["Vectors", t("semantic.statVectors"), s.vectors.toLocaleString(locale)],
+        ["Pending", t("semantic.statPending"), s.pending.toLocaleString(locale)],
+        ["Embeddings today", t("semantic.statEmbeddingsToday"), `${s.embeddings_today.toLocaleString(locale)} / ${s.cap.toLocaleString(locale)}`],
       ]
-    : [["Status", "Loading…"]];
+    : [["Status", t("semantic.statStatus"), t("semantic.loadingEllipsis")]];
   const itemsIndexed = s?.items ? s.items.by_type.task + s.items.by_type.note + s.items.by_type.automation : 0;
   const itemsPending = s?.items?.pending ?? 0;
   const busy = reindex.isPending || wipe.isPending;
 
   return (
     <section className="space-y-2">
-      <h2 className="px-1 text-xs font-medium uppercase tracking-wider text-fg-subtle">Semantic memory recall</h2>
+      <h2 className="px-1 text-xs font-medium uppercase tracking-wider text-fg-subtle">{t("semantic.heading")}</h2>
       <Card>
         <div className="divide-y divide-border">
-          <Row label="Semantic memory recall" hint={`Finds memories, tasks, notes and reminders by meaning using Workers AI embeddings. Memories use up to ${savedCap} embeddings per day; tasks, notes and reminders have their own ${itemCap} per day. Off by default.`}>
+          <Row label={t("semantic.heading")} hint={t("semantic.description", { cap: savedCap, itemCap })}>
             <div className="flex justify-end">
               <Switch
                 checked={enabled}
                 onChange={(v) => saveConfig.mutate({ enabled: v })}
-                label="Semantic memory recall"
+                label={t("semantic.heading")}
                 disabled={config.isLoading || saveConfig.isPending}
               />
             </div>
@@ -143,11 +149,11 @@ export function SemanticRecallCard() {
                   <ErrorNotice error={status.error} onRetry={() => void status.refetch()} />
                 </div>
               ) : (
-                <div role="group" aria-label="Semantic recall status" className="grid grid-cols-2 gap-px bg-border sm:grid-cols-4">
-                  {stats.map(([label, value]) => (
-                    <div key={label} className="bg-surface px-5 py-4">
+                <div role="group" aria-label={t("semantic.statusGroupLabel")} className="grid grid-cols-2 gap-px bg-border sm:grid-cols-4">
+                  {stats.map(([statKey, label, value]) => (
+                    <div key={statKey} className="bg-surface px-5 py-4">
                       <p className="text-xs text-fg-subtle">{label}</p>
-                      <p className="mt-1 truncate text-sm font-medium tabular-nums" data-stat={label} title={value}>
+                      <p className="mt-1 truncate text-sm font-medium tabular-nums" data-stat={statKey} title={value}>
                         {value}
                       </p>
                     </div>
@@ -156,21 +162,24 @@ export function SemanticRecallCard() {
               )}
               {s && !status.error && (
                 <div className="flex items-center justify-between gap-3 px-5 py-4 text-sm">
-                  <p className="text-xs text-fg-subtle">Tasks, notes, reminders</p>
+                  <p className="text-xs text-fg-subtle">{t("semantic.itemsLabel")}</p>
                   <p className="font-medium tabular-nums">
-                    {itemsIndexed} indexed, <span data-stat="Items pending">{itemsPending}</span> pending
+                    {rich("semantic.itemsStatus", {
+                      indexed: itemsIndexed,
+                      pending: <span data-stat="Items pending">{itemsPending.toLocaleString(locale)}</span>,
+                    })}
                   </p>
                 </div>
               )}
               {s?.items && !status.error && (
                 <div className="flex items-center justify-between gap-3 px-5 py-4 text-sm">
-                  <p className="text-xs text-fg-subtle">Item embeddings today</p>
+                  <p className="text-xs text-fg-subtle">{t("semantic.itemEmbeddingsToday")}</p>
                   <p className="font-medium tabular-nums" data-stat="Item embeddings today">
-                    {s.items.items_today} / {itemCap}
+                    {s.items.items_today.toLocaleString(locale)} / {itemCap.toLocaleString(locale)}
                   </p>
                 </div>
               )}
-              <Row label="Embedding model" hint="Default: @cf/baai/bge-m3. Must be a Workers AI text embedding model.">
+              <Row label={t("semantic.embeddingModel")} hint={t("semantic.embeddingModelHint")}>
                 <form
                   className="flex gap-2"
                   onSubmit={(e) => {
@@ -178,13 +187,13 @@ export function SemanticRecallCard() {
                     if (model.trim() !== savedModel) saveConfig.mutate({ model: model.trim() });
                   }}
                 >
-                  <Input value={model} onChange={(e) => setModel(e.target.value)} aria-label="Embedding model id" className="font-mono text-xs" />
+                  <Input value={model} onChange={(e) => setModel(e.target.value)} aria-label={t("semantic.embeddingModelLabel")} className="font-mono text-xs" />
                   <Button type="submit" variant="outline" disabled={!model.trim() || model.trim() === savedModel}>
-                    Save
+                    {t("common.save")}
                   </Button>
                 </form>
               </Row>
-              <Row label="Max embeddings per day" hint="Separate from the AI request cap. Recall falls back to keywords when spent.">
+              <Row label={t("semantic.maxEmbeddingsPerDay")} hint={t("semantic.maxEmbeddingsPerDayHint")}>
                 <form
                   className="flex gap-2"
                   onSubmit={(e) => {
@@ -192,13 +201,13 @@ export function SemanticRecallCard() {
                     submitCap();
                   }}
                 >
-                  <Input type="number" min={0} max={10_000} step={1} value={cap} onChange={(e) => setCap(Number(e.target.value))} onBlur={submitCap} aria-label="Max embeddings per day" />
+                  <Input type="number" min={0} max={10_000} step={1} value={cap} onChange={(e) => setCap(Number(e.target.value))} onBlur={submitCap} aria-label={t("semantic.maxEmbeddingsPerDay")} />
                   <Button type="submit" variant="outline" disabled={!validCap || cap === savedCap} loading={saveConfig.isPending}>
-                    Save
+                    {t("common.save")}
                   </Button>
                 </form>
               </Row>
-              <Row label="Max item embeddings per day" hint="For tasks, notes and reminders, counted apart from memories. Items saved after it is spent are found by keyword until the next day.">
+              <Row label={t("semantic.maxItemEmbeddingsPerDay")} hint={t("semantic.maxItemEmbeddingsPerDayHint")}>
                 <form
                   className="flex gap-2"
                   onSubmit={(e) => {
@@ -214,24 +223,24 @@ export function SemanticRecallCard() {
                     value={itemCapInput}
                     onChange={(e) => setItemCapInput(Number(e.target.value))}
                     onBlur={submitItemCap}
-                    aria-label="Max item embeddings per day"
+                    aria-label={t("semantic.maxItemEmbeddingsPerDay")}
                   />
                   <Button type="submit" variant="outline" disabled={!validItemCap || itemCapInput === savedItemCap} loading={saveConfig.isPending}>
-                    Save
+                    {t("common.save")}
                   </Button>
                 </form>
               </Row>
-              <Row label="Reindex" hint="Re-embeds every memory. Uses the daily embedding budget.">
+              <Row label={t("semantic.reindex")} hint={t("semantic.reindexHint")}>
                 <Button variant="outline" className="w-full justify-center" loading={reindex.isPending} disabled={busy} onClick={() => reindex.mutate(undefined)}>
-                  <RefreshCw className="h-4 w-4" /> Reindex
+                  <RefreshCw className="h-4 w-4" /> {t("semantic.reindex")}
                 </Button>
               </Row>
             </>
           )}
           {config.data?.ever_enabled && (
-            <Row label="Delete semantic data" hint="Removes the search index and turns the feature off. Your memories are kept.">
+            <Row label={t("semantic.deleteData")} hint={t("semantic.deleteDataHint")}>
               <Button variant="outline" className="w-full justify-center text-danger" disabled={busy} onClick={() => setConfirmDelete(true)}>
-                <Trash2 className="h-4 w-4" /> Delete semantic data
+                <Trash2 className="h-4 w-4" /> {t("semantic.deleteData")}
               </Button>
             </Row>
           )}
@@ -239,9 +248,9 @@ export function SemanticRecallCard() {
       </Card>
       <ConfirmDialog
         open={confirmDelete}
-        title="Delete semantic data?"
-        message="Removes the search index and turns the feature off. Your memories are kept."
-        confirmLabel="Delete"
+        title={t("semantic.deleteDataTitle")}
+        message={t("semantic.deleteDataHint")}
+        confirmLabel={t("common.delete")}
         onCancel={() => setConfirmDelete(false)}
         onConfirm={() => wipe.mutate(undefined)}
         loading={wipe.isPending}

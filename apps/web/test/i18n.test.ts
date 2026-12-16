@@ -2,9 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { format, formatMessage, translate } from "../src/lib/i18n/core";
 import { en } from "../src/lib/i18n/en";
 import { ko } from "../src/lib/i18n/ko";
+import { pl } from "../src/lib/i18n/pl";
 import { zhCN } from "../src/lib/i18n/zhCN";
 import { zhTW } from "../src/lib/i18n/zhTW";
-import { browserLanguage } from "../src/lib/i18n";
+import { browserLanguage, type I18n } from "../src/lib/i18n";
+import { translateApiError, translatePasswordPolicy } from "../src/lib/i18n/errors";
+import { formatSchedule } from "../src/lib/i18n/schedule";
+import { ApiError } from "../src/lib/api";
 import { formatDateTime, relativeTime } from "../src/lib/utils";
 
 describe("translate", () => {
@@ -43,6 +47,12 @@ describe("translate", () => {
     expect(translate("zh-TW", "zh-TW", "notifications.titleUnread", { count: 3 })).toBe("通知（3 則未讀）");
   });
 
+  it("returns Polish messages with proper plural categories", () => {
+    expect(translate("pl", "pl", "login.unlock")).toBe("Odblokuj");
+    expect(translate("pl", "pl", "plan.taskCount", { count: 1 })).toContain("1");
+    expect(translate("pl", "pl", "plan.taskCount", { count: 3 })).not.toBe(translate("pl", "pl", "plan.taskCount", { count: 5 }));
+  });
+
   it("uses the singular English plan prompt for one task", () => {
     expect(translate("en", "en", "today.planPrompt", { project: "Launch", count: 1 })).toContain("1 task has an approaching deadline");
     expect(translate("en", "en", "today.planPrompt", { project: "Launch", count: 2 })).toContain("2 tasks have approaching deadlines");
@@ -50,7 +60,7 @@ describe("translate", () => {
 });
 
 type Message = string | Record<string, string>;
-const dictionaries: Record<string, Record<string, Message>> = { ko, "zh-CN": zhCN, "zh-TW": zhTW };
+const dictionaries: Record<string, Record<string, Message>> = { ko, pl, "zh-CN": zhCN, "zh-TW": zhTW };
 const english = en as unknown as Record<string, Message>;
 
 function texts(message: Message): string[] {
@@ -100,6 +110,8 @@ describe("browserLanguage", () => {
   it("falls back to navigator.language and then English", () => {
     vi.stubGlobal("navigator", { languages: [], language: "ko-KR" });
     expect(browserLanguage()).toBe("ko");
+    vi.stubGlobal("navigator", { languages: ["pl-PL"], language: "pl-PL" });
+    expect(browserLanguage()).toBe("pl");
     vi.stubGlobal("navigator", { languages: ["fr-FR"], language: "fr-FR" });
     expect(browserLanguage()).toBe("en");
   });
@@ -141,5 +153,53 @@ describe("display formatters", () => {
     const iso = `${new Date().getFullYear()}-03-05T12:00:00Z`;
     expect(formatDateTime(iso, "UTC", "en", { dateOnly: true })).toBe("Mar 5");
     expect(formatDateTime(iso, "UTC", "pl", { dateOnly: true })).toBe("5 mar");
+  });
+});
+
+describe("formatSchedule", () => {
+  const makeI18n = (language: "en" | "pl"): Pick<I18n, "language" | "locale" | "t"> => ({
+    language,
+    locale: language,
+    t: (key, ...params) => translate(language, language, key, ...params),
+  });
+
+  it("formats schedules in English matching describeSchedule", () => {
+    const enI18n = makeI18n("en");
+    expect(formatSchedule({ type: "once", at: "2026-12-24T18:00" }, enI18n)).toBe("Once at 2026-12-24 18:00");
+    expect(formatSchedule({ type: "daily", time: "09:00" }, enI18n)).toBe("Every day at 09:00");
+    expect(formatSchedule({ type: "weekly", days: [1, 2, 3, 4, 5], time: "09:00" }, enI18n)).toBe("Every weekday at 09:00");
+    expect(formatSchedule({ type: "weekly", days: [0, 6], time: "10:00" }, enI18n)).toBe("Every weekend day at 10:00");
+    expect(formatSchedule({ type: "monthly", day: 28, time: "09:00" }, enI18n)).toBe("Monthly on the 28th at 09:00");
+    expect(formatSchedule({ type: "monthly", day: 31, time: "09:00" }, enI18n)).toBe("Monthly on the 31st at 09:00, or the last day of shorter months");
+    expect(formatSchedule({ type: "interval", minutes: 60 }, enI18n)).toBe("Every hour");
+    expect(formatSchedule({ type: "interval", minutes: 90 }, enI18n)).toBe("Every 1 h 30 min");
+  });
+
+  it("formats schedules in Polish", () => {
+    const plI18n = makeI18n("pl");
+    expect(formatSchedule({ type: "monthly", day: 31, time: "09:00" }, plI18n)).toBe("Co miesiąc 31. o 09:00 lub ostatniego dnia krótszych miesięcy");
+    expect(formatSchedule({ type: "interval", minutes: 180 }, plI18n)).toContain("3");
+  });
+});
+
+describe("error translation", () => {
+  const plI18n: Pick<I18n, "t"> = {
+    t: (key, ...params) => translate("pl", "pl", key, ...params),
+  };
+
+  it("translates password policy codes", () => {
+    expect(translatePasswordPolicy("PASSWORD_TOO_SHORT", plI18n)).toBe(translate("pl", "pl", "errors.passwordTooShort", { min: 10 }));
+    expect(translatePasswordPolicy("PASSWORD_COMMON_WORD", plI18n)).toBe(translate("pl", "pl", "errors.passwordCommonWord"));
+  });
+
+  it("translates ApiError by reason and falls back to message when unknown", () => {
+    const withReason = new ApiError(401, "UNAUTHORIZED", "Incorrect password.", undefined, "INCORRECT_PASSWORD");
+    expect(translateApiError(withReason, plI18n, "fallback")).toBe(translate("pl", "pl", "errors.incorrectPassword"));
+
+    const withDetails = new ApiError(400, "VALIDATION_ERROR", "Newer backup", { version: 9 }, "BACKUP_VERSION_UNSUPPORTED");
+    expect(translateApiError(withDetails, plI18n, "fallback")).toBe(translate("pl", "pl", "errors.backupVersionUnsupported", { version: 9 }));
+
+    const withoutReason = new ApiError(400, "VALIDATION_ERROR", "Custom server error");
+    expect(translateApiError(withoutReason, plI18n, "fallback")).toBe("Custom server error");
   });
 });

@@ -33,7 +33,9 @@ export class MemoryLifecycle {
     return this.db.transaction(() => {
       const older = this.repo.require(oldId);
       this.repo.require(newId);
-      if (this.wouldCycle(oldId, newId)) throw new ValidationError("A memory can't replace itself or one of its own replacements.");
+      if (this.wouldCycle(oldId, newId)) {
+        throw new ValidationError("A memory can't replace itself or one of its own replacements.", undefined, "MEMORY_CYCLE");
+      }
       const updated = this.repo.setLifecycle(oldId, {
         status: "historical",
         superseded_by: newId,
@@ -107,7 +109,7 @@ export class MemoryLifecycle {
       const older = this.repo.get(review.other_id);
       if (!newer || !older) {
         this.repo.deleteReview(reviewId);
-        throw new AppError("CONFLICT", "One of these memories was already removed.");
+        throw new AppError("CONFLICT", "One of these memories was already removed.", undefined, undefined, "MEMORY_ALREADY_REMOVED");
       }
       this.repo.deleteReview(reviewId);
       switch (action) {

@@ -2,11 +2,11 @@ import { Fragment, type ReactNode, useSyncExternalStore } from "react";
 import type { Language } from "@talorys/shared";
 import { format, isLanguage, type MessageKey, type MessageParams, translate } from "./core";
 
-export type { MessageKey } from "./core";
+export type { MessageKey, PlainMessageKey } from "./core";
 export type LanguagePreference = "system" | Language;
 
 /** Each language's name in that language, as shown in the language picker. */
-export const LANGUAGE_NAMES: Record<Language, string> = { en: "English", ko: "한국어", "zh-CN": "简体中文", "zh-TW": "繁體中文" };
+export const LANGUAGE_NAMES: Record<Language, string> = { en: "English", ko: "한국어", pl: "Polski", "zh-CN": "简体中文", "zh-TW": "繁體中文" };
 
 export interface I18n {
   /** What the owner picked in Settings. */
@@ -24,6 +24,7 @@ const KEY = "talorys.language";
 
 /** The first browser language we have messages for, else English. */
 export function browserLanguage(): Language {
+  if (typeof navigator === "undefined") return "en";
   for (const tag of navigator.languages?.length ? navigator.languages : [navigator.language]) {
     const normalized = tag?.toLowerCase();
     const base = normalized?.split("-")[0];
@@ -59,9 +60,11 @@ export function applyLanguage(preference: LanguagePreference): void {
   }
   if (current && current.preference === preference && preference !== "system") return;
   current = create(preference);
-  document.documentElement.lang = current.language;
-  window.removeEventListener("languagechange", onBrowserChange);
-  if (preference === "system") window.addEventListener("languagechange", onBrowserChange);
+  if (typeof document !== "undefined") document.documentElement.lang = current.language;
+  if (typeof window !== "undefined") {
+    window.removeEventListener("languagechange", onBrowserChange);
+    if (preference === "system") window.addEventListener("languagechange", onBrowserChange);
+  }
   for (const listener of listeners) listener();
 }
 
@@ -94,5 +97,5 @@ export function i18nNow(): I18n {
 
 /** The active language, its message lookup and its formatting locale. Re-renders when the language changes. */
 export function useI18n(): I18n {
-  return useSyncExternalStore(subscribe, snapshot);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

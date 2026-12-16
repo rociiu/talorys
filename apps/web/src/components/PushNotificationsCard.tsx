@@ -14,15 +14,15 @@ import {
   PushRegistrationError,
 } from "../lib/push";
 import { relativeTime } from "../lib/utils";
-import { useI18n } from "../lib/i18n";
+import { type PlainMessageKey, useI18n } from "../lib/i18n";
 
 const KEY = ["push"] as const;
 
-const BLOCKER_TEXT = {
-  "ios-not-installed": "On iPhone and iPad, notifications only work from the Home Screen app: tap Share, then Add to Home Screen, open Talorys from there and come back here.",
-  unsupported: "This browser does not support push notifications.",
-  denied: "Notifications are blocked for this site. Allow them in your browser's site settings, then reload this page.",
-} as const;
+const BLOCKER_KEY: Record<"ios-not-installed" | "unsupported" | "denied", PlainMessageKey> = {
+  "ios-not-installed": "push.blockerIos",
+  unsupported: "push.blockerUnsupported",
+  denied: "push.blockerDenied",
+};
 
 function Row({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
@@ -38,18 +38,19 @@ function Row({ label, hint, children }: { label: string; hint?: ReactNode; child
 
 /** Settings card for Web Push: this device's switch, the device list and a test send. */
 export function PushNotificationsCard() {
+  const { t } = useI18n();
   const status = useQuery({ queryKey: KEY, queryFn: () => api<PushStatus>("/push") });
   const s = status.data;
   return (
     <section className="space-y-2">
-      <h2 className="px-1 text-xs font-medium uppercase tracking-wider text-fg-subtle">Push notifications</h2>
+      <h2 className="px-1 text-xs font-medium uppercase tracking-wider text-fg-subtle">{t("push.heading")}</h2>
       <Card>
         <div className="divide-y divide-border">
           {status.error ? (
             <div className="px-5 py-4"><ErrorNotice error={status.error} onRetry={() => void status.refetch()} /></div>
           ) : !s ? null : !s.available ? (
-            <Row label="Push notifications" hint="Not set up on this deployment. Re-run the installer to add push keys (see docs/deployment.md).">
-              <Badge>Unavailable</Badge>
+            <Row label={t("push.heading")} hint={t("push.unavailableHint")}>
+              <Badge>{t("push.unavailableBadge")}</Badge>
             </Row>
           ) : (
             <PushControls status={s} />
@@ -61,18 +62,19 @@ export function PushNotificationsCard() {
 }
 
 function DiagnosticDetails({ error }: { error: PushRegistrationError }) {
+  const { t } = useI18n();
   const d = error.diagnostics;
   const entries = [
-    ["Stage", d.stage],
-    ["Browser error", d.exceptionName ? `${d.exceptionName}: ${d.exceptionMessage}` : "None"],
-    ["Notification permission", d.permission],
-    ["Service worker active", d.serviceWorkerActive ? "Yes" : "No"],
-    ["Existing subscription", d.existingSubscription ? "Yes" : "No"],
-    ["Backend request attempted", d.backendAttempted ? "Yes" : "No"],
+    [t("push.diagStage"), d.stage],
+    [t("push.diagBrowserError"), d.exceptionName ? `${d.exceptionName}: ${d.exceptionMessage}` : t("common.none")],
+    [t("push.diagPermission"), d.permission],
+    [t("push.diagServiceWorker"), d.serviceWorkerActive ? t("common.yes") : t("common.no")],
+    [t("push.diagExistingSub"), d.existingSubscription ? t("common.yes") : t("common.no")],
+    [t("push.diagBackendAttempted"), d.backendAttempted ? t("common.yes") : t("common.no")],
   ];
   return (
     <details className="mt-2 text-xs text-fg-subtle">
-      <summary className="cursor-pointer">Diagnostic details</summary>
+      <summary className="cursor-pointer">{t("push.diagTitle")}</summary>
       <dl className="mt-2 space-y-1">
         {entries.map(([label, value]) => (
           <div key={label} className="flex gap-2">
@@ -98,6 +100,7 @@ function storeFailure(next: PushFailure | null) {
 }
 
 function usePushMutations(publicKey: string) {
+  const { t } = useI18n();
   const qc = useQueryClient();
   const setStatus = (s: PushStatus) => qc.setQueryData(KEY, s);
   const [browserSubscription, setBrowserSubscription] = useState<boolean | null>(null);
@@ -119,7 +122,7 @@ function usePushMutations(publicKey: string) {
     } catch (error) {
       if (generation.current !== ownGeneration) return;
       if (reportFailure) {
-        const checkError = new Error(`Talorys could not confirm this browser's push registration: ${error instanceof Error ? error.message : "Unknown error"}`, { cause: error });
+        const checkError = new Error(t("push.confirmError", { detail: error instanceof Error ? error.message : t("push.unknownError") }), { cause: error });
         storeFailure({ error: checkError, action: "check" });
       }
       setBrowserSubscription(null);
@@ -158,7 +161,7 @@ function usePushMutations(publicKey: string) {
       }
     },
     {
-      success: (result) => result.on ? "Notifications turned on for this device" : "Notifications turned off for this device",
+      success: (result) => (result.on ? t("push.turnedOn") : t("push.turnedOff")),
       onSuccess: (result) => {
         setStatus(result.status);
         setBrowserSubscription(result.on);
@@ -168,7 +171,7 @@ function usePushMutations(publicKey: string) {
     },
   );
   const remove = useApiMutation((id: string) => api<PushStatus>(`/push/subscriptions/${id}`, { method: "DELETE" }), {
-    success: "Device removed",
+    success: t("push.deviceRemoved"),
     onSuccess: (next, id) => {
       setStatus(next);
       if (id === confirmedDeviceId) {
@@ -178,7 +181,7 @@ function usePushMutations(publicKey: string) {
     },
   });
   const test = useApiMutation(() => api<{ result: { sent: number; gone: number; failed: number }; status: PushStatus }>("/push/test", { method: "POST" }), {
-    success: (r) => (r.result.sent > 0 ? `Test sent to ${r.result.sent} device(s)` : "No device could be reached"),
+    success: (r) => (r.result.sent > 0 ? t("push.testSent", { count: r.result.sent }) : t("push.testNoneReached")),
     onSuccess: (r) => {
       setStatus(r.status);
       if (confirmedDeviceId && !r.status.devices.some((device) => device.id === confirmedDeviceId)) {
@@ -200,17 +203,18 @@ function usePushMutations(publicKey: string) {
   };
 }
 
-const OPERATION_TEXT = {
-  checking: "Checking current registration",
-  disabled: "Off",
-  enabling: "Turning on…",
-  enabled: "On",
-  disabling: "Turning off…",
-  failed: "Action failed",
-} as const;
+const OPERATION_KEY: Record<"checking" | "disabled" | "enabling" | "enabled" | "disabling" | "failed", PlainMessageKey> = {
+  checking: "push.stateChecking",
+  disabled: "push.stateOff",
+  enabling: "push.stateEnabling",
+  enabled: "push.stateOn",
+  disabling: "push.stateDisabling",
+  failed: "push.stateFailed",
+};
 
 function PushControls({ status: s }: { status: PushStatus }) {
   const i18n = useI18n();
+  const { t } = i18n;
   const { browserSubscription, checking, confirmedDeviceId, failure, dismissFailure, reconcile, toggle, remove, test } = usePushMutations(s.public_key!);
   const blocker = pushBlocker();
   const registered = !!confirmedDeviceId && s.devices.some((d) => d.id === confirmedDeviceId);
@@ -223,17 +227,17 @@ function PushControls({ status: s }: { status: PushStatus }) {
   };
   return (
     <>
-      <Row label="This device" hint={blocker ? BLOCKER_TEXT[blocker] : "Reminders, digests and routines also arrive as system notifications, even when Talorys is closed."}>
+      <Row label={t("push.thisDevice")} hint={blocker ? t(BLOCKER_KEY[blocker]) : t("push.thisDeviceHint")}>
         <div className="flex items-center gap-2">
           {(operation === "checking" || operation === "enabling" || operation === "disabling") && <Spinner className="h-4 w-4" />}
-          <Badge tone={operation === "enabled" ? "success" : operation === "failed" ? "danger" : "neutral"}>{OPERATION_TEXT[operation]}</Badge>
+          <Badge tone={operation === "enabled" ? "success" : operation === "failed" ? "danger" : "neutral"}>{t(OPERATION_KEY[operation])}</Badge>
           <Switch
             checked={enabled && !blocker}
             onChange={start}
-            label="Push notifications on this device"
+            label={t("push.switchLabel")}
             disabled={!!blocker || browserSubscription === null || busy}
           />
-          <span className="sr-only" role="status" aria-live="polite">{OPERATION_TEXT[operation]}</span>
+          <span className="sr-only" role="status" aria-live="polite">{t(OPERATION_KEY[operation])}</span>
         </div>
       </Row>
       {failure && (
@@ -251,18 +255,22 @@ function PushControls({ status: s }: { status: PushStatus }) {
         </div>
       )}
       {s.devices.map((d) => (
-        <Row key={d.id} label={d.label} hint={`${d.service} · added ${relativeTime(d.created_at, i18n)}${d.failures ? ` · ${d.failures} failed send(s)` : ""}`}>
+        <Row
+          key={d.id}
+          label={d.label}
+          hint={`${t("push.deviceMeta", { service: d.service, when: relativeTime(d.created_at, i18n) })}${d.failures ? ` · ${t("push.deviceFailures", { count: d.failures })}` : ""}`}
+        >
           <div className="flex items-center gap-2">
-            {d.id === confirmedDeviceId && <Badge tone="accent">This device</Badge>}
-            <Button variant="ghost" aria-label={`Remove ${d.label}`} onClick={() => remove.mutate(d.id)} disabled={remove.isPending}>
+            {d.id === confirmedDeviceId && <Badge tone="accent">{t("push.thisDevice")}</Badge>}
+            <Button variant="ghost" aria-label={t("push.removeDevice", { label: d.label })} onClick={() => remove.mutate(d.id)} disabled={remove.isPending}>
               <Trash2 className="h-4 w-4" />
             </Button>
           </div>
         </Row>
       ))}
-      <Row label="Send a test" hint={`${s.devices.length} of ${s.max_devices} devices registered.`}>
+      <Row label={t("push.sendTestHeading")} hint={t("push.devicesRegistered", { count: s.devices.length, max: s.max_devices })}>
         <Button variant="outline" onClick={() => test.mutate(undefined)} disabled={s.devices.length === 0 || test.isPending}>
-          <Send className="h-4 w-4" /> Send test
+          <Send className="h-4 w-4" /> {t("push.sendTestButton")}
         </Button>
       </Row>
     </>

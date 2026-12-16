@@ -60,18 +60,20 @@ export function validateEndpoint(raw: string, opts: { development: boolean }): U
   try {
     url = new URL(raw.trim());
   } catch {
-    throw new ValidationError("Enter a full MCP server URL, like https://example.com/mcp.");
+    throw new ValidationError("Enter a full MCP server URL, like https://example.com/mcp.", undefined, "MCP_URL_INVALID");
   }
   const host = url.hostname.toLowerCase();
   const localDev = opts.development && LOCAL_DEV_HOSTS.has(host);
   if (url.protocol !== "https:" && !(localDev && url.protocol === "http:")) {
-    throw new ValidationError("MCP servers must use https://.");
+    throw new ValidationError("MCP servers must use https://.", undefined, "MCP_URL_HTTPS_REQUIRED");
   }
-  if (url.username || url.password) throw new ValidationError("Put credentials in the authentication field, not in the URL.");
-  if (url.hash) throw new ValidationError("The MCP server URL can't contain a #fragment.");
+  if (url.username || url.password) {
+    throw new ValidationError("Put credentials in the authentication field, not in the URL.", undefined, "MCP_URL_CREDENTIALS_FORBIDDEN");
+  }
+  if (url.hash) throw new ValidationError("The MCP server URL can't contain a #fragment.", undefined, "MCP_URL_FRAGMENT_FORBIDDEN");
   if (localDev) return url;
   if (isIpLiteral(host) ? isPrivateAddress(host) : !host.includes(".") || PRIVATE_SUFFIXES.some((s) => host === s.slice(1) || host.endsWith(s))) {
-    throw new ValidationError("This address is on a private or local network. Talorys only connects to public MCP servers.");
+    throw new ValidationError("This address is on a private or local network. Talorys only connects to public MCP servers.", undefined, "MCP_URL_PRIVATE_HOST");
   }
   return url;
 }

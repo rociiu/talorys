@@ -1,6 +1,7 @@
 import {
   type SessionInfo,
   checkPasswordStrength,
+  evaluatePasswordStrength,
   hashPassword,
   hmacSha256Hex,
   isPasswordHash,
@@ -160,7 +161,7 @@ export class AuthService {
       const retryAfter = Math.max(1, Math.ceil((until - Date.now()) / 1000));
       throw new AppError("RATE_LIMITED", "Too many failed attempts. Please wait before trying again.", { retry_after: retryAfter }, {
         "retry-after": String(retryAfter),
-      });
+      }, "LOGIN_RATE_LIMITED");
     }
   }
 
@@ -189,7 +190,7 @@ export class AuthService {
     await this.syncSecretFingerprint();
     const attempt = this.beginAttempt(client);
     const ok = await this.checkPassword(password);
-    if (!ok) throw new AppError("UNAUTHORIZED", "Incorrect password.");
+    if (!ok) throw new AppError("UNAUTHORIZED", "Incorrect password.", undefined, undefined, "INCORRECT_PASSWORD");
     this.markAttemptSucceeded(attempt);
     return this.createSession(userAgent);
   }
@@ -255,11 +256,11 @@ export class AuthService {
     await this.syncSecretFingerprint();
     const attempt = this.beginAttempt(client);
     if (!(await this.checkPassword(current))) {
-      throw new AppError("UNAUTHORIZED", "Current password is incorrect.");
+      throw new AppError("UNAUTHORIZED", "Current password is incorrect.", undefined, undefined, "CURRENT_PASSWORD_INCORRECT");
     }
     this.markAttemptSucceeded(attempt);
-    const problem = checkPasswordStrength(next);
-    if (problem) throw new ValidationError(problem);
+    const problem = evaluatePasswordStrength(next);
+    if (problem) throw new ValidationError(problem.message, undefined, problem.code);
     const hash = await hashPassword(next);
     this.db.transaction(() => {
       this.settings.setJson(OVERRIDE_KEY, hash);

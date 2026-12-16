@@ -95,7 +95,7 @@ export class RemoteTokenService {
     const { name, scope } = parsed.data;
     const secret = this.secret();
     if (!secret) throw new AppError("NOT_CONFIGURED", "SESSION_SECRET must be set (at least 32 characters) before creating remote access tokens.");
-    if (!this.isEnabled()) throw new AppError("FORBIDDEN", "Remote access is turned off. Turn it on in Settings first.");
+    if (!this.isEnabled()) throw new AppError("FORBIDDEN", "Remote access is turned off. Turn it on in Settings first.", undefined, undefined, "REMOTE_ACCESS_DISABLED");
     const token = REMOTE_TOKEN_PREFIX + randomToken(32);
     const hash = await hmacSha256Hex(secret, token);
     // Checks and insert run synchronously after the hash, so concurrent creates cannot pass the cap together.
@@ -103,12 +103,12 @@ export class RemoteTokenService {
       if (sessionId !== undefined && !this.sessionCurrent(sessionId)) {
         throw new AppError("UNAUTHORIZED", "Your session ended. Sign in again to create an access token.");
       }
-      if (!this.isEnabled()) throw new AppError("FORBIDDEN", "Remote access is turned off. Turn it on in Settings first.");
+      if (!this.isEnabled()) throw new AppError("FORBIDDEN", "Remote access is turned off. Turn it on in Settings first.", undefined, undefined, "REMOTE_ACCESS_DISABLED");
       if (this.count() >= MAX_REMOTE_TOKENS) {
-        throw new AppError("FORBIDDEN", `You can have at most ${MAX_REMOTE_TOKENS} remote access tokens. Revoke one first.`);
+        throw new AppError("FORBIDDEN", `You can have at most ${MAX_REMOTE_TOKENS} remote access tokens. Revoke one first.`, { max: MAX_REMOTE_TOKENS }, undefined, "REMOTE_TOKEN_LIMIT_REACHED");
       }
       if (this.db.one(`SELECT 1 AS x FROM tal_remote_tokens WHERE lower(trim(name)) = lower(?)`, name)) {
-        throw new AppError("CONFLICT", "A token with this name already exists.");
+        throw new AppError("CONFLICT", "A token with this name already exists.", undefined, undefined, "REMOTE_TOKEN_NAME_EXISTS");
       }
       const info: RemoteTokenInfo = { id: newId(), name, scope, hint: token.slice(-4), created_at: now(), last_used_at: null };
       this.db.run(

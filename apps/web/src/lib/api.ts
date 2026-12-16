@@ -1,4 +1,4 @@
-import { CSRF_HEADER, type ApiErrorBody, type ApiErrorCode, type ChatStreamEvent } from "@talorys/shared";
+import { CSRF_HEADER, type ApiErrorBody, type ApiErrorCode, type ApiErrorReason, type ChatStreamEvent } from "@talorys/shared";
 import { i18nNow } from "./i18n";
 
 export class ApiError extends Error {
@@ -7,6 +7,7 @@ export class ApiError extends Error {
     readonly code: ApiErrorCode,
     message: string,
     readonly details?: unknown,
+    readonly reason?: ApiErrorReason,
   ) {
     super(message);
   }
@@ -36,8 +37,10 @@ async function toApiError(res: Response): Promise<ApiError> {
     /* non-JSON error */
   }
   const code = body.error?.code ?? (res.status === 401 ? "UNAUTHORIZED" : "INTERNAL_ERROR");
-  const message = body.error?.message ?? (res.status >= 500 ? "Talorys is temporarily unavailable." : `Request failed (${res.status})`);
-  return new ApiError(res.status, code, message, body.error?.details);
+  const message =
+    body.error?.message ??
+    (res.status >= 500 ? i18nNow().t("common.temporarilyUnavailable") : i18nNow().t("common.requestFailed", { status: res.status }));
+  return new ApiError(res.status, code, message, body.error?.details, body.error?.reason);
 }
 
 /** Same-origin JSON API call. Cookies carry the session; the custom header defeats CSRF. */

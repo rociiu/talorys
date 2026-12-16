@@ -5,9 +5,11 @@ import { Logo } from "../components/Logo";
 import { Button } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { translateApiError } from "../lib/i18n/errors";
 
 export function LoginPage({ configured }: { configured: boolean }) {
-  const { t, rich } = useI18n();
+  const i18n = useI18n();
+  const { t, rich } = i18n;
   const qc = useQueryClient();
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
@@ -44,7 +46,7 @@ export function LoginPage({ configured }: { configured: boolean }) {
         setRetryAt(Date.now() + seconds * 1000);
         setError(t("login.rateLimited"));
       } else {
-        setError(err instanceof Error ? err.message : t("login.failed"));
+        setError(translateApiError(err, i18n, t("login.failed")));
       }
       setPassword("");
       inputRef.current?.focus();

@@ -47,10 +47,14 @@ export class AutomationService {
   async create(input: { name: string; kind: AutomationKind; message: string; schedule: ScheduleSpec; enabled: boolean }): Promise<Automation> {
     const schedule = scheduleSpecSchema.parse(input.schedule);
     if ((input.kind === "reminder" || input.kind === "agent_prompt") && !input.message.trim()) {
-      throw new ValidationError(input.kind === "reminder" ? "A reminder needs a message." : "An AI automation needs a prompt.");
+      throw new ValidationError(
+        input.kind === "reminder" ? "A reminder needs a message." : "An AI automation needs a prompt.",
+        undefined,
+        input.kind === "reminder" ? "REMINDER_MESSAGE_REQUIRED" : "AUTOMATION_PROMPT_REQUIRED",
+      );
     }
     const first = computeNextRun(schedule, this.tz(), new Date());
-    if (!first) throw new ValidationError("That time is in the past. Choose a future time.");
+    if (!first) throw new ValidationError("That time is in the past. Choose a future time.", undefined, "SCHEDULE_TIME_IN_PAST");
     const automation = this.repo.create({ ...input, schedule });
     this.activity.record("automation.created", `Created automation “${automation.name}”`);
     return automation.enabled ? this.arm(automation) : automation;
@@ -62,14 +66,20 @@ export class AutomationService {
   ): Promise<Automation> {
     const existing = this.repo.require(id);
     if (patch.message !== undefined && (existing.kind === "reminder" || existing.kind === "agent_prompt") && !patch.message.trim()) {
-      throw new ValidationError(existing.kind === "reminder" ? "A reminder needs a message." : "An AI automation needs a prompt.");
+      throw new ValidationError(
+        existing.kind === "reminder" ? "A reminder needs a message." : "An AI automation needs a prompt.",
+        undefined,
+        existing.kind === "reminder" ? "REMINDER_MESSAGE_REQUIRED" : "AUTOMATION_PROMPT_REQUIRED",
+      );
     }
     const timingChanged = patch.schedule !== undefined || (patch.enabled !== undefined && patch.enabled !== existing.enabled);
     // Rescheduling an enabled automation, or turning a paused one back on, needs a run still ahead.
     const resuming = patch.enabled === true && !existing.enabled;
     if ((patch.schedule !== undefined && (patch.enabled ?? existing.enabled)) || resuming) {
       const schedule = scheduleSpecSchema.parse(patch.schedule ?? existing.schedule);
-      if (!computeNextRun(schedule, this.tz(), new Date())) throw new ValidationError("That time is in the past. Choose a future time.");
+      if (!computeNextRun(schedule, this.tz(), new Date())) {
+        throw new ValidationError("That time is in the past. Choose a future time.", undefined, "SCHEDULE_TIME_IN_PAST");
+      }
     }
     let next = this.repo.update(id, {
       name: patch.name,
@@ -173,7 +183,7 @@ export class AutomationService {
   async runNow(id: string, execute: AutomationExecutor): Promise<AutomationRun> {
     const automation = this.repo.require(id);
     if (automation.status === "running" || this.inFlight.has(id)) {
-      throw new ValidationError("This automation is already running.");
+      throw new ValidationError("This automation is already running.", undefined, "AUTOMATION_ALREADY_RUNNING");
     }
     const run = this.repo.startRun(automation);
     const { lastResult, lastError } = await this.execute(automation, run.id, execute);
