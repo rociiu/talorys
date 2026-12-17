@@ -218,7 +218,7 @@ export function Dialog({
       aria-labelledby={titleId}
       // Only user-initiated closes; the effect's own el.close() (open → false) must not re-trigger onClose.
       onClose={() => {
-        if (open) onClose();
+        if (open && !ref.current?.open) onClose();
       }}
       onCancel={(e) => {
         e.preventDefault();
@@ -294,7 +294,7 @@ export function Drawer({
       ref={ref}
       aria-labelledby={titleId}
       onClose={() => {
-        if (open) onClose();
+        if (open && !ref.current?.open) onClose();
       }}
       onCancel={(e) => {
         e.preventDefault();

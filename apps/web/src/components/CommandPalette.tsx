@@ -222,7 +222,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       data-command-palette=""
       aria-labelledby={titleId}
       onClose={() => {
-        if (open) onClose();
+        // Ignore stale async `close` events queued by a prior el.close() if the dialog already reopened.
+        if (open && !dialogRef.current?.open) onClose();
       }}
       onCancel={(e) => {
         e.preventDefault();
