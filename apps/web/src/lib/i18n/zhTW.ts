@@ -651,6 +651,8 @@ export const zhTW = {
   "notes.preview": "預覽",
   "notes.focusMode": "專注模式",
   "notes.focusModeHint": "專注模式——淡化目前段落以外的內容",
+  "notes.wideWidth": "寬版檢視",
+  "notes.wideWidthHint": "切換更寬的編輯欄，方便檢視表格與程式碼",
   "notes.addTodo": "新增待辦",
   "notes.addTodoHint": "新增待辦（按 ⌘↵ 切換目前行）",
   "notes.couldNotSave": "無法儲存",

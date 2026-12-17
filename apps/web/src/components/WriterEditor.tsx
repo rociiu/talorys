@@ -97,14 +97,13 @@ function highlightLine(line: string, inCode: boolean, isTask: boolean, key: stri
   const h = /^(#{1,6}\s+)(.*)$/.exec(line);
   if (h) return <span className="w-heading"><span className="w-mark">{h[1]}</span>{inline(h[2] ?? "", key)}</span>;
   if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) return <span className="w-mark">{line}</span>;
-  const q = /^(\s*>\s?)(.*)$/.exec(line);
-  if (q) return <span className="w-quote"><span className="w-mark">{q[1]}</span>{inline(q[2] ?? "", key)}</span>;
   const t = isTask ? TASK_RE.exec(line) : null;
   if (t) {
     const done = t[2] !== " ";
+    const quoted = /^\s*>/.test(t[1] ?? "");
     const rest = line.slice(t[0].length);
     return (
-      <span className={cn(done && "w-done")}>
+      <span className={cn(quoted && "w-quote", done && "w-done")}>
         <span className="w-mark">{t[1]}</span>
         <span className={cn("w-box", done && "w-box-done")}>[{t[2]}]</span>
         {t[3]}
@@ -112,6 +111,8 @@ function highlightLine(line: string, inCode: boolean, isTask: boolean, key: stri
       </span>
     );
   }
+  const q = /^(\s*>\s?)(.*)$/.exec(line);
+  if (q) return <span className="w-quote"><span className="w-mark">{q[1]}</span>{inline(q[2] ?? "", key)}</span>;
   const l = /^(\s*(?:[-*+]|\d+[.)])\s+)(.*)$/.exec(line);
   if (l) return <><span className="w-bullet">{l[1]}</span>{inline(l[2] ?? "", key)}</>;
   return inline(line, key);
@@ -153,11 +154,13 @@ export const WriterEditor = forwardRef<WriterHandle, Props>(function WriterEdito
     if (!el) return;
     el.focus();
     el.setSelectionRange(start, end);
-    if (!document.execCommand("insertText", false, text)) {
-      onChange(el.value.slice(0, start) + text + el.value.slice(end));
-    }
     const pos = caret ?? start + text.length;
-    el.setSelectionRange(pos, pos);
+    if (document.execCommand("insertText", false, text)) {
+      el.setSelectionRange(pos, pos);
+    } else {
+      onChange(el.value.slice(0, start) + text + el.value.slice(end));
+      requestAnimationFrame(() => ta.current?.setSelectionRange(pos, pos));
+    }
     setCursor(pos);
   };
 
@@ -181,7 +184,8 @@ export const WriterEditor = forwardRef<WriterHandle, Props>(function WriterEdito
       // Turn the line into a todo (keeping any existing bullet).
       const l = /^(\s*)(?:[-*+]\s+)?/.exec(line)!;
       const ins = `${l[1]}- [ ] `;
-      replace(s, s + l[0].length, ins, keep - l[0].length + ins.length);
+      const caret = keep <= s + l[0].length ? s + ins.length : keep - l[0].length + ins.length;
+      replace(s, s + l[0].length, ins, caret);
     }
   };
 

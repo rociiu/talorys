@@ -746,6 +746,8 @@ export const pl = {
   "notes.preview": "Podgląd",
   "notes.focusMode": "Tryb skupienia",
   "notes.focusModeHint": "Tryb skupienia — przyciemnia wszystko poza bieżącym akapitem",
+  "notes.wideWidth": "Szeroki widok",
+  "notes.wideWidthHint": "Przełącz szerszą kolumnę edytora dla tabel i kodu",
   "notes.addTodo": "Dodaj zadanie",
   "notes.addTodoHint": "Dodaj zadanie (⌘↵ przełącza bieżący wiersz)",
   "notes.couldNotSave": "Nie udało się zapisać",

@@ -58,6 +58,11 @@ const components: Components = {
   ),
   // Never load remote images from model output (privacy + exfiltration defence).
   img: ({ alt }) => <ImagePlaceholder alt={alt} />,
+  table: ({ children }) => (
+    <div className="overflow-x-auto">
+      <table>{children}</table>
+    </div>
+  ),
 };
 
 /** Task list items with clickable checkboxes; `line` is the 0-based source line. */
