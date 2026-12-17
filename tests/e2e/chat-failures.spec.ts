@@ -52,7 +52,7 @@ test.describe("chat when things go wrong", () => {
   test("a reply in one conversation doesn't take over the composer in another", async ({ page }) => {
     await login(page);
     await sendAndWait(page, "conversation one");
-    await page.getByRole("button", { name: "New chat" }).click();
+    await page.getByRole("button", { name: "New conversation" }).click();
     // The URL changes just before the page does, and a message sent in that gap would go to the old chat.
     await expect(page.getByRole("heading", { name: "New conversation" })).toBeVisible();
     await sendAndWait(page, "conversation two");

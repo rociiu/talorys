@@ -111,7 +111,8 @@ test.describe("Event Ingestion Pipeline", () => {
   test("Events page is accessible and fits the viewport on mobile @mobile", async ({ page, isMobile }) => {
     test.skip(!isMobile, "mobile only");
     await login(page);
-    await page.getByRole("link", { name: "Events" }).first().click();
+    await page.getByRole("navigation", { name: "Main" }).last().getByRole("button", { name: "More" }).click();
+    await page.getByRole("dialog", { name: "More" }).getByRole("link", { name: "Events" }).click();
     await expect(page.getByRole("heading", { name: "Events", exact: true })).toBeVisible();
     await expect(page.getByRole("tab", { name: "Activity" })).toBeVisible();
     await expect(page.getByRole("tab", { name: "Sources" })).toBeVisible();
