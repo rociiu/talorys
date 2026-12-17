@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Note, Project } from "@talorys/shared";
-import { ArrowLeft, CircleCheck, Crosshair, Eye, FoldHorizontal, FolderKanban, ListTodo, NotebookPen, Pencil, Plus, Search, Trash2, UnfoldHorizontal } from "lucide-react";
+import { ArrowLeft, ChevronDown, CircleCheck, Crosshair, Eye, FoldHorizontal, FolderKanban, Keyboard, ListTodo, NotebookPen, Pencil, Plus, Search, Trash2, UnfoldHorizontal } from "lucide-react";
 import { Markdown } from "../components/Markdown";
 import { WriterEditor, type WriterHandle, taskStats, toggleTaskLine } from "../components/WriterEditor";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, Select, Spinner } from "../components/ui";
@@ -19,12 +19,19 @@ export default function NotesPage() {
   const navigate = useNavigate();
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
+  const [projectFilter, setProjectFilter] = useState("");
   const [projectsOpen, setProjectsOpen] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => setDebounced(q.trim()), 200);
     return () => clearTimeout(t);
   }, [q]);
   const { data: notes, isLoading, error, refetch } = useNotes(debounced || undefined);
+  const projects = useProjects();
+  const projectMap = useMemo(() => new Map((projects.data ?? []).map((p) => [p.id, p.name])), [projects.data]);
+  const filteredNotes = useMemo(
+    () => (projectFilter ? (notes ?? []).filter((n) => n.project_id === projectFilter) : (notes ?? [])),
+    [notes, projectFilter],
+  );
   const sidebarTasks = useMemo(() => new Map((notes ?? []).map((n) => [n.id, taskStats(n.content)])), [notes]);
 
   const create = useApiMutation(() => api<{ note: Note }>("/notes", { method: "POST", body: { title: DEFAULT_NOTE_TITLE, content: "" } }), {
@@ -51,6 +58,16 @@ export default function NotesPage() {
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-subtle" />
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("notes.search")} className="h-9 pl-9 text-sm" aria-label={t("notes.search")} />
           </div>
+          {(projects.data?.length ?? 0) > 0 && (
+            <Select value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)} className="h-8 text-xs" aria-label={t("notes.allProjects")}>
+              <option value="">{t("notes.allProjects")}</option>
+              {projects.data!.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </Select>
+          )}
         </div>
         <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 pb-4">
           {error ? (
@@ -61,38 +78,44 @@ export default function NotesPage() {
             <div className="flex justify-center py-10">
               <Spinner />
             </div>
-          ) : !notes?.length ? (
-            <EmptyState icon={<NotebookPen className="h-8 w-8" />} title={debounced ? t("notes.noMatches") : t("notes.emptyTitle")}>
-              {debounced ? t("notes.emptySearch") : t("notes.emptyBody")}
+          ) : !filteredNotes.length ? (
+            <EmptyState icon={<NotebookPen className="h-8 w-8" />} title={debounced || projectFilter ? t("notes.noMatches") : t("notes.emptyTitle")}>
+              {debounced || projectFilter ? t("notes.emptySearch") : t("notes.emptyBody")}
             </EmptyState>
           ) : (
             <ul className="space-y-0.5">
-              {notes.map((n) => {
+              {filteredNotes.map((n) => {
                 const tasks = sidebarTasks.get(n.id) ?? { done: 0, total: 0 };
+                const isUntitled = n.title === DEFAULT_NOTE_TITLE;
+                const proj = n.project_id ? projectMap.get(n.project_id) : undefined;
                 return (
-                <li key={n.id}>
-                  <button type="button"
-                    onClick={() => navigate(`/notes/${n.id}`)}
-                    className={cn(
-                      "w-full rounded-lg px-3 py-2.5 text-left transition-colors",
-                      n.id === noteId ? "bg-muted" : "hover:bg-muted/60",
-                    )}
-                  >
-                    <div className="flex items-center gap-2">
-                      <p className="min-w-0 flex-1 truncate text-sm font-medium">{displayNoteTitle(n.title, t)}</p>
-                      {tasks.total > 0 && (
-                        <span className={cn("flex shrink-0 items-center gap-1 text-[11px] tabular-nums", tasks.done === tasks.total ? "text-success" : "text-fg-subtle")}>
-                          <CircleCheck className="h-3 w-3" />
-                          {t("notes.todosCount", { done: tasks.done, total: tasks.total })}
-                        </span>
+                  <li key={n.id}>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/notes/${n.id}`)}
+                      className={cn(
+                        "w-full cursor-pointer rounded-lg px-3 py-2.5 text-left transition-colors",
+                        n.id === noteId ? "bg-muted" : "hover:bg-muted/60",
                       )}
-                    </div>
-                    <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-fg-subtle">
-                      {relativeTime(n.updated_at, i18n)}
-                      {n.content ? ` · ${n.content.replace(/[#*_`>\-[\]]/g, "").slice(0, 120)}` : ""}
-                    </p>
-                  </button>
-                </li>
+                    >
+                      <div className="flex items-center gap-2">
+                        <p className={cn("min-w-0 flex-1 truncate text-sm font-medium", isUntitled && "italic text-fg-muted")}>
+                          {displayNoteTitle(n.title, t)}
+                        </p>
+                        {tasks.total > 0 && (
+                          <span className={cn("flex shrink-0 items-center gap-1 text-[11px] tabular-nums", tasks.done === tasks.total ? "text-success" : "text-fg-subtle")}>
+                            <CircleCheck className="h-3 w-3" />
+                            {t("notes.todosCount", { done: tasks.done, total: tasks.total })}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-fg-subtle">
+                        {relativeTime(n.updated_at, i18n)}
+                        {proj ? ` · ${proj}` : ""}
+                        {n.content ? ` · ${n.content.replace(/[#*_`>\-[\]]/g, "").slice(0, 120)}` : ""}
+                      </p>
+                    </button>
+                  </li>
                 );
               })}
             </ul>
@@ -144,9 +167,27 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   const [mode, setMode] = useState<"edit" | "preview">(() => (new URLSearchParams(location.search).get("edit") ? "edit" : "preview"));
   const [focusMode, setFocusMode] = useState(() => readStoredFlag("talorys.notes.focus"));
   const [wideMode, setWideMode] = useState(() => readStoredFlag("talorys.notes.wide"));
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const titleRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<WriterHandle>(null);
+  const shortcutsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!shortcutsOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!shortcutsRef.current?.contains(e.target as Node)) setShortcutsOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShortcutsOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [shortcutsOpen]);
 
   useEffect(() => {
     writeStoredFlag("talorys.notes.focus", focusMode);
@@ -272,10 +313,10 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
             <ArrowLeft className="h-4 w-4" />
           </Button>
           <div className="flex rounded-lg bg-muted p-0.5">
-            <button type="button" onClick={() => setMode("edit")} aria-pressed={mode === "edit"} className={cn("flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium", mode === "edit" ? "bg-surface shadow-sm" : "text-fg-muted")}>
+            <button type="button" onClick={() => setMode("edit")} aria-pressed={mode === "edit"} className={cn("flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium", mode === "edit" ? "bg-surface shadow-sm" : "text-fg-muted hover:text-fg")}>
               <Pencil className="h-3 w-3" /> <span className="max-sm:sr-only">{t("notes.write")}</span>
             </button>
-            <button type="button" onClick={() => setMode("preview")} aria-pressed={mode === "preview"} className={cn("flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium", mode === "preview" ? "bg-surface shadow-sm" : "text-fg-muted")}>
+            <button type="button" onClick={() => setMode("preview")} aria-pressed={mode === "preview"} className={cn("flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium", mode === "preview" ? "bg-surface shadow-sm" : "text-fg-muted hover:text-fg")}>
               <Eye className="h-3 w-3" /> <span className="max-sm:sr-only">{t("notes.preview")}</span>
             </button>
           </div>
@@ -298,26 +339,68 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
               <Button variant="ghost" size="icon" onClick={() => editorRef.current?.insertTask()} aria-label={t("notes.addTodo")} title={t("notes.addTodoHint")}>
                 <ListTodo className="h-4 w-4" />
               </Button>
+              <div ref={shortcutsRef} className="relative hidden sm:block">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setShortcutsOpen((o) => !o)}
+                  aria-label={t("notes.shortcutsTitle")}
+                  aria-expanded={shortcutsOpen}
+                  title={t("notes.shortcutsTitle")}
+                  className={cn(shortcutsOpen && "text-accent")}
+                >
+                  <Keyboard className="h-4 w-4" />
+                </Button>
+                {shortcutsOpen && (
+                  <div className="absolute left-0 top-full z-20 mt-1.5 w-60 rounded-xl border border-border bg-surface p-3 text-xs shadow-lg animate-fade-in">
+                    <p className="mb-2 font-semibold text-fg">{t("notes.shortcutsTitle")}</p>
+                    <dl className="space-y-1.5 text-fg-muted">
+                      {[
+                        [t("notes.shortcutTodo"), "⌘ / Ctrl + ↵"],
+                        [t("notes.shortcutBold"), "⌘ / Ctrl + B"],
+                        [t("notes.shortcutItalic"), "⌘ / Ctrl + I"],
+                        [t("notes.shortcutIndent"), "Tab / ⇧Tab"],
+                        [t("notes.shortcutSave"), "⌘ / Ctrl + S"],
+                      ].map(([label, keysLabel]) => (
+                        <div key={label} className="flex items-center justify-between gap-2">
+                          <dt>{label}</dt>
+                          <dd className="rounded border border-border bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-fg">{keysLabel}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                )}
+              </div>
             </>
           )}
-          <span role="status" className="ml-1 flex items-center">
+          <span role="status" className="ml-1 flex items-center gap-1.5">
             {saveFailures.current > 0 && dirty ? (
               <Badge tone="danger">{t("notes.couldNotSave")}</Badge>
             ) : save.isPending ? (
               <span className="text-xs text-fg-subtle">{t("notes.saving")}</span>
             ) : dirty ? (
-              <Badge tone="warning">{t("notes.unsaved")}</Badge>
+              <span className="inline-flex items-center gap-1.5 text-xs text-fg-subtle">
+                <span className="h-1.5 w-1.5 rounded-full bg-accent/70" aria-hidden />
+                {t("notes.unsaved")}
+              </span>
             ) : (
               <span className="hidden text-xs text-fg-subtle sm:inline">{t("notes.saved")}</span>
             )}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <Button variant="ghost" size="icon" onClick={() => setConfirmDelete(true)} aria-label={t("notes.deleteNote")}>
+          <Button variant="ghost" size="icon" className="hover:text-danger" onClick={() => setConfirmDelete(true)} aria-label={t("notes.deleteNote")}>
             <Trash2 className="h-4 w-4" />
           </Button>
-          {/* Autosave makes this a retry; on a phone it only takes up room when there's something to save. */}
-          <Button size="sm" onClick={() => save.mutate(undefined)} disabled={!dirty} loading={save.isPending} className={cn(!dirty && "max-sm:hidden")}>
+          {/* Autosave handles routine saves; keep manual Save calm unless an error needs retry. */}
+          <Button
+            size="sm"
+            variant={saveFailures.current > 0 && dirty ? "primary" : "outline"}
+            onClick={() => save.mutate(undefined)}
+            disabled={!dirty}
+            loading={save.isPending}
+            className={cn(!dirty && "max-sm:hidden")}
+          >
             {t("common.save")}
           </Button>
         </div>
@@ -333,18 +416,14 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
             aria-label={t("notes.titleLabel")}
             className="w-full bg-transparent text-2xl font-semibold tracking-tight placeholder:text-fg-subtle focus:outline-none"
           />
-          <NoteMeta content={content} updatedAt={note.updated_at} />
-          <div className="mt-3 w-44 max-w-full">
-            <Select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="h-8 text-xs" aria-label={t("notes.projectLabel")}>
-              <option value="">{t("notes.noProject")}</option>
-              {projects.data?.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </Select>
-          </div>
-          <div className="mt-6">
+          <NoteMeta
+            content={content}
+            updatedAt={note.updated_at}
+            projectId={projectId}
+            onProjectChange={setProjectId}
+            projects={projects.data ?? []}
+          />
+          <div className="mt-7">
             {mode === "edit" ? (
               <div className="min-h-[55vh] cursor-text pb-[30vh]" onClick={(e) => e.target === e.currentTarget && editorRef.current?.focus()}>
                 <WriterEditor
@@ -357,7 +436,9 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
                 />
               </div>
             ) : content ? (
-              <Markdown content={content} onToggleTask={toggleTask} />
+              <div onDoubleClick={() => setMode("edit")}>
+                <Markdown content={content} onToggleTask={toggleTask} />
+              </div>
             ) : (
               <p className="text-sm text-fg-subtle">{t("notes.emptyNote")}</p>
             )}
@@ -376,14 +457,26 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   );
 }
 
-function NoteMeta({ content, updatedAt }: { content: string; updatedAt: string }) {
+function NoteMeta({
+  content,
+  updatedAt,
+  projectId,
+  onProjectChange,
+  projects,
+}: {
+  content: string;
+  updatedAt: string;
+  projectId: string;
+  onProjectChange: (id: string) => void;
+  projects: Project[];
+}) {
   const i18n = useI18n();
   const { t } = i18n;
   const words = useMemo(() => (content.trim() ? content.trim().split(/\s+/).length : 0), [content]);
   const tasks = useMemo(() => taskStats(content), [content]);
   const pct = tasks.total ? Math.round((tasks.done / tasks.total) * 100) : 0;
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-subtle">
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-fg-subtle">
       <span>{t("notes.edited", { when: relativeTime(updatedAt, i18n) })}</span>
       <span>{t("notes.words", { count: words })} · {t("notes.minRead", { minutes: Math.max(1, Math.round(words / 230)) })}</span>
       {tasks.total > 0 && (
@@ -394,6 +487,26 @@ function NoteMeta({ content, updatedAt }: { content: string; updatedAt: string }
           {t("notes.todosDone", { done: tasks.done, total: tasks.total })}
         </span>
       )}
+      <div className="relative inline-flex items-center">
+        <FolderKanban className="pointer-events-none absolute left-2 h-3 w-3 text-fg-subtle" aria-hidden />
+        <select
+          value={projectId}
+          onChange={(e) => onProjectChange(e.target.value)}
+          aria-label={t("notes.projectLabel")}
+          className={cn(
+            "cursor-pointer appearance-none rounded-full border border-border bg-subtle py-0.5 pl-6 pr-6 text-xs transition-colors hover:border-border-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20",
+            projectId ? "font-medium text-fg" : "text-fg-subtle",
+          )}
+        >
+          <option value="">{t("notes.noProject")}</option>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-1.5 h-3 w-3 text-fg-subtle" aria-hidden />
+      </div>
     </div>
   );
 }
