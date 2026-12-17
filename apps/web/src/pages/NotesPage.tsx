@@ -28,16 +28,32 @@ export default function NotesPage() {
   const { data: notes, isLoading, error, refetch } = useNotes(debounced || undefined);
   const projects = useProjects();
   const projectMap = useMemo(() => new Map((projects.data ?? []).map((p) => [p.id, p.name])), [projects.data]);
+  const validProjectFilter = projectFilter && projects.isSuccess && !projectMap.has(projectFilter) ? "" : projectFilter;
+
+  // Reset the sidebar project filter if the selected project was deleted.
+  useEffect(() => {
+    if (projectFilter && projects.isSuccess && !projectMap.has(projectFilter)) {
+      setProjectFilter("");
+    }
+  }, [projectFilter, projects.isSuccess, projectMap]);
+
   const filteredNotes = useMemo(
-    () => (projectFilter ? (notes ?? []).filter((n) => n.project_id === projectFilter) : (notes ?? [])),
-    [notes, projectFilter],
+    () => (validProjectFilter ? (notes ?? []).filter((n) => n.project_id === validProjectFilter) : (notes ?? [])),
+    [notes, validProjectFilter],
   );
   const sidebarTasks = useMemo(() => new Map((notes ?? []).map((n) => [n.id, taskStats(n.content)])), [notes]);
 
-  const create = useApiMutation(() => api<{ note: Note }>("/notes", { method: "POST", body: { title: DEFAULT_NOTE_TITLE, content: "" } }), {
-    invalidate: [["notes"]],
-    onSuccess: (r) => navigate(`/notes/${r.note.id}?edit=1`),
-  });
+  const create = useApiMutation(
+    (projectId: string | null) =>
+      api<{ note: Note }>("/notes", {
+        method: "POST",
+        body: { title: DEFAULT_NOTE_TITLE, content: "", ...(projectId ? { project_id: projectId } : {}) },
+      }),
+    {
+      invalidate: [["notes"], keys.today, keys.projectDetails],
+      onSuccess: (r) => navigate(`/notes/${r.note.id}?edit=1`),
+    },
+  );
 
   return (
     <div className="flex h-full min-h-[calc(100vh-3.5rem)] md:min-h-full">
@@ -49,7 +65,12 @@ export default function NotesPage() {
               <Button variant="ghost" size="icon" onClick={() => setProjectsOpen(true)} aria-label={t("notes.manageProjects")}>
                 <FolderKanban className="h-4 w-4" />
               </Button>
-              <Button size="icon" onClick={() => create.mutate(undefined)} loading={create.isPending} aria-label={t("notes.newNote")}>
+              <Button
+                size="icon"
+                onClick={() => create.mutate(validProjectFilter || null)}
+                loading={create.isPending}
+                aria-label={t("notes.newNote")}
+              >
                 {!create.isPending && <Plus className="h-4 w-4" />}
               </Button>
             </div>
@@ -59,7 +80,7 @@ export default function NotesPage() {
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("notes.search")} className="h-9 pl-9 text-sm" aria-label={t("notes.search")} />
           </div>
           {(projects.data?.length ?? 0) > 0 && (
-            <Select value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)} className="h-8 text-xs" aria-label={t("notes.allProjects")}>
+            <Select value={validProjectFilter} onChange={(e) => setProjectFilter(e.target.value)} className="h-8 text-xs" aria-label={t("notes.allProjects")}>
               <option value="">{t("notes.allProjects")}</option>
               {projects.data!.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -217,6 +238,15 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
     };
   }, [id]);
 
+  // If the note's assigned project is deleted while the editor is open, clear it so autosave stays valid.
+  useEffect(() => {
+    if (!projectId || !projects.isSuccess) return;
+    if (!projects.data?.some((p) => p.id === projectId)) {
+      setProjectId("");
+      setNote((prev) => (prev && prev.project_id === projectId ? { ...prev, project_id: null } : prev));
+    }
+  }, [projectId, projects.isSuccess, projects.data]);
+
   // Keep the persisted title as the source of truth: trim whitespace and only fall back to
   // DEFAULT_NOTE_TITLE when empty, never by comparing against localized text.
   const savedTitle = normalizeSavedNoteTitle(title);
@@ -235,7 +265,7 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   );
   // Quiet: autosave retries by itself, so the failure is a status in the toolbar, not a toast per attempt.
   const save = useApiMutation(() => queueSave(body), {
-    invalidate: [["notes"]],
+    invalidate: [["notes"], keys.today],
     quiet: true,
     onError: () => {
       saveFailures.current++;

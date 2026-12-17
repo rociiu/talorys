@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import type { Project } from "@talorys/shared";
 import { ArrowLeft, ArrowUpRight, CheckCircle2, Circle, CircleDot, FolderKanban, MessageSquare, Pencil, Plus, Trash2 } from "lucide-react";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, Label, PageHeader, Select, Spinner, Textarea } from "../components/ui";
@@ -32,6 +33,7 @@ function ProjectList() {
   });
   function submit(e: FormEvent) {
     e.preventDefault();
+    if (create.isPending) return;
     if (name.trim()) create.mutate(name.trim());
   }
   return (
@@ -68,6 +70,7 @@ function ProjectDetail({ id }: { id: string }) {
   const { t } = i18n;
   const tz = useTimezone();
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const detail = useProject(id);
   const tasks = useProjectTasks(id);
   const [editing, setEditing] = useState(false);
@@ -76,7 +79,7 @@ function ProjectDetail({ id }: { id: string }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const update = useApiMutation((patch: Partial<Pick<Project, "name" | "description" | "status">>) => api(`/projects/${id}`, { method: "PATCH", body: patch }), {
-    invalidate: [keys.projects, [...keys.projectDetails, id], keys.today],
+    invalidate: [keys.projects, keys.projectDetails, keys.today, ["notes"]],
     success: t("projects.saved"),
     onSuccess: () => setEditing(false),
   });
@@ -85,7 +88,8 @@ function ProjectDetail({ id }: { id: string }) {
     success: t("projects.deleted"),
     onSuccess: () => {
       setConfirmDelete(false);
-      navigate("/projects");
+      qc.removeQueries({ queryKey: [...keys.projectDetails, id] });
+      navigate("/projects", { replace: true });
     },
   });
 
@@ -155,15 +159,16 @@ function ProjectDetail({ id }: { id: string }) {
 
       <Dialog
         open={editing}
-        onClose={() => setEditing(false)}
+        onClose={() => !update.isPending && setEditing(false)}
         title={t("projects.edit")}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setEditing(false)}>{t("common.cancel")}</Button>
+            <Button variant="ghost" disabled={update.isPending} onClick={() => setEditing(false)}>{t("common.cancel")}</Button>
             <Button
-              onClick={() => editName.trim() && update.mutate({ name: editName.trim(), description: editDesc.trim() })}
+              type="submit"
+              form="project-edit-form"
               loading={update.isPending}
-              disabled={!editName.trim()}
+              disabled={!editName.trim() || update.isPending || (editName.trim() === project.name && editDesc.trim() === project.description)}
             >
               {t("common.save")}
             </Button>
@@ -171,10 +176,16 @@ function ProjectDetail({ id }: { id: string }) {
         }
       >
         <form
+          id="project-edit-form"
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
-            if (editName.trim()) update.mutate({ name: editName.trim(), description: editDesc.trim() });
+            if (update.isPending) return;
+            const trimmedName = editName.trim();
+            const trimmedDesc = editDesc.trim();
+            if (trimmedName && (trimmedName !== project.name || trimmedDesc !== project.description)) {
+              update.mutate({ name: trimmedName, description: trimmedDesc });
+            }
           }}
         >
           <div>
@@ -192,8 +203,10 @@ function ProjectDetail({ id }: { id: string }) {
         open={confirmDelete}
         title={t("projects.deleteTitle")}
         message={t("projects.deleteMessage", { name: project.name })}
-        onCancel={() => setConfirmDelete(false)}
-        onConfirm={() => remove.mutate(undefined)}
+        onCancel={() => !remove.isPending && setConfirmDelete(false)}
+        onConfirm={() => {
+          if (!remove.isPending) remove.mutate(undefined);
+        }}
         loading={remove.isPending}
       />
     </div>
