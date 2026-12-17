@@ -651,6 +651,8 @@ export const zhCN = {
   "notes.preview": "预览",
   "notes.focusMode": "专注模式",
   "notes.focusModeHint": "专注模式——淡化除当前段落外的所有内容",
+  "notes.wideWidth": "宽屏视图",
+  "notes.wideWidthHint": "切换更宽的编辑栏，方便查看表格和代码",
   "notes.addTodo": "添加待办",
   "notes.addTodoHint": "添加待办（⌘↵ 切换当前行）",
   "notes.couldNotSave": "无法保存",

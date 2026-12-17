@@ -652,6 +652,8 @@ export const ko = {
   "notes.preview": "미리보기",
   "notes.focusMode": "집중 모드",
   "notes.focusModeHint": "집중 모드 — 현재 문단을 제외한 나머지를 흐리게 표시",
+  "notes.wideWidth": "넓은 너비",
+  "notes.wideWidthHint": "표와 코드를 보기 편하도록 편집기 너비 전환",
   "notes.addTodo": "체크박스 추가",
   "notes.addTodoHint": "체크박스 추가 (⌘↵로 현재 줄 전환)",
   "notes.couldNotSave": "저장할 수 없음",

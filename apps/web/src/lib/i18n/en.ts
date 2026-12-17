@@ -659,6 +659,8 @@ export const en = {
   "notes.preview": "Preview",
   "notes.focusMode": "Focus mode",
   "notes.focusModeHint": "Focus mode — dim everything but the current paragraph",
+  "notes.wideWidth": "Wide width",
+  "notes.wideWidthHint": "Toggle wider editor column for tables and code",
   "notes.addTodo": "Add todo",
   "notes.addTodoHint": "Add todo (⌘↵ toggles the current line)",
   "notes.couldNotSave": "Couldn't save",

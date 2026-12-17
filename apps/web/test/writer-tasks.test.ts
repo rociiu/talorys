@@ -1,5 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { taskStats, toggleTaskLine } from "../src/components/WriterEditor";
+import { WriterEditor, taskStats, toggleTaskLine } from "../src/components/WriterEditor";
 
 const note = ["- [x] real done", "- [ ] real open", "```md", "- [ ] example in code", "- [x] another example", "```", "- [ ] after the fence"].join("\n");
 
@@ -51,5 +53,14 @@ describe("todos in fenced code blocks", () => {
     const prefix = ">".concat(" >".repeat(40));
     const line = `${prefix} - [ ] deep`;
     expect(toggleTaskLine(line, 0)).toBe(`${prefix} - [x] deep`);
+  });
+
+  it("highlights tasks inside blockquotes with checkbox and done styles", () => {
+    const html = renderToStaticMarkup(createElement(WriterEditor, { value: "> - [ ] open\n> - [x] finished", onChange: () => {} }));
+    expect(html).toContain('class="w-quote"');
+    expect(html).toContain('class="w-box">[ ]</span>');
+    expect(html).toContain('class="w-quote w-done"');
+    expect(html).toContain('class="w-box w-box-done">[x]</span>');
+    expect(html).toContain('class="line-through">finished</span>');
   });
 });

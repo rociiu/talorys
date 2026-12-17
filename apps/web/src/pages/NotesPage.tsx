@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Note, Project } from "@talorys/shared";
-import { ArrowLeft, CircleCheck, Crosshair, Eye, FolderKanban, ListTodo, NotebookPen, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, CircleCheck, Crosshair, Eye, FoldHorizontal, FolderKanban, ListTodo, NotebookPen, Pencil, Plus, Search, Trash2, UnfoldHorizontal } from "lucide-react";
 import { Markdown } from "../components/Markdown";
 import { WriterEditor, type WriterHandle, taskStats, toggleTaskLine } from "../components/WriterEditor";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, Select, Spinner } from "../components/ui";
@@ -25,6 +25,7 @@ export default function NotesPage() {
     return () => clearTimeout(t);
   }, [q]);
   const { data: notes, isLoading, error, refetch } = useNotes(debounced || undefined);
+  const sidebarTasks = useMemo(() => new Map((notes ?? []).map((n) => [n.id, taskStats(n.content)])), [notes]);
 
   const create = useApiMutation(() => api<{ note: Note }>("/notes", { method: "POST", body: { title: DEFAULT_NOTE_TITLE, content: "" } }), {
     invalidate: [["notes"]],
@@ -67,7 +68,7 @@ export default function NotesPage() {
           ) : (
             <ul className="space-y-0.5">
               {notes.map((n) => {
-                const tasks = taskStats(n.content);
+                const tasks = sidebarTasks.get(n.id) ?? { done: 0, total: 0 };
                 return (
                 <li key={n.id}>
                   <button type="button"
@@ -118,6 +119,20 @@ export function autosaveDelay(failures: number): number {
   return Math.min(1000 * 2 ** failures, 60_000);
 }
 
+function readStoredFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredFlag(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, value ? "1" : "0");
+  } catch {}
+}
+
 function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   const { t } = useI18n();
   const projects = useProjects();
@@ -127,16 +142,19 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   const [content, setContent] = useState("");
   const [projectId, setProjectId] = useState("");
   const [mode, setMode] = useState<"edit" | "preview">(() => (new URLSearchParams(location.search).get("edit") ? "edit" : "preview"));
-  const [focusMode, setFocusMode] = useState(() => localStorage.getItem("talorys.notes.focus") === "1");
+  const [focusMode, setFocusMode] = useState(() => readStoredFlag("talorys.notes.focus"));
+  const [wideMode, setWideMode] = useState(() => readStoredFlag("talorys.notes.wide"));
   const [confirmDelete, setConfirmDelete] = useState(false);
   const titleRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<WriterHandle>(null);
 
   useEffect(() => {
-    try {
-      localStorage.setItem("talorys.notes.focus", focusMode ? "1" : "0");
-    } catch {}
+    writeStoredFlag("talorys.notes.focus", focusMode);
   }, [focusMode]);
+
+  useEffect(() => {
+    writeStoredFlag("talorys.notes.wide", wideMode);
+  }, [wideMode]);
 
   useEffect(() => {
     // Ignore a superseded load: a late response must not overwrite what the owner already typed.
@@ -261,6 +279,17 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
               <Eye className="h-3 w-3" /> <span className="max-sm:sr-only">{t("notes.preview")}</span>
             </button>
           </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setWideMode((w) => !w)}
+            aria-label={t("notes.wideWidth")}
+            aria-pressed={wideMode}
+            title={t("notes.wideWidthHint")}
+            className={cn("max-[1359px]:hidden", wideMode && "text-accent")}
+          >
+            {wideMode ? <FoldHorizontal className="h-4 w-4" /> : <UnfoldHorizontal className="h-4 w-4" />}
+          </Button>
           {mode === "edit" && (
             <>
               <Button variant="ghost" size="icon" onClick={() => setFocusMode((f) => !f)} aria-label={t("notes.focusMode")} aria-pressed={focusMode} title={t("notes.focusModeHint")} className={cn(focusMode && "text-accent")}>
@@ -294,7 +323,7 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
         </div>
       </div>
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[44rem] px-5 py-8 md:px-8 md:py-14">
+        <div className={cn("mx-auto w-full px-5 py-8 transition-[max-width] duration-200 md:px-8 md:py-14", wideMode ? "max-w-6xl" : "max-w-3xl")}>
           <input
             ref={titleRef}
             value={title}
@@ -350,8 +379,8 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
 function NoteMeta({ content, updatedAt }: { content: string; updatedAt: string }) {
   const i18n = useI18n();
   const { t } = i18n;
-  const words = content.trim() ? content.trim().split(/\s+/).length : 0;
-  const tasks = taskStats(content);
+  const words = useMemo(() => (content.trim() ? content.trim().split(/\s+/).length : 0), [content]);
+  const tasks = useMemo(() => taskStats(content), [content]);
   const pct = tasks.total ? Math.round((tasks.done / tasks.total) * 100) : 0;
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-subtle">
