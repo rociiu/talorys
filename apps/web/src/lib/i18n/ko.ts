@@ -48,6 +48,8 @@ export const ko = {
   "command.newAutomation": "자동화 만들기",
   "command.toggleTheme": "라이트 / 다크 테마 전환",
   "command.hint": "↑↓ 이동 · ↵ 선택 · esc 닫기",
+  "command.results": "검색 결과",
+  "command.loadError": "일부 항목을 불러오지 못했습니다.",
 
   "chatAlerts.heading": "채팅 알림",
   "chatAlerts.label": "이 기기",

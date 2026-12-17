@@ -47,6 +47,8 @@ export const pl = {
   "command.newAutomation": "Utwórz automatyzację",
   "command.toggleTheme": "Przełącz motyw jasny / ciemny",
   "command.hint": "↑↓ nawigacja · ↵ wybierz · esc zamknij",
+  "command.results": "Wyniki wyszukiwania",
+  "command.loadError": "Nie udało się załadować części elementów.",
 
   "chatAlerts.heading": "Alerty czatu",
   "chatAlerts.label": "To urządzenie",

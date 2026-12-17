@@ -38,16 +38,16 @@ import { useI18n } from "../lib/i18n";
 
 export const keys = {
   settings: ["settings"] as const,
-  conversations: (q?: string) => ["conversations", q ?? ""] as const,
+  conversations: (q?: string) => ["conversations", "list", { q: q?.trim() ?? "" }] as const,
   conversation: (id: string) => ["conversation", id] as const,
   today: ["today"] as const,
   tasks: ["tasks"] as const,
   taskCategory: (category: TaskCategory, projectId: string | null, q: string, limit: number, offset: number) =>
     ["tasks", "category", { category, projectId: projectId ?? null, q, limit, offset }] as const,
-  memories: (q?: string, status?: string) => ["memories", q ?? "", status ?? "all"] as const,
+  memories: (q?: string, status?: string) => ["memories", "list", { q: q?.trim() ?? "", status: status ?? "all" }] as const,
   memoryReviews: ["memories", "reviews"] as const,
   memoryHistory: (id: string) => ["memories", "history", id] as const,
-  notes: (q?: string) => ["notes", q ?? ""] as const,
+  notes: (q?: string) => ["notes", "list", { q: q?.trim() ?? "" }] as const,
   projects: ["projects"] as const,
   projectDetails: ["project-details"] as const,
   automations: ["automations"] as const,
@@ -152,10 +152,17 @@ export function useTimezone(): string {
   return useSettings().data?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
-export function useConversations(q?: string) {
+export function useConversations(q?: string, opts: { enabled?: boolean; staleTime?: number } = {}) {
+  const normalized = q?.trim() ?? "";
   return useQuery({
-    queryKey: keys.conversations(q),
-    queryFn: () => api<{ conversations: Conversation[] }>(`/conversations${q ? `?q=${encodeURIComponent(q)}` : ""}`).then((r) => r.conversations),
+    queryKey: keys.conversations(normalized),
+    queryFn: ({ signal }) =>
+      api<{ conversations: Conversation[] }>(`/conversations${normalized ? `?q=${encodeURIComponent(normalized)}` : ""}`, { signal }).then(
+        (r) => r.conversations,
+      ),
+    enabled: opts.enabled,
+    staleTime: opts.staleTime,
+    placeholderData: (prev) => prev,
   });
 }
 
@@ -230,16 +237,25 @@ export function useMemoryHistory(id: string | null) {
   });
 }
 
-export function useNotes(q?: string) {
+export function useNotes(q?: string, opts: { enabled?: boolean; staleTime?: number } = {}) {
+  const normalized = q?.trim() ?? "";
   return useQuery({
-    queryKey: keys.notes(q),
-    queryFn: () => api<{ notes: Note[] }>(`/notes${q ? `?q=${encodeURIComponent(q)}` : ""}`).then((r) => r.notes),
+    queryKey: keys.notes(normalized),
+    queryFn: ({ signal }) =>
+      api<{ notes: Note[] }>(`/notes${normalized ? `?q=${encodeURIComponent(normalized)}` : ""}`, { signal }).then((r) => r.notes),
+    enabled: opts.enabled,
+    staleTime: opts.staleTime,
     placeholderData: (prev) => prev,
   });
 }
 
-export function useProjects() {
-  return useQuery({ queryKey: keys.projects, queryFn: () => api<{ projects: Project[] }>("/projects").then((r) => r.projects) });
+export function useProjects(opts: { enabled?: boolean; staleTime?: number } = {}) {
+  return useQuery({
+    queryKey: keys.projects,
+    queryFn: ({ signal }) => api<{ projects: Project[] }>("/projects", { signal }).then((r) => r.projects),
+    enabled: opts.enabled,
+    staleTime: opts.staleTime,
+  });
 }
 
 export function useProject(id: string) {

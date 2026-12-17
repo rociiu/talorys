@@ -48,6 +48,8 @@ export const zhCN = {
   "command.newAutomation": "创建自动化",
   "command.toggleTheme": "切换浅色 / 深色主题",
   "command.hint": "↑↓ 选择 · ↵ 确认 · esc 关闭",
+  "command.results": "搜索结果",
+  "command.loadError": "部分内容未能加载。",
 
   "chatAlerts.heading": "聊天通知",
   "chatAlerts.label": "此设备",

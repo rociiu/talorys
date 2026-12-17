@@ -52,6 +52,8 @@ export const en = {
   "command.newAutomation": "Create an automation",
   "command.toggleTheme": "Switch light / dark theme",
   "command.hint": "↑↓ navigate · ↵ select · esc close",
+  "command.results": "Search results",
+  "command.loadError": "Some items couldn't be loaded.",
 
   "chatAlerts.heading": "Chat alerts",
   "chatAlerts.label": "This device",

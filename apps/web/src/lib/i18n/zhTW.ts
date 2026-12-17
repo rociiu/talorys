@@ -48,6 +48,8 @@ export const zhTW = {
   "command.newAutomation": "建立自動化",
   "command.toggleTheme": "切換淺色 / 深色主題",
   "command.hint": "↑↓ 選擇 · ↵ 確認 · esc 關閉",
+  "command.results": "搜尋結果",
+  "command.loadError": "部分內容未能載入。",
 
   "chatAlerts.heading": "聊天通知",
   "chatAlerts.label": "此裝置",
