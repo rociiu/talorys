@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { getZonedParts, zonedTimeToUtc, type Task, type TaskCategory, type TaskPriority } from "@talorys/shared";
 import { ArrowUpRight, CalendarDays, CheckCircle2, Circle, CircleDot, Flag, Plus, Search, X } from "lucide-react";
@@ -74,14 +74,53 @@ export default function TasksPage() {
   const requestedPage = Number(searchParams.get("page"));
   const page = Number.isSafeInteger(requestedPage * limit) && Number.isInteger(requestedPage) ? Math.max(1, requestedPage) : 1;
   const offset = (page - 1) * limit;
-  const { data, isLoading, error, refetch } = useTaskCategory(tab, projectId, limit, offset);
-  const editing = useTask(searchParams.get("task"));
-  const projects = useProjects();
   const [quick, setQuick] = useState("");
   const [quickDue, setQuickDue] = useState<QuickDue>(() => defaultDueForTab(tab));
   const [quickPriority, setQuickPriority] = useState<TaskPriority>("medium");
   const [quickFocused, setQuickFocused] = useState(false);
-  const [search, setSearch] = useState("");
+  const urlQ = (searchParams.get("q") ?? "").trim();
+  const [search, setSearch] = useState(urlQ);
+  const [debouncedSearch, setDebouncedSearch] = useState(urlQ);
+  const lastCommittedQ = useRef(urlQ);
+
+  // Sync local search input on browser back/forward navigation.
+  useEffect(() => {
+    if (urlQ !== lastCommittedQ.current) {
+      lastCommittedQ.current = urlQ;
+      setSearch(urlQ);
+      setDebouncedSearch(urlQ);
+    }
+  }, [urlQ]);
+
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (trimmed === debouncedSearch) return;
+    const commit = () => {
+      lastCommittedQ.current = trimmed;
+      setDebouncedSearch(trimmed);
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (trimmed) next.set("q", trimmed);
+          else next.delete("q");
+          next.delete("page");
+          return next;
+        },
+        { replace: true },
+      );
+    };
+    if (!trimmed) {
+      commit();
+      return;
+    }
+    const timer = setTimeout(commit, 250);
+    return () => clearTimeout(timer);
+  }, [search, debouncedSearch, setSearchParams]);
+
+  const effectiveOffset = debouncedSearch !== urlQ ? 0 : offset;
+  const { data, isLoading, error, refetch } = useTaskCategory(tab, projectId, limit, effectiveOffset, debouncedSearch);
+  const editing = useTask(searchParams.get("task"));
+  const projects = useProjects();
   const project = projects.data?.find((p) => p.id === projectId);
 
   useEffect(() => {
@@ -165,13 +204,9 @@ export default function TasksPage() {
     setSearchParams(next);
   }
 
-  const rawList = data?.tasks ?? [];
-  const queryText = search.trim().toLowerCase();
-  const list = useMemo(
-    () => (queryText ? rawList.filter((task) => task.title.toLowerCase().includes(queryText) || task.description.toLowerCase().includes(queryText)) : rawList),
-    [rawList, queryText],
-  );
+  const list = data?.tasks ?? [];
   const total = data?.counts[tab];
+  const hasAnyTasks = data ? data.counts.open > 0 || data.counts.completed > 0 : false;
   const projectName = (id: string | null) => projects.data?.find((p) => p.id === id)?.name;
   const now = Date.now();
   const showQuickMeta = quickFocused || quick.trim().length > 0 || quickPriority !== "medium" || quickDue !== defaultDueForTab(tab);
@@ -275,7 +310,7 @@ export default function TasksPage() {
         </form>
       )}
 
-      {(rawList.length > 0 || search || (projects.data?.length ?? 0) > 0) && (
+      {(hasAnyTasks || search || debouncedSearch || projectId || (projects.data?.length ?? 0) > 0) && (
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <div className="relative min-w-44 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
@@ -327,8 +362,8 @@ export default function TasksPage() {
           <span className="sr-only">{t("common.loading")}</span>
         </div>
       ) : list.length === 0 ? (
-        <EmptyState icon={<CheckCircle2 className="h-9 w-9" />} title={queryText ? t("tasks.noMatches") : tab === "completed" ? t("tasks.emptyCompletedTitle") : t("tasks.emptyTitle")}>
-          {queryText ? undefined : offset && total ? t("tasks.emptyPage") : t(EMPTY_KEYS[tab])}
+        <EmptyState icon={<CheckCircle2 className="h-9 w-9" />} title={debouncedSearch ? t("tasks.noMatches") : tab === "completed" ? t("tasks.emptyCompletedTitle") : t("tasks.emptyTitle")}>
+          {debouncedSearch ? undefined : offset && total ? t("tasks.emptyPage") : t(EMPTY_KEYS[tab])}
         </EmptyState>
       ) : (
         <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">

@@ -41,6 +41,8 @@ export const keys = {
   conversation: (id: string) => ["conversation", id] as const,
   today: ["today"] as const,
   tasks: ["tasks"] as const,
+  taskCategory: (category: TaskCategory, projectId: string | null, q: string, limit: number, offset: number) =>
+    ["tasks", "category", { category, projectId: projectId ?? null, q, limit, offset }] as const,
   memories: (q?: string, status?: string) => ["memories", q ?? "", status ?? "all"] as const,
   memoryReviews: ["memories", "reviews"] as const,
   memoryHistory: (id: string) => ["memories", "history", id] as const,
@@ -99,12 +101,15 @@ export function useToday() {
   return useQuery({ queryKey: keys.today, queryFn: () => api<TodayOverview>("/today"), refetchInterval: 60_000, refetchIntervalInBackground: false });
 }
 
-export function useTaskCategory(category: TaskCategory, projectId: string | null, limit: number, offset: number) {
+export function useTaskCategory(category: TaskCategory, projectId: string | null, limit: number, offset: number, q?: string) {
+  const normalizedQ = q?.trim() ?? "";
   const params = new URLSearchParams({ category, limit: String(limit), offset: String(offset) });
   if (projectId) params.set("project_id", projectId);
+  if (normalizedQ) params.set("q", normalizedQ);
   return useQuery({
-    queryKey: [...keys.tasks, "category", category, projectId, limit, offset],
-    queryFn: () => api<TaskCategoryPage>(`/tasks/categories?${params}`),
+    queryKey: keys.taskCategory(category, projectId, normalizedQ, limit, offset),
+    queryFn: ({ signal }) => api<TaskCategoryPage>(`/tasks/categories?${params}`, { signal }),
+    placeholderData: (prev) => prev,
     staleTime: 0,
     refetchInterval: 60_000,
   });

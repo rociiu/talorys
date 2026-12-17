@@ -264,7 +264,7 @@ export const taskListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).optional().default(200),
 });
 
-export const taskCategoryQuerySchema = taskListQuerySchema.pick({ project_id: true, limit: true }).extend({
+export const taskCategoryQuerySchema = taskListQuerySchema.pick({ project_id: true, q: true, limit: true }).extend({
   category: z.enum(TASK_CATEGORIES).default("open"),
   offset: z.coerce.number().int().nonnegative().default(0),
 });
