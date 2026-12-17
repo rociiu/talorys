@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useNavigate, useParams, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Note, Project } from "@talorys/shared";
 import { ArrowLeft, ChevronDown, CircleCheck, Crosshair, Eye, FoldHorizontal, FolderKanban, Keyboard, ListTodo, NotebookPen, Pencil, Plus, Search, Trash2, UnfoldHorizontal } from "lucide-react";
@@ -17,9 +17,24 @@ export default function NotesPage() {
   const { t } = i18n;
   const { noteId } = useParams();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
-  const [projectFilter, setProjectFilter] = useState("");
+  const projectFilter = searchParams.get("project") ?? "";
+  const setProjectFilter = useCallback(
+    (nextId: string) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (nextId) next.set("project", nextId);
+          else next.delete("project");
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
   const [projectsOpen, setProjectsOpen] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => setDebounced(q.trim()), 200);
@@ -35,13 +50,24 @@ export default function NotesPage() {
     if (projectFilter && projects.isSuccess && !projectMap.has(projectFilter)) {
       setProjectFilter("");
     }
-  }, [projectFilter, projects.isSuccess, projectMap]);
+  }, [projectFilter, projects.isSuccess, projectMap, setProjectFilter]);
 
   const filteredNotes = useMemo(
     () => (validProjectFilter ? (notes ?? []).filter((n) => n.project_id === validProjectFilter) : (notes ?? [])),
     [notes, validProjectFilter],
   );
   const sidebarTasks = useMemo(() => new Map((notes ?? []).map((n) => [n.id, taskStats(n.content)])), [notes]);
+
+  const noteUrl = useCallback(
+    (id: string, edit = false) => {
+      const params = new URLSearchParams();
+      if (validProjectFilter) params.set("project", validProjectFilter);
+      if (edit) params.set("edit", "1");
+      const qs = params.toString();
+      return qs ? `/notes/${id}?${qs}` : `/notes/${id}`;
+    },
+    [validProjectFilter],
+  );
 
   const create = useApiMutation(
     (projectId: string | null) =>
@@ -51,7 +77,7 @@ export default function NotesPage() {
       }),
     {
       invalidate: [["notes"], keys.today, keys.projectDetails],
-      onSuccess: (r) => navigate(`/notes/${r.note.id}?edit=1`),
+      onSuccess: (r) => navigate(noteUrl(r.note.id, true)),
     },
   );
 
@@ -113,7 +139,7 @@ export default function NotesPage() {
                   <li key={n.id}>
                     <button
                       type="button"
-                      onClick={() => navigate(`/notes/${n.id}`)}
+                      onClick={() => navigate(noteUrl(n.id))}
                       className={cn(
                         "w-full cursor-pointer rounded-lg px-3 py-2.5 text-left transition-colors",
                         n.id === noteId ? "bg-muted" : "hover:bg-muted/60",
@@ -146,7 +172,7 @@ export default function NotesPage() {
 
       <section className={cn("min-w-0 flex-1", !noteId && "hidden md:block")}>
         {noteId ? (
-          <NoteEditor key={noteId} id={noteId} onBack={() => navigate("/notes")} />
+          <NoteEditor key={noteId} id={noteId} onBack={() => navigate(validProjectFilter ? `/notes?project=${encodeURIComponent(validProjectFilter)}` : "/notes")} />
         ) : (
           <EmptyState icon={<NotebookPen className="h-9 w-9" />} title={t("notes.selectTitle")}>
             {t("notes.selectBody")}

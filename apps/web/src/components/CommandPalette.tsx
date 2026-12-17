@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import type { Settings } from "@talorys/shared";
 import {
@@ -78,7 +78,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     }
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = dialogRef.current;
     if (!el) return;
     if (open && !el.open) {
@@ -219,6 +219,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   return (
     <dialog
       ref={dialogRef}
+      data-command-palette=""
       aria-labelledby={titleId}
       onClose={() => {
         if (open) onClose();

@@ -147,7 +147,7 @@ export default function TasksPage() {
   const editing = useTask(searchParams.get("task"));
 
   const quickInputRef = useRef<HTMLInputElement>(null);
-  const pendingQuickFocusRef = useRef(false);
+  const [pendingQuickFocus, setPendingQuickFocus] = useState(false);
   const lastHandledFocusTokenRef = useRef<number | null>(null);
   const [quick, setQuick] = useState("");
   const [quickDue, setQuickDue] = useState<QuickDue>(() => defaultDueForTab(tab));
@@ -166,7 +166,7 @@ export default function TasksPage() {
   useEffect(() => {
     if (!wantsQuickFocus) return;
     if (focusToken !== null) lastHandledFocusTokenRef.current = focusToken;
-    pendingQuickFocusRef.current = true;
+    setPendingQuickFocus(true);
     if (tab === "completed") {
       setSearchParams(
         (prev) => {
@@ -191,20 +191,20 @@ export default function TasksPage() {
   }, [wantsQuickFocus, focusToken, tab, projectId, searchParams, setSearchParams]);
 
   useEffect(() => {
-    if (!pendingQuickFocusRef.current || tab === "completed") return;
-    pendingQuickFocusRef.current = false;
+    if (!pendingQuickFocus || tab === "completed") return;
     let frame2 = 0;
     const frame1 = requestAnimationFrame(() => {
       frame2 = requestAnimationFrame(() => {
         quickInputRef.current?.focus();
         setQuickFocused(true);
+        setPendingQuickFocus(false);
       });
     });
     return () => {
       cancelAnimationFrame(frame1);
       cancelAnimationFrame(frame2);
     };
-  }, [tab, wantsQuickFocus, focusToken]);
+  }, [pendingQuickFocus, tab]);
 
   const create = useApiMutation(
     (payload: { title: string; due: QuickDue; priority: TaskPriority }) => {

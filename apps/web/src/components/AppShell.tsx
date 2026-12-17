@@ -69,7 +69,7 @@ export function AppShell() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
         // Do not hijack Cmd/Ctrl+K while another modal dialog or drawer is open.
-        if (!paletteOpen && document.querySelector("dialog[open]")) return;
+        if (!paletteOpen && document.querySelector("dialog[open]:not([data-command-palette])")) return;
         e.preventDefault();
         setPaletteOpen((open) => !open);
       }
