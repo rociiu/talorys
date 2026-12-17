@@ -66,6 +66,7 @@ export const pl = {
     other: "Powiadomienia ({count} nieprzeczytane)",
   },
   "notifications.markAllRead": "Oznacz wszystkie jako przeczytane",
+  "notifications.markRead": "Oznacz jako przeczytane",
   "notifications.empty": "Brak powiadomień",
   "notifications.emptyHint": "Przypomnienia i wyniki automatyzacji pojawią się tutaj.",
   "notifications.delete": "Usuń powiadomienie",

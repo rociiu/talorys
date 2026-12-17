@@ -62,6 +62,7 @@ export const ko = {
   "notifications.title": "알림",
   "notifications.titleUnread": { other: "알림 (읽지 않음 {count}개)" },
   "notifications.markAllRead": "모두 읽음으로 표시",
+  "notifications.markRead": "읽음으로 표시",
   "notifications.empty": "알림이 없습니다",
   "notifications.emptyHint": "리마인더와 자동화 결과가 여기에 표시됩니다.",
   "notifications.delete": "알림 삭제",

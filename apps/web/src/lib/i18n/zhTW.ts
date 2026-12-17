@@ -62,6 +62,7 @@ export const zhTW = {
   "notifications.title": "通知",
   "notifications.titleUnread": { other: "通知（{count} 則未讀）" },
   "notifications.markAllRead": "全部標為已讀",
+  "notifications.markRead": "標為已讀",
   "notifications.empty": "沒有通知",
   "notifications.emptyHint": "提醒和自動化結果將顯示在這裡。",
   "notifications.delete": "刪除通知",

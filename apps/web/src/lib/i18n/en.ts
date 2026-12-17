@@ -66,6 +66,7 @@ export const en = {
   "notifications.title": "Notifications",
   "notifications.titleUnread": { other: "Notifications ({count} unread)" },
   "notifications.markAllRead": "Mark all as read",
+  "notifications.markRead": "Mark as read",
   "notifications.empty": "No notifications",
   "notifications.emptyHint": "Reminders and automation results will appear here.",
   "notifications.delete": "Delete notification",

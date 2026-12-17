@@ -62,6 +62,7 @@ export const zhCN = {
   "notifications.title": "通知",
   "notifications.titleUnread": { other: "通知（{count} 条未读）" },
   "notifications.markAllRead": "全部标为已读",
+  "notifications.markRead": "标为已读",
   "notifications.empty": "没有通知",
   "notifications.emptyHint": "提醒和自动化结果将显示在这里。",
   "notifications.delete": "删除通知",
