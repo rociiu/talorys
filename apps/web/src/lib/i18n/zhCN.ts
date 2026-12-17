@@ -9,6 +9,7 @@ export const zhCN = {
   "common.loading": "加载中",
   "common.retry": "重试",
   "common.save": "保存",
+  "common.undo": "撤销",
   "common.somethingWentWrong": "出了点问题。",
   "common.unreachable": "无法连接 Talorys。",
   "common.connectionFailed": "无法连接 Talorys。请检查网络连接后重试。",

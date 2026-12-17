@@ -9,6 +9,7 @@ export const ko = {
   "common.loading": "불러오는 중",
   "common.retry": "다시 시도",
   "common.save": "저장",
+  "common.undo": "실행 취소",
   "common.somethingWentWrong": "문제가 발생했습니다.",
   "common.unreachable": "Talorys에 연결할 수 없습니다.",
   "common.connectionFailed": "Talorys에 연결할 수 없습니다. 연결 상태를 확인한 후 다시 시도해 주세요.",

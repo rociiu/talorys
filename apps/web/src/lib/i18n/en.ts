@@ -13,6 +13,7 @@ export const en = {
   "common.loading": "Loading",
   "common.retry": "Retry",
   "common.save": "Save",
+  "common.undo": "Undo",
   "common.somethingWentWrong": "Something went wrong.",
   "common.unreachable": "Talorys is unreachable.",
   "common.connectionFailed": "Can't reach Talorys. Check your connection and try again.",

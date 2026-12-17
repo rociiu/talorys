@@ -9,6 +9,7 @@ export const zhTW = {
   "common.loading": "載入中",
   "common.retry": "重試",
   "common.save": "儲存",
+  "common.undo": "復原",
   "common.somethingWentWrong": "發生了一些問題。",
   "common.unreachable": "無法連線至 Talorys。",
   "common.connectionFailed": "無法連線至 Talorys。請檢查網路連線後重試。",

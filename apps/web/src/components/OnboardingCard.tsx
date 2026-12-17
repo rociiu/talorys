@@ -13,7 +13,7 @@ function dismissed(): boolean {
   }
 }
 
-export function OnboardingCard() {
+export function OnboardingCard({ onDismiss }: { onDismiss?: () => void }) {
   const { t } = useI18n();
   const [visible, setVisible] = useState(() => !dismissed());
   if (!visible) return null;
@@ -24,6 +24,7 @@ export function OnboardingCard() {
       // The guide can still be dismissed for this render when storage is unavailable.
     }
     setVisible(false);
+    onDismiss?.();
   };
   const prompt = t("onboarding.chatExample");
   return (

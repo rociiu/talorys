@@ -8,6 +8,7 @@ export const pl = {
   "common.loading": "Ładowanie",
   "common.retry": "Ponów",
   "common.save": "Zapisz",
+  "common.undo": "Cofnij",
   "common.somethingWentWrong": "Coś poszło nie tak.",
   "common.unreachable": "Talorys jest nieosiągalny.",
   "common.connectionFailed": "Nie można połączyć się z Talorys. Sprawdź połączenie i spróbuj ponownie.",
