@@ -1,20 +1,27 @@
 import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { getZonedParts, type ChatMessage, type Conversation, type ToolActivity } from "@talorys/shared";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowUp,
+  ArrowUpRight,
+  Brain,
+  CalendarClock,
   Check,
   CheckCircle2,
+  CheckSquare,
   Copy,
   History,
   Loader2,
+  type LucideIcon,
   MoreHorizontal,
   Pencil,
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Square,
   Trash2,
   XCircle,
@@ -23,7 +30,7 @@ import { ApprovalCard } from "../components/ApprovalCard";
 import { TaskPlanCard } from "../components/TaskPlanCard";
 import { ChatUsage } from "../components/ChatUsage";
 import { Markdown } from "../components/Markdown";
-import { Button, ConfirmDialog, Dialog, Input, Spinner } from "../components/ui";
+import { Button, ConfirmDialog, Dialog, Drawer, Input, Spinner } from "../components/ui";
 import { Logo } from "../components/Logo";
 import { keys, taskDataKeys, useApiMutation, useConversation, useConversations, useSettings, useTimezone } from "../hooks/queries";
 import { usePageTitle } from "../hooks/pageTitle";
@@ -47,23 +54,25 @@ interface StreamState {
   canRetry: boolean;
 }
 
-const SUGGESTION_KEYS: readonly PlainMessageKey[] = [
-  "chat.suggestion1",
-  "chat.suggestion2",
-  "chat.suggestion3",
-  "chat.suggestion4",
+const SUGGESTIONS: readonly { key: PlainMessageKey; icon: LucideIcon }[] = [
+  { key: "chat.suggestion1", icon: CheckSquare },
+  { key: "chat.suggestion2", icon: CalendarClock },
+  { key: "chat.suggestion3", icon: Brain },
+  { key: "chat.suggestion4", icon: Sparkles },
 ];
 
 export function ChatPage() {
   const i18n = useI18n();
   const { t } = i18n;
   const { conversationId } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const settings = useSettings();
   const conversation = useConversation(conversationId);
   const [stream, setStream] = useState<StreamState | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [scrolledUp, setScrolledUp] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -87,6 +96,7 @@ export function ChatPage() {
   useEffect(() => {
     setStream((s) => (s && s.conversationId === (conversationId ?? null) ? s : streaming ? s : null));
     stickToBottom.current = true;
+    setScrolledUp(false);
     // A cached copy can predate a reply this page started there and has since stopped showing.
     if (conversationId && sendsInFlight.current > 0) void qc.invalidateQueries({ queryKey: keys.conversation(conversationId) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -99,9 +109,15 @@ export function ChatPage() {
 
   async function send(text: string, opts: { retry?: boolean } = {}) {
     if (streamingHere) return;
+    if (searchParams.has("prompt")) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("prompt");
+      setSearchParams(next, { replace: true });
+    }
     const controller = new AbortController();
     abortRef.current = controller;
     stickToBottom.current = true;
+    setScrolledUp(false);
     const sendId = ++latestSend.current;
     sendsInFlight.current++;
     const isLatest = () => latestSend.current === sendId;
@@ -209,6 +225,15 @@ export function ChatPage() {
   }, [messages]);
 
   const showEmpty = !conversationId && !streamHere;
+  const initialPrompt = searchParams.get("prompt") ?? "";
+
+  function scrollToBottom() {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickToBottom.current = true;
+    setScrolledUp(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }
 
   return (
     <div className="flex h-full">
@@ -216,69 +241,84 @@ export function ChatPage() {
         <ConversationList activeId={conversationId} onNavigate={() => {}} />
       </aside>
 
-      <section className="flex min-w-0 flex-1 flex-col">
+      <section className="relative flex min-w-0 flex-1 flex-col">
         <ChatHeader
           conversation={conversation.data?.conversation}
           onOpenHistory={() => setHistoryOpen(true)}
           onNew={() => navigate("/chat")}
         />
 
-        <div
-          ref={scrollRef}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-          }}
-          className="scrollbar-thin min-h-0 flex-1 overflow-y-auto"
-        >
-          {showEmpty ? (
-            <EmptyChat name={settings.data?.agentName ?? "Talorys"} onPick={(s) => void send(s)} />
-          ) : conversation.isLoading && !streamHere ? (
-            <div className="flex justify-center py-16">
-              <Spinner />
-            </div>
-          ) : conversation.isError && !streamHere ? (
-            <div className="p-8 text-center text-sm text-fg-muted">{t("chat.loadError")}</div>
-          ) : (
-            <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 md:px-6">
-              {messages.map((m) =>
-                stream && stream.assistantId === m.id ? null : (
-                  <MessageView
-                    key={m.id}
-                    message={m}
-                    onRetry={lastFailed?.id === m.id && !streamingHere && !remoteStreaming ? () => void send("", { retry: true }) : undefined}
-                  />
-                ),
-              )}
-              {streamHere && (
-                <>
-                  {/* The server saves the owner's message before streaming, so a refetch mid-stream can already include it. */}
-                  {streamHere.userText && !messages.some((m) => m.id === streamHere.userMessageId) && (
-                    <UserBubble text={streamHere.userText} />
-                  )}
-                  <AssistantBubble
-                    text={streamHere.text}
-                    tools={streamHere.tools}
-                    error={streamHere.error}
-                    streaming={!streamHere.done}
-                    onRetry={streamHere.error && streamHere.done && streamHere.canRetry && conversationId ? () => void send("", { retry: true }) : undefined}
-                  />
-                </>
-              )}
-              {remoteStreaming && <AssistantBubble text="" tools={[]} error={null} streaming />}
-            </div>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            ref={scrollRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              stickToBottom.current = atBottom;
+              const shouldShowJump = !atBottom && el.scrollHeight - el.clientHeight > 200;
+              setScrolledUp((prev) => (prev === shouldShowJump ? prev : shouldShowJump));
+            }}
+            className="scrollbar-thin min-h-0 flex-1 overflow-y-auto"
+          >
+            {showEmpty ? (
+              <EmptyChat name={settings.data?.agentName ?? "Talorys"} onPick={(s) => void send(s)} />
+            ) : conversation.isLoading && !streamHere ? (
+              <div className="flex justify-center py-16">
+                <Spinner />
+              </div>
+            ) : conversation.isError && !streamHere ? (
+              <div className="p-8 text-center text-sm text-fg-muted">{t("chat.loadError")}</div>
+            ) : (
+              <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 md:px-6">
+                {messages.map((m) =>
+                  stream && stream.assistantId === m.id ? null : (
+                    <MessageView
+                      key={m.id}
+                      message={m}
+                      onRetry={lastFailed?.id === m.id && !streamingHere && !remoteStreaming ? () => void send("", { retry: true }) : undefined}
+                    />
+                  ),
+                )}
+                {streamHere && (
+                  <>
+                    {/* The server saves the owner's message before streaming, so a refetch mid-stream can already include it. */}
+                    {streamHere.userText && !messages.some((m) => m.id === streamHere.userMessageId) && (
+                      <UserBubble text={streamHere.userText} />
+                    )}
+                    <AssistantBubble
+                      text={streamHere.text}
+                      tools={streamHere.tools}
+                      error={streamHere.error}
+                      streaming={!streamHere.done}
+                      onRetry={streamHere.error && streamHere.done && streamHere.canRetry && conversationId ? () => void send("", { retry: true }) : undefined}
+                    />
+                  </>
+                )}
+                {remoteStreaming && <AssistantBubble text="" tools={[]} error={null} streaming />}
+              </div>
+            )}
+          </div>
+          {scrolledUp && !showEmpty && (
+            <button
+              type="button"
+              onClick={scrollToBottom}
+              className="absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface/95 px-3 py-1.5 text-xs font-medium text-fg shadow-md backdrop-blur transition-colors hover:bg-subtle animate-fade-in"
+            >
+              <ArrowDown className="h-3.5 w-3.5" aria-hidden />
+              {t("chat.scrollToBottom")}
+            </button>
           )}
         </div>
 
-        <Composer key={new URLSearchParams(location.search).get("prompt") ?? ""} initialValue={new URLSearchParams(location.search).get("prompt") ?? ""} streaming={streamingHere || remoteStreaming} onSend={(t) => void send(t)} onStop={stop} autoFocus={showEmpty} restoreRef={restoreDraft} />
+        <Composer key={initialPrompt} initialValue={initialPrompt} streaming={streamingHere || remoteStreaming} onSend={(t) => void send(t)} onStop={stop} autoFocus={showEmpty} restoreRef={restoreDraft} />
         <div role="status" className="sr-only">{announcement}</div>
       </section>
 
-      <Dialog open={historyOpen} onClose={() => setHistoryOpen(false)} title={t("chat.conversations")}>
-        <div className="-mx-5 -my-4 h-[60vh]">
+      <Drawer open={historyOpen} onClose={() => setHistoryOpen(false)} title={t("chat.conversations")} side="left">
+        <div className="-mx-5 -my-4 flex h-full flex-col">
           <ConversationList activeId={conversationId} onNavigate={() => setHistoryOpen(false)} />
         </div>
-      </Dialog>
+      </Drawer>
     </div>
   );
 }
@@ -305,7 +345,7 @@ function ChatHeader({
       </div>
       <div className="flex shrink-0 items-center gap-1">
         <ChatUsage />
-        <Button variant="ghost" size="sm" onClick={onNew}>
+        <Button variant="ghost" size="sm" onClick={onNew} className="lg:hidden">
           <Plus className="h-4 w-4" />
           <span className="hidden sm:inline">{t("chat.newChat")}</span>
         </Button>
@@ -336,16 +376,18 @@ function EmptyChat({ name, onPick }: { name: string; onPick: (s: string) => void
       </div>
       <h1 className="mt-6 text-3xl font-semibold tracking-tight text-fg md:text-4xl">{greeting}.</h1>
       <p className="mt-2 text-lg text-fg-muted">{t("chat.promptQuestion")}</p>
-      <div className="mt-8 grid gap-2 sm:grid-cols-2">
-        {SUGGESTION_KEYS.map((key) => {
+      <div className="mt-8 grid gap-2.5 sm:grid-cols-2">
+        {SUGGESTIONS.map(({ key, icon: Icon }) => {
           const text = t(key);
           return (
-            <button type="button"
+            <button
+              type="button"
               key={key}
               onClick={() => onPick(text)}
-              className="rounded-xl border border-border bg-surface px-4 py-3 text-left text-sm text-fg-muted transition-colors hover:border-border-strong hover:text-fg"
+              className="group flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-surface px-4 py-3 text-left text-sm text-fg-muted transition-colors hover:border-border-strong hover:bg-subtle hover:text-fg"
             >
-              {text}
+              <Icon className="mt-0.5 h-4 w-4 shrink-0 text-accent/80 transition-colors group-hover:text-accent" aria-hidden />
+              <span>{text}</span>
             </button>
           );
         })}
@@ -554,22 +596,53 @@ function MessageView({ message, onRetry }: { message: ChatMessage; onRetry?: () 
 }
 
 function UserBubble({ text }: { text: string }) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
   return (
-    <div className="flex justify-end animate-fade-in">
+    <div className="group flex flex-col items-end gap-1 animate-fade-in">
       <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-muted px-4 py-2.5 text-[15px] leading-6 text-fg">{text}</div>
+      <div className="flex opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
+        <button
+          type="button"
+          onClick={() =>
+            void copyText(text).then(() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            })
+          }
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-fg-subtle hover:bg-muted hover:text-fg"
+          aria-label={t("chat.copyMessage")}
+        >
+          {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+          {copied ? t("common.copied") : t("common.copy")}
+        </button>
+      </div>
     </div>
   );
 }
 
+function toolDestination(name: string): string | null {
+  const lower = name.toLowerCase();
+  if (lower.includes("task")) return "/tasks?view=open";
+  if (lower.includes("note")) return "/notes";
+  if (lower.includes("memor")) return "/memory";
+  if (lower.includes("automation") || lower.includes("reminder")) return "/automations";
+  if (lower.includes("project")) return "/projects";
+  return null;
+}
+
 function ToolChip({ tool }: { tool: ToolActivity }) {
-  return (
-    <span
-      title={tool.error}
-      className={cn(
-        "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs",
-        tool.status === "error" ? "border-danger/30 bg-danger-soft text-danger" : "border-border bg-subtle text-fg-muted",
-      )}
-    >
+  const dest = tool.status === "success" ? toolDestination(tool.name) : null;
+  const classes = cn(
+    "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors",
+    tool.status === "error"
+      ? "border-danger/30 bg-danger-soft text-danger"
+      : dest
+        ? "border-border bg-subtle text-fg-muted hover:border-border-strong hover:text-fg"
+        : "border-border bg-subtle text-fg-muted",
+  );
+  const content = (
+    <>
       {tool.status === "running" ? (
         <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
       ) : tool.status === "success" ? (
@@ -578,6 +651,19 @@ function ToolChip({ tool }: { tool: ToolActivity }) {
         <XCircle className="h-3 w-3 shrink-0" />
       )}
       <span className="truncate">{tool.label}</span>
+      {dest && <ArrowUpRight className="h-3 w-3 shrink-0 text-fg-subtle" aria-hidden />}
+    </>
+  );
+  if (dest) {
+    return (
+      <Link to={dest} title={tool.label} className={classes}>
+        {content}
+      </Link>
+    );
+  }
+  return (
+    <span title={tool.error} className={classes}>
+      {content}
     </span>
   );
 }

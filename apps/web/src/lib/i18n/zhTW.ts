@@ -741,6 +741,8 @@ export const zhTW = {
   "chat.thinking": "思考中",
   "chat.stopped": "已停止。",
   "chat.copyResponse": "複製回覆",
+  "chat.copyMessage": "複製訊息",
+  "chat.scrollToBottom": "跳到最新",
   "chat.composerPlaceholder": "向 Talorys 詢問任何事情…",
   "chat.composerLabel": "訊息",
   "chat.stopGenerating": "停止產生",

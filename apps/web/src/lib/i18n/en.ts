@@ -749,6 +749,8 @@ export const en = {
   "chat.thinking": "Thinking",
   "chat.stopped": "Stopped.",
   "chat.copyResponse": "Copy response",
+  "chat.copyMessage": "Copy message",
+  "chat.scrollToBottom": "Jump to latest",
   "chat.composerPlaceholder": "Ask Talorys anything…",
   "chat.composerLabel": "Message",
   "chat.stopGenerating": "Stop generating",

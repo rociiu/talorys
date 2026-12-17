@@ -841,6 +841,8 @@ export const pl = {
   "chat.thinking": "Myślenie",
   "chat.stopped": "Zatrzymano.",
   "chat.copyResponse": "Kopiuj odpowiedź",
+  "chat.copyMessage": "Kopiuj wiadomość",
+  "chat.scrollToBottom": "Przejdź do najnowszych",
   "chat.composerPlaceholder": "Zapytaj Talorys o cokolwiek…",
   "chat.composerLabel": "Wiadomość",
   "chat.stopGenerating": "Zatrzymaj generowanie",

@@ -742,6 +742,8 @@ export const ko = {
   "chat.thinking": "생각하는 중",
   "chat.stopped": "중단되었습니다.",
   "chat.copyResponse": "답변 복사",
+  "chat.copyMessage": "메시지 복사",
+  "chat.scrollToBottom": "최신 메시지로 이동",
   "chat.composerPlaceholder": "Talorys에게 무엇이든 물어보세요…",
   "chat.composerLabel": "메시지",
   "chat.stopGenerating": "생성 중지",
