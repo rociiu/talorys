@@ -15,6 +15,7 @@ import { keys, useApiMutation, useSessions, useSetTheme, useSettings, useSystemI
 import { useSession } from "../hooks/session";
 import { useToast, errorMessage } from "../hooks/toast";
 import { api, ApiError } from "../lib/api";
+import { themeCoordinator } from "../lib/themePersistence";
 import { cn, relativeTime } from "../lib/utils";
 import { applyLanguage, browserLanguage, type I18n, LANGUAGE_NAMES, type PlainMessageKey, useI18n } from "../lib/i18n";
 import { translateApiError, translatePasswordPolicy } from "../lib/i18n/errors";
@@ -109,7 +110,7 @@ function useSaveSettings() {
   return useApiMutation((patch: Patch) => api<{ settings: Settings }>("/settings", { method: "PATCH", body: patch }), {
     success: t("settings.saved"),
     onSuccess: (r, patch) => {
-      qc.setQueryData(keys.settings, r.settings);
+      qc.setQueryData(keys.settings, themeCoordinator.reconcileFetchedSettings(r.settings));
       if (patch.timezone !== undefined) {
         void qc.invalidateQueries({ queryKey: keys.tasks });
         void qc.invalidateQueries({ queryKey: keys.today });

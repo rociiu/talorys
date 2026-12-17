@@ -2,6 +2,7 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect } fro
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, onUnauthorized } from "../lib/api";
 import { applyTheme } from "../lib/theme";
+import { themeCoordinator } from "../lib/themePersistence";
 import { applyLanguage, type LanguagePreference } from "../lib/i18n";
 
 interface SessionState {
@@ -26,13 +27,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const query = useQuery({
     queryKey: ["session"],
-    queryFn: () => api<SessionState>("/auth/session"),
+    queryFn: ({ signal }) => api<SessionState>("/auth/session", { signal }).then((s) => themeCoordinator.reconcileFetchedSession(s)),
     staleTime: 60_000,
     retry: 1,
   });
 
   useEffect(() => {
-    if (query.data?.theme) applyTheme(query.data.theme);
+    if (query.data?.theme && !themeCoordinator.isPending()) applyTheme(query.data.theme);
   }, [query.data?.theme]);
 
   useEffect(() => {
@@ -51,6 +52,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     try {
       await api("/auth/logout", { method: "POST", body: {} });
     } finally {
+      themeCoordinator.reset();
       // Drop all private data from memory, then show the lock screen immediately.
       qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "session" });
       qc.setQueryData<SessionState>(["session"], (s) => ({ configured: true, ...s, authenticated: false }));
