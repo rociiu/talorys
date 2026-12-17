@@ -32,6 +32,7 @@ import type {
 } from "@talorys/shared";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
+import { applyTheme, getThemePreference, type ThemePreference } from "../lib/theme";
 import { errorMessage, useToast } from "./toast";
 import { useI18n } from "../lib/i18n";
 
@@ -73,6 +74,77 @@ export const taskDataKeys = [keys.tasks, keys.today, keys.projectDetails] as con
 
 export function useSettings() {
   return useQuery({ queryKey: keys.settings, queryFn: () => api<{ settings: Settings }>("/settings").then((r) => r.settings), staleTime: 60_000 });
+}
+
+// Track consecutive theme mutations across Settings and CommandPalette so stale
+// responses never overwrite newer clicks and failures restore true server state.
+let themeSeq = 0;
+let themeInFlight = 0;
+let themeRollback: ThemePreference | null = null;
+
+export function resetThemeMutationState(): void {
+  themeSeq = 0;
+  themeInFlight = 0;
+  themeRollback = null;
+}
+
+function patchThemeInCache(qc: ReturnType<typeof useQueryClient>, theme: ThemePreference): void {
+  qc.setQueryData<Settings>(keys.settings, (prev) => (prev ? { ...prev, theme } : prev));
+  qc.setQueryData<{ theme?: ThemePreference }>(["session"], (prev) => (prev ? { ...prev, theme } : prev));
+}
+
+/** Shared optimistic theme mutation with reliable rollback and race protection. */
+export function useSetTheme(opts: { showSavedToast?: boolean } = {}) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const { t } = useI18n();
+  return useMutation({
+    mutationFn: async (next: ThemePreference) => {
+      if (themeInFlight === 0) {
+        const confirmed =
+          qc.getQueryData<Settings>(keys.settings)?.theme ??
+          qc.getQueryData<{ theme?: ThemePreference }>(["session"])?.theme ??
+          getThemePreference();
+        themeRollback = confirmed;
+      }
+      const seq = ++themeSeq;
+      themeInFlight++;
+      applyTheme(next);
+      patchThemeInCache(qc, next);
+      try {
+        const res = await api<{ settings: Settings }>("/settings", { method: "PATCH", body: { theme: next } });
+        return { settings: res.settings, seq };
+      } catch (error) {
+        throw Object.assign(new Error("theme-save-failed"), { cause: error, seq });
+      }
+    },
+    onSuccess: ({ settings, seq }) => {
+      themeInFlight = Math.max(0, themeInFlight - 1);
+      if (seq === themeSeq) {
+        themeRollback = null;
+        applyTheme(settings.theme);
+        qc.setQueryData(keys.settings, settings);
+        qc.setQueryData<{ theme?: ThemePreference }>(["session"], (prev) => (prev ? { ...prev, theme: settings.theme } : prev));
+        if (opts.showSavedToast) toast(t("settings.saved"));
+      } else {
+        // Server accepted an earlier click; update rollback target in case the newer request fails.
+        themeRollback = settings.theme;
+      }
+    },
+    onError: (wrapped: unknown) => {
+      themeInFlight = Math.max(0, themeInFlight - 1);
+      const errObj = wrapped as { cause?: unknown; seq?: number };
+      const cause = errObj?.cause ?? wrapped;
+      const seq = errObj?.seq;
+      toast(errorMessage(cause, t("common.somethingWentWrong")), "error");
+      if (seq === undefined || seq === themeSeq) {
+        const restore = themeRollback ?? "system";
+        themeRollback = null;
+        applyTheme(restore);
+        patchThemeInCache(qc, restore);
+      }
+    },
+  });
 }
 
 /** Owner timezone with a safe fallback while settings load. */

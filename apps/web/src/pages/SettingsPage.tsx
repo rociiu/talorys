@@ -11,11 +11,10 @@ import { RemoteAccessCard } from "../components/RemoteAccessCard";
 import { McpServersCard } from "../components/McpServersCard";
 import { WebSearchCard } from "../components/WebSearchCard";
 import { UsageBreakdown, UsagePricingNote } from "../components/UsageBreakdown";
-import { keys, useApiMutation, useSessions, useSettings, useSystemInfo, useUpdateStatus, useUsage } from "../hooks/queries";
+import { keys, useApiMutation, useSessions, useSetTheme, useSettings, useSystemInfo, useUpdateStatus, useUsage } from "../hooks/queries";
 import { useSession } from "../hooks/session";
 import { useToast, errorMessage } from "../hooks/toast";
 import { api, ApiError } from "../lib/api";
-import { applyTheme } from "../lib/theme";
 import { cn, relativeTime } from "../lib/utils";
 import { applyLanguage, browserLanguage, type I18n, LANGUAGE_NAMES, type PlainMessageKey, useI18n } from "../lib/i18n";
 import { translateApiError, translatePasswordPolicy } from "../lib/i18n/errors";
@@ -124,6 +123,7 @@ function useSaveSettings() {
 
 function GeneralTab({ settings }: { settings: Settings }) {
   const save = useSaveSettings();
+  const setTheme = useSetTheme({ showSavedToast: true });
   const { t } = useI18n();
   const [name, setName] = useState(settings.agentName);
   const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [settings.timezone];
@@ -195,8 +195,7 @@ function GeneralTab({ settings }: { settings: Settings }) {
               key={value}
               aria-pressed={settings.theme === value}
               onClick={() => {
-                applyTheme(value);
-                save.mutate({ theme: value });
+                if (settings.theme !== value) setTheme.mutate(value);
               }}
               className={cn(
                 "flex cursor-pointer items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors",

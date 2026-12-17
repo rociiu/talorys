@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import type { Conversation, Note, Project, Settings } from "@talorys/shared";
 import {
   Brain,
@@ -19,11 +19,10 @@ import {
   Sun,
   Webhook,
 } from "lucide-react";
-import { keys, useApiMutation } from "../hooks/queries";
+import { keys, useSetTheme } from "../hooks/queries";
 import { useSession } from "../hooks/session";
 import { api } from "../lib/api";
 import { displayNoteTitle } from "../lib/noteTitle";
-import { applyTheme } from "../lib/theme";
 import { cn } from "../lib/utils";
 import { useI18n } from "../lib/i18n";
 
@@ -40,8 +39,8 @@ interface CommandItem {
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const qc = useQueryClient();
   const { logout } = useSession();
+  const setTheme = useSetTheme();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
@@ -67,14 +66,6 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     staleTime: 30_000,
   });
 
-  const saveTheme = useApiMutation(
-    (theme: Settings["theme"]) => api<{ settings: Settings }>("/settings", { method: "PATCH", body: { theme } }),
-    {
-      quiet: true,
-      onSuccess: (r) => qc.setQueryData(keys.settings, r.settings),
-    },
-  );
-
   useEffect(() => {
     const el = dialogRef.current;
     if (!el) return;
@@ -95,8 +86,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const toggleTheme = () => {
     const isDark = document.documentElement.classList.contains("dark");
     const next: Settings["theme"] = isDark ? "light" : "dark";
-    applyTheme(next);
-    saveTheme.mutate(next);
+    setTheme.mutate(next);
     onClose();
   };
 
