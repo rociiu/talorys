@@ -294,6 +294,42 @@ test.describe("PR #142 UI/UX regressions", () => {
       await expect(page.getByRole("alert").or(page.getByRole("status")).first()).toBeVisible();
       await expect.poll(() => page.evaluate(() => localStorage.getItem("talorys.theme"))).toBe("system");
       await page.unroute("**/api/settings");
+
+      // Serialized persistence: clicking Dark then Light while Dark is delayed must never overlap writes
+      // and must persist Light on the server across reload.
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((r) => {
+        releaseFirst = r;
+      });
+      const seenThemes: string[] = [];
+      let activeWrites = 0;
+      let maxActiveWrites = 0;
+      await page.route("**/api/settings", async (route) => {
+        if (route.request().method() !== "PATCH") return route.continue();
+        const body = route.request().postDataJSON() as { theme?: string };
+        if (!body?.theme) return route.continue();
+        seenThemes.push(body.theme);
+        activeWrites++;
+        maxActiveWrites = Math.max(maxActiveWrites, activeWrites);
+        if (seenThemes.length === 1) await firstGate;
+        const response = await route.fetch();
+        activeWrites--;
+        return route.fulfill({ response });
+      });
+
+      await page.getByRole("button", { name: "Dark", exact: true }).click();
+      await expect.poll(() => seenThemes.length).toBe(1);
+      await page.getByRole("button", { name: "Light", exact: true }).click();
+      // While Dark is still pending, Light must remain queued (no overlapping PATCH)
+      expect(seenThemes).toEqual(["dark"]);
+      releaseFirst();
+      await expect.poll(() => seenThemes).toEqual(["dark", "light"]);
+      expect(maxActiveWrites).toBe(1);
+      await page.unroute("**/api/settings");
+
+      await page.reload();
+      await expect(page.locator("html")).not.toHaveClass(/\bdark\b/);
+      await expect(page.getByRole("button", { name: "Light", exact: true })).toHaveAttribute("aria-pressed", "true");
     } finally {
       await page.request.patch("/api/settings", { headers: API_HEADERS, data: { theme: "system" } }).catch(() => {});
     }
@@ -417,11 +453,30 @@ test.describe("PR #142 UI/UX regressions", () => {
       // Navigate away to Notes, then click Undo on the toast
       await page.getByRole("navigation", { name: "Main" }).first().getByRole("link", { name: "Notes" }).click();
       await expect(page).toHaveURL(/\/notes/);
-      const undoPatch = page.waitForResponse((r) => r.url().endsWith(`/api/tasks/${taskId}`) && r.request().method() === "PATCH");
+      const undoPost = page.waitForResponse((r) => r.url().endsWith(`/api/tasks/${taskId}/undo-complete`) && r.request().method() === "POST");
       await page.getByRole("button", { name: "Undo", exact: true }).click();
-      const patchRes = await undoPatch;
-      expect(patchRes.ok()).toBeTruthy();
-      expect((await patchRes.json()).task.status).toBe("in_progress");
+      const undoRes = await undoPost;
+      expect(undoRes.ok()).toBeTruthy();
+      expect((await undoRes.json()).task.status).toBe("in_progress");
+
+      // 3. Stale Undo cannot reverse a newer completion on the same task
+      await page.goto("/today");
+      await expect(focus.getByText(`${tag} In Progress Task`)).toBeVisible();
+      await focus.getByRole("button", { name: `Complete “${tag} In Progress Task”` }).click();
+      await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
+
+      // Reopen and recomplete via API so completion_version advances while the older toast is still visible
+      expect((await page.request.patch(`/api/tasks/${taskId}`, { headers: API_HEADERS, data: { status: "todo" } })).ok()).toBeTruthy();
+      expect((await page.request.patch(`/api/tasks/${taskId}`, { headers: API_HEADERS, data: { status: "done" } })).ok()).toBeTruthy();
+
+      const staleUndoResp = page.waitForResponse((r) => r.url().endsWith(`/api/tasks/${taskId}/undo-complete`) && r.request().method() === "POST");
+      await page.getByRole("button", { name: "Undo", exact: true }).click();
+      expect((await staleUndoResp).status()).toBe(409);
+      await expect(page.getByText("Task was already updated, so undo was skipped.")).toBeVisible();
+
+      // Verify server kept the task `done`
+      const checkRes = await page.request.get(`/api/tasks/${taskId}`, { headers: API_HEADERS });
+      expect((await checkRes.json()).task.status).toBe("done");
     } finally {
       await page.request.delete(`/api/tasks/${taskId}`, { headers: API_HEADERS }).catch(() => {});
     }
