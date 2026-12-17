@@ -8,9 +8,10 @@ import {
   useEffect,
   useId,
   useRef,
+  useState,
 } from "react";
-import { Loader2, X } from "lucide-react";
-import { cn } from "../../lib/utils";
+import { Check, ChevronDown, Copy, Loader2, X } from "lucide-react";
+import { cn, copyText } from "../../lib/utils";
 import { useI18n } from "../../lib/i18n";
 import { translateApiError } from "../../lib/i18n/errors";
 
@@ -20,7 +21,7 @@ type Variant = "primary" | "secondary" | "ghost" | "danger" | "outline";
 type Size = "sm" | "md" | "icon";
 
 const variants: Record<Variant, string> = {
-  primary: "bg-accent text-accent-fg hover:opacity-90 shadow-sm",
+  primary: "bg-accent text-accent-fg hover:opacity-90 shadow-sm disabled:bg-muted disabled:text-fg-subtle disabled:opacity-100 disabled:shadow-none",
   secondary: "bg-muted text-fg hover:bg-border",
   ghost: "text-fg-muted hover:bg-muted hover:text-fg",
   outline: "border border-border bg-surface text-fg hover:bg-subtle",
@@ -48,7 +49,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       type={type}
       disabled={disabled || loading}
       className={cn(
-        "inline-flex shrink-0 items-center rounded-lg font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
+        "inline-flex shrink-0 cursor-pointer items-center rounded-lg font-medium transition-colors disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50",
         variants[variant],
         sizes[size],
         className,
@@ -75,14 +76,32 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
   return <textarea ref={ref} className={cn(field, "py-2 leading-6", className)} {...props} />;
 });
 
+const WRAPPER_TOKEN_RE = /^(?:(?:sm|md|lg|xl|2xl):)?(?:w-|min-w-|max-w-|flex-|grow$|shrink)/;
+
 export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(function Select(
   { className, children, ...props },
   ref,
 ) {
+  const tokens = (className ?? "").split(/\s+/).filter(Boolean);
+  const wrapperTokens: string[] = [];
+  const selectTokens: string[] = [];
+  for (const token of tokens) {
+    if (WRAPPER_TOKEN_RE.test(token)) wrapperTokens.push(token);
+    else selectTokens.push(token);
+  }
+  const hasBaseWidth = wrapperTokens.some((token) => /^w-/.test(token));
+  const autoWidth = wrapperTokens.includes("w-auto");
   return (
-    <select ref={ref} className={cn(field, "h-10 pr-8", className)} {...props}>
-      {children}
-    </select>
+    <div className={cn("relative", autoWidth ? "inline-flex" : hasBaseWidth ? undefined : "w-full", ...wrapperTokens)}>
+      <select
+        ref={ref}
+        className={cn(field, autoWidth ? "w-auto" : "w-full", "h-10 cursor-pointer appearance-none pr-8", ...selectTokens)}
+        {...props}
+      >
+        {children}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-subtle" aria-hidden />
+    </div>
   );
 });
 
@@ -125,11 +144,11 @@ export function EmptyState({ icon, title, children, action }: { icon?: ReactNode
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-4 pb-6">
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1 basis-64 max-w-2xl">
         <h1 className="text-2xl font-semibold tracking-tight text-fg">{title}</h1>
-        {description && <p className="mt-1 text-sm text-fg-muted">{description}</p>}
+        {description && <p className="mt-1 text-sm leading-6 text-fg-muted">{description}</p>}
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
     </div>
   );
 }
@@ -177,12 +196,21 @@ export function Dialog({
 }) {
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (open && !el.open) el.showModal();
-    if (!open && el.open) el.close();
+    if (open && !el.open) {
+      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      el.showModal();
+    }
+    if (!open && el.open) {
+      el.close();
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (target?.isConnected) requestAnimationFrame(() => target.focus());
+    }
   }, [open]);
   return (
     <dialog
@@ -190,7 +218,7 @@ export function Dialog({
       aria-labelledby={titleId}
       // Only user-initiated closes; the effect's own el.close() (open → false) must not re-trigger onClose.
       onClose={() => {
-        if (open) onClose();
+        if (open && !ref.current?.open) onClose();
       }}
       onCancel={(e) => {
         e.preventDefault();
@@ -208,12 +236,88 @@ export function Dialog({
         <div className="animate-slide-up">
           <div className="flex items-center justify-between border-b border-border px-5 py-4">
             <h2 id={titleId} className="text-base font-semibold">{title}</h2>
-            <button type="button" onClick={onClose} className="rounded-md p-1 text-fg-subtle hover:bg-muted hover:text-fg" aria-label={t("common.close")}>
+            <button type="button" onClick={onClose} className="cursor-pointer rounded-md p-1 text-fg-subtle hover:bg-muted hover:text-fg" aria-label={t("common.close")}>
               <X className="h-4 w-4" />
             </button>
           </div>
           <div className="max-h-[70vh] overflow-y-auto px-5 py-4">{children}</div>
           {footer && <div className="flex justify-end gap-2 border-t border-border px-5 py-3">{footer}</div>}
+        </div>
+      )}
+    </dialog>
+  );
+}
+
+/** Accessible slide-over drawer or bottom sheet built on the native <dialog> element. */
+export function Drawer({
+  open,
+  onClose,
+  title,
+  side = "right",
+  children,
+  footer,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  side?: "left" | "right" | "bottom";
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
+  const { t } = useI18n();
+  const ref = useRef<HTMLDialogElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const titleId = useId();
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (open && !el.open) {
+      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      el.showModal();
+    }
+    if (!open && el.open) {
+      el.close();
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (target?.isConnected) requestAnimationFrame(() => target.focus());
+    }
+  }, [open]);
+  const position =
+    side === "right"
+      ? "ml-auto mr-0 my-0 h-dvh max-h-dvh w-full max-w-md rounded-none border-l sm:rounded-l-2xl"
+      : side === "left"
+        ? "mr-auto ml-0 my-0 h-dvh max-h-dvh w-[86vw] max-w-sm rounded-none border-r sm:rounded-r-2xl"
+        : "mt-auto mb-0 mx-auto max-h-[85dvh] w-full max-w-lg rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)]";
+  const anim = side === "right" ? "animate-slide-in-right" : side === "left" ? "animate-slide-in-left" : "animate-slide-up";
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby={titleId}
+      onClose={() => {
+        if (open && !ref.current?.open) onClose();
+      }}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current) onClose();
+      }}
+      className={cn(
+        "border-border bg-surface p-0 text-fg shadow-2xl backdrop:bg-black/40 backdrop:backdrop-blur-[2px]",
+        position,
+      )}
+    >
+      {open && (
+        <div className={cn("flex h-full max-h-[inherit] flex-col", anim)}>
+          <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-4">
+            <h2 id={titleId} className="text-base font-semibold">{title}</h2>
+            <button type="button" onClick={onClose} className="cursor-pointer rounded-md p-1 text-fg-subtle hover:bg-muted hover:text-fg" aria-label={t("common.close")}>
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          {footer && <div className="flex shrink-0 justify-end gap-2 border-t border-border px-5 py-3">{footer}</div>}
         </div>
       )}
     </dialog>
@@ -269,7 +373,7 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors disabled:opacity-50",
+        "relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50",
         checked ? "bg-accent" : "bg-control-off",
       )}
     >
@@ -280,4 +384,34 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
 
 export function Card({ children, className }: { children: ReactNode; className?: string }) {
   return <section className={cn("rounded-xl border border-border bg-surface", className)}>{children}</section>;
+}
+
+export function Skeleton({ className }: { className?: string }) {
+  return <div className={cn("animate-pulse rounded-lg bg-muted", className)} aria-hidden />;
+}
+
+/** Inline CLI command snippet with a one-click copy button. */
+export function CopyCode({ children, className }: { children: string; className?: string }) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  return (
+    <span className={cn("inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/70 px-2 py-0.5 align-middle font-mono text-xs text-fg", className)}>
+      <code className="truncate">{children}</code>
+      <button
+        type="button"
+        onClick={() => {
+          void copyText(children).then((ok) => {
+            if (!ok) return;
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          });
+        }}
+        className="shrink-0 cursor-pointer rounded p-0.5 text-fg-subtle transition-colors hover:bg-surface hover:text-fg"
+        aria-label={copied ? t("common.copied") : t("common.copy")}
+        title={copied ? t("common.copied") : t("common.copy")}
+      >
+        {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+      </button>
+    </span>
+  );
 }

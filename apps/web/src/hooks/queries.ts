@@ -30,21 +30,26 @@ import type {
   UsageReport,
   WebSearchStatus,
 } from "@talorys/shared";
+import { useCallback, useSyncExternalStore } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
+import type { ThemePreference } from "../lib/theme";
+import { themeCoordinator } from "../lib/themePersistence";
 import { errorMessage, useToast } from "./toast";
 import { useI18n } from "../lib/i18n";
 
 export const keys = {
   settings: ["settings"] as const,
-  conversations: (q?: string) => ["conversations", q ?? ""] as const,
+  conversations: (q?: string) => ["conversations", "list", { q: q?.trim() ?? "" }] as const,
   conversation: (id: string) => ["conversation", id] as const,
   today: ["today"] as const,
   tasks: ["tasks"] as const,
-  memories: (q?: string, status?: string) => ["memories", q ?? "", status ?? "all"] as const,
+  taskCategory: (category: TaskCategory, projectId: string | null, q: string, limit: number, offset: number) =>
+    ["tasks", "category", { category, projectId: projectId ?? null, q, limit, offset }] as const,
+  memories: (q?: string, status?: string) => ["memories", "list", { q: q?.trim() ?? "", status: status ?? "all" }] as const,
   memoryReviews: ["memories", "reviews"] as const,
   memoryHistory: (id: string) => ["memories", "history", id] as const,
-  notes: (q?: string) => ["notes", q ?? ""] as const,
+  notes: (q?: string) => ["notes", "list", { q: q?.trim() ?? "" }] as const,
   projects: ["projects"] as const,
   projectDetails: ["project-details"] as const,
   automations: ["automations"] as const,
@@ -70,7 +75,39 @@ export const keys = {
 export const taskDataKeys = [keys.tasks, keys.today, keys.projectDetails] as const;
 
 export function useSettings() {
-  return useQuery({ queryKey: keys.settings, queryFn: () => api<{ settings: Settings }>("/settings").then((r) => r.settings), staleTime: 60_000 });
+  return useQuery({
+    queryKey: keys.settings,
+    queryFn: ({ signal }) =>
+      api<{ settings: Settings }>("/settings", { signal }).then((r) => themeCoordinator.reconcileFetchedSettings(r.settings)),
+    staleTime: 60_000,
+  });
+}
+
+export function resetThemeMutationState(): void {
+  themeCoordinator.reset();
+}
+
+/** Shared serialized optimistic theme mutation across Settings and Command Palette. */
+export function useSetTheme(opts: { showSavedToast?: boolean } = {}) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const showSavedToast = Boolean(opts.showSavedToast);
+  const isPending = useSyncExternalStore(
+    themeCoordinator.subscribe,
+    () => themeCoordinator.isPending(),
+    () => false,
+  );
+  const mutateAsync = useCallback(
+    (next: ThemePreference) => themeCoordinator.setTheme(next, { qc, toast, showSavedToast }),
+    [qc, toast, showSavedToast],
+  );
+  const mutate = useCallback(
+    (next: ThemePreference) => {
+      void mutateAsync(next);
+    },
+    [mutateAsync],
+  );
+  return { mutate, mutateAsync, isPending };
 }
 
 /** Owner timezone with a safe fallback while settings load. */
@@ -78,10 +115,17 @@ export function useTimezone(): string {
   return useSettings().data?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
-export function useConversations(q?: string) {
+export function useConversations(q?: string, opts: { enabled?: boolean; staleTime?: number } = {}) {
+  const normalized = q?.trim() ?? "";
   return useQuery({
-    queryKey: keys.conversations(q),
-    queryFn: () => api<{ conversations: Conversation[] }>(`/conversations${q ? `?q=${encodeURIComponent(q)}` : ""}`).then((r) => r.conversations),
+    queryKey: keys.conversations(normalized),
+    queryFn: ({ signal }) =>
+      api<{ conversations: Conversation[] }>(`/conversations${normalized ? `?q=${encodeURIComponent(normalized)}` : ""}`, { signal }).then(
+        (r) => r.conversations,
+      ),
+    enabled: opts.enabled,
+    staleTime: opts.staleTime,
+    placeholderData: (prev) => prev,
   });
 }
 
@@ -99,12 +143,15 @@ export function useToday() {
   return useQuery({ queryKey: keys.today, queryFn: () => api<TodayOverview>("/today"), refetchInterval: 60_000, refetchIntervalInBackground: false });
 }
 
-export function useTaskCategory(category: TaskCategory, projectId: string | null, limit: number, offset: number) {
+export function useTaskCategory(category: TaskCategory, projectId: string | null, limit: number, offset: number, q?: string) {
+  const normalizedQ = q?.trim() ?? "";
   const params = new URLSearchParams({ category, limit: String(limit), offset: String(offset) });
   if (projectId) params.set("project_id", projectId);
+  if (normalizedQ) params.set("q", normalizedQ);
   return useQuery({
-    queryKey: [...keys.tasks, "category", category, projectId, limit, offset],
-    queryFn: () => api<TaskCategoryPage>(`/tasks/categories?${params}`),
+    queryKey: keys.taskCategory(category, projectId, normalizedQ, limit, offset),
+    queryFn: ({ signal }) => api<TaskCategoryPage>(`/tasks/categories?${params}`, { signal }),
+    placeholderData: (prev) => prev,
     staleTime: 0,
     refetchInterval: 60_000,
   });
@@ -153,16 +200,25 @@ export function useMemoryHistory(id: string | null) {
   });
 }
 
-export function useNotes(q?: string) {
+export function useNotes(q?: string, opts: { enabled?: boolean; staleTime?: number } = {}) {
+  const normalized = q?.trim() ?? "";
   return useQuery({
-    queryKey: keys.notes(q),
-    queryFn: () => api<{ notes: Note[] }>(`/notes${q ? `?q=${encodeURIComponent(q)}` : ""}`).then((r) => r.notes),
+    queryKey: keys.notes(normalized),
+    queryFn: ({ signal }) =>
+      api<{ notes: Note[] }>(`/notes${normalized ? `?q=${encodeURIComponent(normalized)}` : ""}`, { signal }).then((r) => r.notes),
+    enabled: opts.enabled,
+    staleTime: opts.staleTime,
     placeholderData: (prev) => prev,
   });
 }
 
-export function useProjects() {
-  return useQuery({ queryKey: keys.projects, queryFn: () => api<{ projects: Project[] }>("/projects").then((r) => r.projects) });
+export function useProjects(opts: { enabled?: boolean; staleTime?: number } = {}) {
+  return useQuery({
+    queryKey: keys.projects,
+    queryFn: ({ signal }) => api<{ projects: Project[] }>("/projects", { signal }).then((r) => r.projects),
+    enabled: opts.enabled,
+    staleTime: opts.staleTime,
+  });
 }
 
 export function useProject(id: string) {

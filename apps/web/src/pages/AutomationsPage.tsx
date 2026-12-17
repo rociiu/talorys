@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { type Automation, type AutomationKind, type AutomationRun, type ScheduleSpec, getZonedParts, scheduleSpecSchema, upcomingRuns } from "@talorys/shared";
 import { AlarmClock, Bell, Bot, CalendarClock, ChevronDown, History, ListChecks, Pencil, Play, Plus, Trash2 } from "lucide-react";
-import { Badge, Button, Card, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, Label, PageHeader, Select, Spinner, Switch, Textarea } from "../components/ui";
+import { Badge, Button, Card, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, Label, PageHeader, Select, Skeleton, Spinner, Switch, Textarea } from "../components/ui";
 import { keys, useApiMutation, useAutomationRuns, useAutomations } from "../hooks/queries";
 import { api } from "../lib/api";
 import { cn, formatDateTime, relativeTime } from "../lib/utils";
@@ -88,14 +88,16 @@ export default function AutomationsPage() {
     const meta = KIND_META[a.kind];
     const Icon = meta.icon;
     return (
-      <li key={a.id} className="flex flex-wrap items-start gap-3 px-4 py-3 sm:flex-nowrap">
+      <li key={a.id} className="flex flex-wrap items-start gap-3 px-4 py-3 transition-colors hover:bg-subtle/60 sm:flex-nowrap">
         <div className={cn("mt-0.5 rounded-lg p-2", a.enabled ? "bg-accent-soft text-accent" : "bg-muted text-fg-subtle")}>
           <Icon className="h-4 w-4" />
         </div>
         {/* On a phone the text takes the whole row and the actions drop below it, so they can't crush the name. */}
         <div className="min-w-0 flex-1 basis-[calc(100%-3.25rem)] sm:basis-0">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="max-w-full truncate font-medium">{a.name}</p>
+            <button type="button" onClick={() => openForm(a.id)} className="max-w-full cursor-pointer truncate text-left font-medium hover:text-accent">
+              {a.name}
+            </button>
             {a.status === "failed" && <Badge tone="danger">{t("automations.lastRunFailed")}</Badge>}
             {a.status === "completed" && <Badge>{t("automations.statusCompleted")}</Badge>}
             {a.status === "running" && <Badge tone="accent">{t("automations.statusRunning")}</Badge>}
@@ -131,10 +133,11 @@ export default function AutomationsPage() {
           {a.status !== "completed" && (
             <Switch checked={a.enabled} onChange={() => toggle.mutate(a)} label={a.enabled ? t("automations.pauseName", { name: a.name }) : t("automations.resumeName", { name: a.name })} />
           )}
-          <Button variant="ghost" size="icon" onClick={() => openForm(a.id)} aria-label={t("automations.editName", { name: a.name })}>
+          <span className="mx-0.5 hidden h-4 w-px bg-border sm:block" aria-hidden />
+          <Button variant="ghost" size="icon" onClick={() => openForm(a.id)} aria-label={t("automations.editName", { name: a.name })} title={t("common.edit")}>
             <Pencil className="h-4 w-4" />
           </Button>
-          <Button variant="ghost" size="icon" onClick={() => setDeleting(a)} aria-label={t("automations.deleteName", { name: a.name })}>
+          <Button variant="ghost" size="icon" className="hover:text-danger" onClick={() => setDeleting(a)} aria-label={t("automations.deleteName", { name: a.name })} title={t("common.delete")}>
             <Trash2 className="h-4 w-4" />
           </Button>
         </div>
@@ -157,8 +160,17 @@ export default function AutomationsPage() {
       {error ? (
         <ErrorNotice error={error} onRetry={() => void refetch()} />
       ) : isLoading ? (
-        <div className="flex justify-center py-16">
-          <Spinner />
+        <div className="space-y-4" role="status" aria-label={t("common.loading")}>
+          <div className="flex gap-2">
+            <Skeleton className="h-24 flex-1 rounded-xl" />
+            <Skeleton className="h-24 flex-1 rounded-xl" />
+            <Skeleton className="hidden h-24 flex-1 rounded-xl sm:block" />
+          </div>
+          <div className="space-y-2 rounded-xl border border-border bg-surface p-4">
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-14 w-full" />
+          </div>
+          <span className="sr-only">{t("common.loading")}</span>
         </div>
       ) : !data?.automations.length && !data?.runs.length ? (
         <EmptyState
@@ -175,12 +187,17 @@ export default function AutomationsPage() {
               <h2 className="mb-2 text-xs font-medium uppercase tracking-wider text-fg-subtle">{t("automations.upcoming")}</h2>
               <div className="flex gap-2 overflow-x-auto pb-1">
                 {upcoming.map((a) => (
-                  <div key={a.id} className="min-w-44 rounded-xl border border-border bg-surface px-4 py-3">
+                  <button
+                    type="button"
+                    key={a.id}
+                    onClick={() => openForm(a.id)}
+                    className="min-w-44 cursor-pointer rounded-xl border border-border bg-surface px-4 py-3 text-left transition-colors hover:border-border-strong hover:bg-subtle"
+                  >
                     <AlarmClock className="h-4 w-4 text-accent" />
-                    <p className="mt-2 truncate text-sm font-medium">{a.name}</p>
+                    <p className="mt-2 truncate text-sm font-medium text-fg">{a.name}</p>
                     <p className="text-xs text-fg-subtle">{relativeTime(a.next_run, i18n)}</p>
                     <p className="text-xs text-fg-subtle">{formatDateTime(a.next_run, tz, i18n.locale)}</p>
-                  </div>
+                  </button>
                 ))}
               </div>
             </section>
@@ -258,7 +275,7 @@ function RunFilterTabs({ value, onChange }: { value: RunFilter; onChange: (v: Ru
           key={f}
           onClick={() => onChange(f)}
           aria-pressed={value === f}
-          className={cn("rounded-md px-2 py-0.5 text-xs font-medium", value === f ? "bg-surface text-fg shadow-sm" : "text-fg-muted hover:text-fg")}
+          className={cn("cursor-pointer rounded-md px-2 py-0.5 text-xs font-medium", value === f ? "bg-surface text-fg shadow-sm" : "text-fg-muted hover:text-fg")}
         >
           {t(RUN_FILTERS[f])}
         </button>
@@ -469,13 +486,20 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
           <Button variant="ghost" onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button onClick={() => save.mutate(undefined)} loading={save.isPending} disabled={(needsMessage && !message.trim()) || !!preview.error}>
+          <Button type="submit" form="automation-form" loading={save.isPending} disabled={(needsMessage && !message.trim()) || !!preview.error}>
             {automation ? t("common.save") : t("common.create")}
           </Button>
         </>
       }
     >
-      <div className="space-y-4">
+      <form
+        id="automation-form"
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!((needsMessage && !message.trim()) || !!preview.error) && !save.isPending) save.mutate(undefined);
+        }}
+      >
         {!automation && (
           <div className="grid grid-cols-3 gap-2">
             {(Object.keys(KIND_META) as AutomationKind[]).map((k) => {
@@ -608,7 +632,7 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
             </span>
           )}
         </p>
-      </div>
+      </form>
     </Dialog>
   );
 }

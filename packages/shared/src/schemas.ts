@@ -15,11 +15,13 @@ const shortText = (max: number) => z.string().trim().min(1).max(max);
 // ---------- Entities ----------
 
 export const TASK_STATUSES = ["todo", "in_progress", "done"] as const;
+export const TASK_REOPEN_STATUSES = ["todo", "in_progress"] as const;
 export const MEMORY_CATEGORIES = ["preference", "fact", "goal", "project", "habit", "person", "other"] as const;
 export const PROJECT_STATUSES = ["active", "paused", "completed", "archived"] as const;
 export const AUTOMATION_KINDS = ["reminder", "task_digest", "agent_prompt"] as const;
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
+export type TaskReopenStatus = (typeof TASK_REOPEN_STATUSES)[number];
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 export type MemoryCategory = (typeof MEMORY_CATEGORIES)[number];
 export type AutomationKind = (typeof AUTOMATION_KINDS)[number];
@@ -35,6 +37,8 @@ export interface Task {
   created_at: string;
   updated_at: string;
   completed_at: string | null;
+  /** Monotonically incremented each time the task transitions into `done`; used for atomic conditional Undo. */
+  completion_version: number;
 }
 
 /** Open tasks partition into overdue (before now), today (now to next local midnight,
@@ -256,6 +260,10 @@ export const taskUpdateSchema = z
     project_id: id.nullable(),
   })
   .partial();
+export const taskUndoCompleteSchema = z.object({
+  previous_status: z.enum(TASK_REOPEN_STATUSES),
+  completion_version: z.number().int().min(1),
+});
 export const taskListQuerySchema = z.object({
   status: z.enum([...TASK_STATUSES, "open", "all"]).optional().default("all"),
   view: z.enum(["today", "upcoming", "overdue", "completed", "all"]).optional().default("all"),
@@ -264,7 +272,7 @@ export const taskListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).optional().default(200),
 });
 
-export const taskCategoryQuerySchema = taskListQuerySchema.pick({ project_id: true, limit: true }).extend({
+export const taskCategoryQuerySchema = taskListQuerySchema.pick({ project_id: true, q: true, limit: true }).extend({
   category: z.enum(TASK_CATEGORIES).default("open"),
   offset: z.coerce.number().int().nonnegative().default(0),
 });

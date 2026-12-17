@@ -1,13 +1,17 @@
 import { useState } from "react";
 import { Link } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { getZonedParts, type Task, type TodayEventsSummary, type TodayProject, type TodaySuggestion } from "@talorys/shared";
-import { AlarmClock, ArrowRight, ArrowUpRight, CalendarDays, CheckCircle2, Circle, CircleDot, Flag, FolderKanban, Lightbulb, MessageSquare, Plus, Webhook, X } from "lucide-react";
+import { AlarmClock, ArrowRight, ArrowUpRight, CalendarDays, CheckCircle2, ChevronRight, Circle, CircleDot, Flag, FolderKanban, Lightbulb, MessageSquare, Plus, Webhook, X } from "lucide-react";
 import { OnboardingCard } from "../components/OnboardingCard";
 import { TaskEditor } from "../components/TaskEditor";
 import { actionTypeKey, EventStatusBadge } from "../components/events/EventLabels";
-import { Badge, Button, ErrorNotice } from "../components/ui";
+import { Badge, ErrorNotice, Skeleton } from "../components/ui";
 import { taskDataKeys, useApiMutation, useSettings, useToday } from "../hooks/queries";
+import { useToast } from "../hooks/toast";
 import { api } from "../lib/api";
+import { readDismissedSuggestions, recordDismissedSuggestion, suggestionIdentity } from "../lib/todaySuggestion";
+import { createTaskCompletionUndo } from "../lib/undoTask";
 import { cn, formatDue, formatDateTime, relativeTime } from "../lib/utils";
 import { useI18n } from "../lib/i18n";
 
@@ -20,17 +24,49 @@ export function greetingKey(hour: number): "today.goodMorning" | "today.goodAfte
 export default function TodayPage() {
   const i18n = useI18n();
   const { t } = i18n;
+  const qc = useQueryClient();
+  const toast = useToast();
   const today = useToday();
   const settings = useSettings();
   const [editing, setEditing] = useState<Task | null>(null);
-  const [suggestionVisible, setSuggestionVisible] = useState(true);
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>(() => readDismissedSuggestions());
   const toggle = useApiMutation(
-    (task: Task) => api(`/tasks/${task.id}`, { method: "PATCH", body: { status: "done" } }),
-    { invalidate: taskDataKeys, success: t("today.completed") },
+    (task: Task) => api<{ task: Task }>(`/tasks/${task.id}`, { method: "PATCH", body: { status: "done" } }),
+    {
+      invalidate: taskDataKeys,
+      onSuccess: (res, task) => {
+        if (task.status === "done" || res.task.completion_version < 1) return;
+        toast(t("today.completed"), {
+          action: {
+            label: t("common.undo"),
+            onClick: createTaskCompletionUndo(qc, toast, {
+              id: task.id,
+              previousStatus: task.status,
+              completionVersion: res.task.completion_version,
+            }),
+          },
+        });
+      },
+    },
   );
   const data = today.data;
   const timezone = data?.timezone ?? settings.data?.timezone ?? "UTC";
   const hour = data ? getZonedParts(new Date(data.generated_at), data.timezone).hour : new Date().getHours();
+  const focusIds = new Set(data?.focus.map((task) => task.id) ?? []);
+  const upcomingOutsideFocus = (data?.tasks.upcoming ?? []).filter((task) => !focusIds.has(task.id));
+  const overdueOutsideFocus = (data?.tasks.overdue ?? []).filter((task) => !focusIds.has(task.id));
+  const todayOutsideFocus = (data?.tasks.today ?? []).filter((task) => !focusIds.has(task.id));
+  const hasExtraSchedule = overdueOutsideFocus.length > 0 || todayOutsideFocus.length > 0;
+  const suggestionId = data?.suggestion ? suggestionIdentity(data.suggestion) : null;
+  const suggestionVisible = !!suggestionId && !dismissedSuggestions.includes(suggestionId);
+
+  const dismissSuggestion = () => {
+    if (!suggestionId) return;
+    setDismissedSuggestions((prev) => {
+      const stored = recordDismissedSuggestion(suggestionId);
+      return stored.includes(suggestionId) ? stored : [...prev, suggestionId];
+    });
+  };
 
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 md:px-8 md:py-8">
@@ -59,7 +95,7 @@ export default function TodayPage() {
       ) : (
         <div className="space-y-6 animate-fade-in">
           <OnboardingCard />
-          {data.suggestion && suggestionVisible && <SuggestionCard suggestion={data.suggestion} onDismiss={() => setSuggestionVisible(false)} />}
+          {data.suggestion && suggestionVisible && <SuggestionCard suggestion={data.suggestion} onDismiss={dismissSuggestion} />}
 
           <section aria-label={t("today.overview")} className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <SummaryCard to="/tasks?view=overdue" value={data.counts.overdue} label={t("today.overdue")} tone={data.counts.overdue ? "danger" : undefined} />
@@ -118,16 +154,18 @@ export default function TodayPage() {
               )}
             </section>
 
-            <TaskGroup title={t("today.upcomingTasks")} tasks={data.tasks.upcoming} timezone={timezone} projects={data.projects} onOpen={setEditing} onComplete={(task) => toggle.mutate(task)} completingId={toggle.isPending ? toggle.variables?.id : undefined} viewAll="/tasks?view=upcoming" empty={t("today.noUpcoming")} />
+            <TaskGroup title={t("today.upcomingTasks")} tasks={upcomingOutsideFocus} timezone={timezone} projects={data.projects} onOpen={setEditing} onComplete={(task) => toggle.mutate(task)} completingId={toggle.isPending ? toggle.variables?.id : undefined} viewAll="/tasks?view=upcoming" empty={t("today.noUpcoming")} />
           </div>
 
-          <section aria-labelledby="schedule-heading" className="rounded-xl border border-border bg-surface">
-            <SectionHeading id="schedule-heading" title={t("today.taskSchedule")} description={t("today.taskScheduleHint")} />
-            <div className="grid border-t border-border md:grid-cols-2">
-              <TaskGroup title={t("today.overdueTasks")} tasks={data.tasks.overdue} timezone={timezone} projects={data.projects} onOpen={setEditing} onComplete={(task) => toggle.mutate(task)} completingId={toggle.isPending ? toggle.variables?.id : undefined} viewAll="/tasks?view=overdue" empty={t("today.noOverdue")} embedded />
-              <TaskGroup title={t("today.todayTasks")} tasks={data.tasks.today} timezone={timezone} projects={data.projects} onOpen={setEditing} onComplete={(task) => toggle.mutate(task)} completingId={toggle.isPending ? toggle.variables?.id : undefined} viewAll="/tasks?view=today" empty={t("today.noToday")} embedded />
-            </div>
-          </section>
+          {hasExtraSchedule && (
+            <section aria-labelledby="schedule-heading" className="rounded-xl border border-border bg-surface">
+              <SectionHeading id="schedule-heading" title={t("today.taskSchedule")} description={t("today.taskScheduleHint")} />
+              <div className="grid border-t border-border md:grid-cols-2">
+                <TaskGroup title={t("today.overdueTasks")} tasks={overdueOutsideFocus} timezone={timezone} projects={data.projects} onOpen={setEditing} onComplete={(task) => toggle.mutate(task)} completingId={toggle.isPending ? toggle.variables?.id : undefined} viewAll="/tasks?view=overdue" empty={t("today.noOverdue")} embedded />
+                <TaskGroup title={t("today.todayTasks")} tasks={todayOutsideFocus} timezone={timezone} projects={data.projects} onOpen={setEditing} onComplete={(task) => toggle.mutate(task)} completingId={toggle.isPending ? toggle.variables?.id : undefined} viewAll="/tasks?view=today" empty={t("today.noToday")} embedded />
+              </div>
+            </section>
+          )}
 
           {data.events && (data.events.recent.length > 0 || data.events.failed_count > 0 || data.events.pending_approvals > 0 || data.events.active_sources > 0) && (
             <RecentEventsSection events={data.events} />
@@ -141,7 +179,32 @@ export default function TodayPage() {
 
 function TodayLoading() {
   const { t } = useI18n();
-  return <div role="status" aria-label={t("common.loading")} className="grid gap-4 sm:grid-cols-2"><div className="h-56 rounded-xl border border-border bg-surface" /><div className="h-56 rounded-xl border border-border bg-surface" /><div className="h-32 rounded-xl border border-border bg-surface sm:col-span-2" /><span className="sr-only">{t("common.loading")}</span></div>;
+  return (
+    <div role="status" aria-label={t("common.loading")} className="space-y-6">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="rounded-xl border border-border bg-surface px-4 py-3.5">
+            <Skeleton className="h-7 w-10" />
+            <Skeleton className="mt-2 h-3.5 w-20" />
+          </div>
+        ))}
+      </div>
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.65fr)_minmax(17rem,1fr)]">
+        <div className="rounded-xl border border-border bg-surface p-4 space-y-4">
+          <Skeleton className="h-4 w-28" />
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
+        </div>
+        <div className="rounded-xl border border-border bg-surface p-4 space-y-4">
+          <Skeleton className="h-4 w-32" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+        </div>
+      </div>
+      <span className="sr-only">{t("common.loading")}</span>
+    </div>
+  );
 }
 
 function SummaryCard({ to, value, label, tone }: { to: string; value: number; label: string; tone?: "danger" }) {
@@ -149,7 +212,15 @@ function SummaryCard({ to, value, label, tone }: { to: string; value: number; la
 }
 
 function SectionHeading({ id, title, description, action }: { id: string; title: string; description?: string; action?: React.ReactNode }) {
-  return <div className="flex items-center justify-between gap-3 px-4 py-3.5"><div><h2 id={id} className="text-sm font-semibold">{title}</h2>{description && <p className="mt-0.5 text-xs text-fg-subtle">{description}</p>}</div>{action}</div>;
+  return (
+    <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+      <div className="min-w-0">
+        <h2 id={id} className="text-sm font-semibold">{title}</h2>
+        {description && <p className="mt-0.5 text-xs text-fg-subtle">{description}</p>}
+      </div>
+      {action && <div className="shrink-0 whitespace-nowrap">{action}</div>}
+    </div>
+  );
 }
 
 function TaskRow({ task, timezone, projects, onOpen, onComplete, completing, focus }: { task: Task; timezone: string; projects: TodayProject[]; onOpen: () => void; onComplete: () => void; completing?: boolean; focus?: boolean }) {
@@ -158,19 +229,21 @@ function TaskRow({ task, timezone, projects, onOpen, onComplete, completing, foc
   const overdue = !!task.due_at && Date.parse(task.due_at) < Date.now();
   const project = projects.find((item) => item.id === task.project_id);
   return (
-    <li className={cn("flex items-start gap-3 px-4 hover:bg-subtle", focus ? "py-4" : "py-3")}>
-      <button type="button" onClick={onComplete} disabled={completing} className="mt-0.5 shrink-0 text-fg-subtle hover:text-accent disabled:opacity-50" aria-label={t("tasks.complete", { title: task.title })}>
+    <li className={cn("group flex items-start gap-3 px-4 transition-colors hover:bg-subtle", focus ? "py-4" : "py-3")}>
+      <button type="button" onClick={onComplete} disabled={completing} className="mt-0.5 shrink-0 cursor-pointer text-fg-subtle transition-colors hover:text-accent disabled:opacity-50" aria-label={t("tasks.complete", { title: task.title })}>
         {task.status === "in_progress" ? <CircleDot className="h-5 w-5 text-accent" /> : <Circle className="h-5 w-5" />}
       </button>
       <div className="min-w-0 flex-1">
-        <button type="button" onClick={onOpen} className="block max-w-full text-left"><span className={cn("block [overflow-wrap:anywhere]", focus ? "text-[15px] font-medium" : "text-sm")}>{task.title}</span></button>
+        <button type="button" onClick={onOpen} aria-label={t("today.openTask", { title: task.title })} className="flex w-full cursor-pointer items-center justify-between gap-2 text-left">
+          <span className={cn("min-w-0 flex-1 [overflow-wrap:anywhere]", focus ? "text-[15px] font-medium" : "text-sm")}>{task.title}</span>
+          <ChevronRight className="h-4 w-4 shrink-0 text-fg-subtle opacity-0 transition-opacity group-hover:opacity-100" aria-hidden />
+        </button>
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-subtle">
           {task.due_at && <span className={cn("inline-flex items-center gap-1", overdue && "font-medium text-danger")}><CalendarDays className="h-3 w-3" />{formatDue(task.due_at, timezone, i18n.locale)}</span>}
           {task.project_id && <Link to={`/projects/${task.project_id}`} className="inline-flex items-center gap-0.5 text-accent hover:underline">{project?.name ?? t("tasks.viewProject")}<ArrowUpRight className="h-3 w-3" /></Link>}
           {(task.priority === "high" || task.priority === "urgent") && <span className={cn("inline-flex items-center gap-1", task.priority === "urgent" ? "text-danger" : "text-warning")}><Flag className="h-3 w-3" />{t(task.priority === "urgent" ? "tasks.priorityUrgent" : "tasks.priorityHigh")}</span>}
         </div>
       </div>
-      <Button variant="ghost" size="icon" onClick={onOpen} aria-label={t("today.openTask", { title: task.title })} className="-mr-2 h-8 w-8"><ArrowUpRight className="h-4 w-4" /></Button>
     </li>
   );
 }
@@ -179,7 +252,7 @@ function TaskGroup({ title, tasks, timezone, projects, onOpen, onComplete, compl
   const { t } = useI18n();
   return (
     <section className={cn(!embedded && "overflow-hidden rounded-xl border border-border bg-surface", embedded && "min-w-0 border-border first:max-md:border-b md:first:border-r")}>
-      <div className="flex items-center justify-between gap-3 px-4 py-3"><h2 className="text-sm font-semibold">{title}<span className="ml-1.5 text-xs font-normal text-fg-subtle">{tasks.length}</span></h2><Link to={viewAll} className="text-xs font-medium text-accent hover:underline">{t("today.viewAll")}</Link></div>
+      <div className="flex items-center justify-between gap-3 px-4 py-3"><h2 className="min-w-0 truncate text-sm font-semibold">{title}<span className="ml-1.5 text-xs font-normal text-fg-subtle">{tasks.length}</span></h2><Link to={viewAll} className="shrink-0 whitespace-nowrap text-xs font-medium text-accent hover:underline">{t("today.viewAll")}</Link></div>
       {tasks.length ? <ul className="divide-y divide-border border-t border-border">{tasks.map((task) => <TaskRow key={task.id} task={task} timezone={timezone} projects={projects} onOpen={() => onOpen(task)} onComplete={() => onComplete(task)} completing={completingId === task.id} />)}</ul> : <p className="border-t border-border px-4 py-6 text-center text-xs text-fg-subtle">{empty}</p>}
     </section>
   );

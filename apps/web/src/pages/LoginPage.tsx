@@ -2,7 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Eye, EyeOff, Lock } from "lucide-react";
 import { Logo } from "../components/Logo";
-import { Button } from "../components/ui";
+import { Button, CopyCode } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { translateApiError } from "../lib/i18n/errors";
@@ -66,7 +66,7 @@ export function LoginPage({ configured }: { configured: boolean }) {
 
         {!configured ? (
           <div role="alert" className="rounded-lg border border-border bg-surface p-4 text-sm leading-6 text-fg-muted">
-            {rich("login.notConfigured", { command: <code className="rounded bg-muted px-1">npx create-talorys@latest</code> })}
+            {rich("login.notConfigured", { command: <CopyCode>npx create-talorys@latest</CopyCode> })}
           </div>
         ) : (
           <form onSubmit={submit} className="space-y-3" noValidate>
@@ -111,7 +111,7 @@ export function LoginPage({ configured }: { configured: boolean }) {
         <p className="mt-10 text-center text-xs leading-5 text-fg-subtle">
           {rich("login.forgotPassword", {
             lineBreak: <br />,
-            command: <code className="rounded bg-muted px-1">npx create-talorys@latest reset-password</code>,
+            command: <CopyCode className="mt-1.5">npx create-talorys@latest reset-password</CopyCode>,
           })}
         </p>
       </div>

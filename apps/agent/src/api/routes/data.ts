@@ -13,6 +13,7 @@ import {
   taskCategoryQuerySchema,
   taskCreateSchema,
   taskListQuerySchema,
+  taskUndoCompleteSchema,
   taskUpdateSchema,
 } from "@talorys/shared";
 import { Hono } from "hono";
@@ -45,13 +46,13 @@ dataRoutes.get("/tasks", (c) => {
 
 // Dashboard categories have their own contract so existing `view` consumers keep their filters.
 dataRoutes.get("/tasks/categories", (c) => {
-  const { category, project_id, limit, offset } = query(c, taskCategoryQuerySchema);
+  const { category, project_id, q, limit, offset } = query(c, taskCategoryQuerySchema);
   const s = c.env.agent.services;
   const at = new Date();
   const bounds = { now: at.toISOString(), nextDay: localDayBounds(s.settings.get().timezone, at).end };
   return c.json({
-    tasks: s.tasks.listCategory(category, bounds, limit, project_id, offset),
-    counts: s.tasks.counts(bounds, project_id),
+    tasks: s.tasks.listCategory(category, bounds, limit, project_id, offset, q),
+    counts: s.tasks.counts(bounds, project_id, q),
   });
 });
 
@@ -67,6 +68,13 @@ dataRoutes.patch("/tasks/:id", async (c) => {
   const patch = await body(c, taskUpdateSchema);
   assertProject(c, patch.project_id);
   return c.json({ task: c.env.agent.services.tasks.update(c.req.param("id"), patch) });
+});
+
+dataRoutes.post("/tasks/:id/undo-complete", async (c) => {
+  const taskId = c.req.param("id").trim();
+  if (!taskId || taskId.length > 64) throw new ValidationError("Invalid task ID.");
+  const input = await body(c, taskUndoCompleteSchema);
+  return c.json({ task: c.env.agent.services.tasks.undoComplete(taskId, input.previous_status, input.completion_version) });
 });
 
 dataRoutes.delete("/tasks/:id", (c) => {

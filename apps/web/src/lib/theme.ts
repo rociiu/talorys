@@ -1,25 +1,54 @@
 export type ThemePreference = "system" | "light" | "dark";
 
 const KEY = "talorys.theme";
+let activePref: ThemePreference = "system";
 let media: MediaQueryList | null = null;
 
-function resolve(pref: ThemePreference): "light" | "dark" {
+function isThemePreference(value: unknown): value is ThemePreference {
+  return value === "system" || value === "light" || value === "dark";
+}
+
+export function resolveTheme(pref: ThemePreference): "light" | "dark" {
   if (pref !== "system") return pref;
-  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
+}
+
+function syncDocumentClass(pref: ThemePreference): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.classList.toggle("dark", resolveTheme(pref) === "dark");
+}
+
+/** Stable listener reference so removeEventListener always detaches the exact registered handler. */
+function onSystemThemeChange(): void {
+  if (activePref === "system") syncDocumentClass("system");
+}
+
+function detachMediaListener(): void {
+  if (media) {
+    media.removeEventListener("change", onSystemThemeChange);
+    media = null;
+  }
+}
+
+export function getThemePreference(): ThemePreference {
+  return activePref;
 }
 
 export function applyTheme(pref: ThemePreference): void {
+  const normalized: ThemePreference = isThemePreference(pref) ? pref : "system";
+  activePref = normalized;
   try {
-    localStorage.setItem(KEY, pref);
+    localStorage.setItem(KEY, normalized);
   } catch {
     /* storage unavailable */
   }
-  const set = () => document.documentElement.classList.toggle("dark", resolve(pref) === "dark");
-  set();
-  media?.removeEventListener("change", set);
-  if (pref === "system") {
+  syncDocumentClass(normalized);
+  detachMediaListener();
+  if (normalized === "system" && typeof window !== "undefined" && typeof window.matchMedia === "function") {
     media = window.matchMedia("(prefers-color-scheme: dark)");
-    media.addEventListener("change", set);
+    media.addEventListener("change", onSystemThemeChange);
   }
 }
 
@@ -27,9 +56,16 @@ export function applyTheme(pref: ThemePreference): void {
 export function initTheme(): void {
   let pref: ThemePreference = "system";
   try {
-    pref = (localStorage.getItem(KEY) as ThemePreference | null) ?? "system";
+    const stored = localStorage.getItem(KEY);
+    if (isThemePreference(stored)) pref = stored;
   } catch {
     /* ignore */
   }
   applyTheme(pref);
+}
+
+/** Detaches listeners and resets module state (for unit tests). */
+export function resetThemeState(): void {
+  detachMediaListener();
+  activePref = "system";
 }

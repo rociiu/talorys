@@ -1,6 +1,6 @@
-import type { ProjectDetail, Task, TaskCategory, TaskCategoryPage, TaskPriority, TaskStatus } from "@talorys/shared";
+import type { ProjectDetail, Task, TaskCategory, TaskCategoryPage, TaskPriority, TaskReopenStatus, TaskStatus } from "@talorys/shared";
 import { type Database, likePattern, newId, now } from "../database";
-import { NotFoundError } from "../../api/errors";
+import { AppError, NotFoundError } from "../../api/errors";
 
 export interface TaskInput {
   title: string;
@@ -95,15 +95,29 @@ export class TaskRepository {
     );
   }
 
-  listCategory(category: TaskCategory, bounds: TaskCategoryBounds, limit: number, projectId?: string, offset = 0): Task[] {
+  listCategory(category: TaskCategory, bounds: TaskCategoryBounds, limit: number, projectId?: string, offset = 0, q?: string): Task[] {
     const order = category === "completed"
       ? `completed_at DESC, tal_tasks.rowid DESC`
       : `due_at IS NULL, ${DUE}, created_at, ${PRIORITY_ORDER}, tal_tasks.rowid`;
+    const where: string[] = [CATEGORY_PREDICATES[category]];
+    const params: unknown[] = [bounds.now, bounds.nextDay];
+    if (projectId) {
+      where.push(`project_id = ?`);
+      params.push(projectId);
+    }
+    const trimmed = q?.trim();
+    if (trimmed) {
+      const pattern = likePattern(trimmed);
+      where.push(`(title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')`);
+      params.push(pattern, pattern);
+    }
     return this.db.all<Task>(
       `SELECT tal_tasks.* FROM tal_tasks ${REQUEST_BOUNDS}
-       WHERE ${CATEGORY_PREDICATES[category]} ${projectId ? "AND project_id = ?" : ""}
+       WHERE ${where.join(" AND ")}
        ORDER BY ${order} LIMIT ? OFFSET ?`,
-      bounds.now, bounds.nextDay, ...(projectId ? [projectId] : []), limit, offset,
+      ...params,
+      limit,
+      offset,
     );
   }
 
@@ -118,14 +132,26 @@ export class TaskRepository {
     );
   }
 
-  counts(bounds: TaskCategoryBounds, projectId?: string): TaskCategoryPage["counts"] {
+  counts(bounds: TaskCategoryBounds, projectId?: string, q?: string): TaskCategoryPage["counts"] {
     // An aggregate without GROUP BY always returns one row, including for an empty project.
     const columns = Object.entries(CATEGORY_PREDICATES).map(([category, predicate]) =>
       `coalesce(sum(CASE WHEN ${predicate} THEN 1 ELSE 0 END), 0) AS ${category}`,
     );
+    const where: string[] = [];
+    const params: unknown[] = [bounds.now, bounds.nextDay];
+    if (projectId) {
+      where.push(`project_id = ?`);
+      params.push(projectId);
+    }
+    const trimmed = q?.trim();
+    if (trimmed) {
+      const pattern = likePattern(trimmed);
+      where.push(`(title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')`);
+      params.push(pattern, pattern);
+    }
     return this.db.one<TaskCategoryPage["counts"]>(
-      `SELECT ${columns.join(", ")} FROM tal_tasks ${REQUEST_BOUNDS} ${projectId ? "WHERE project_id = ?" : ""}`,
-      bounds.now, bounds.nextDay, ...(projectId ? [projectId] : []),
+      `SELECT ${columns.join(", ")} FROM tal_tasks ${REQUEST_BOUNDS} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`,
+      ...params,
     )!;
   }
 
@@ -161,29 +187,65 @@ export class TaskRepository {
       created_at: ts,
       updated_at: ts,
       completed_at: status === "done" ? ts : null,
+      completion_version: status === "done" ? 1 : 0,
     };
     this.db.run(
-      `INSERT INTO tal_tasks (id, title, description, status, priority, due_at, project_id, created_at, updated_at, completed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tal_tasks (id, title, description, status, priority, due_at, project_id, created_at, updated_at, completed_at, completion_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       task.id, task.title, task.description, task.status, task.priority, task.due_at, task.project_id,
-      task.created_at, task.updated_at, task.completed_at,
+      task.created_at, task.updated_at, task.completed_at, task.completion_version,
     );
     return task;
   }
 
   update(id: string, patch: Partial<TaskInput>): Task {
-    const existing = this.require(id);
-    const next: Task = { ...existing, ...stripUndefined(patch), updated_at: now() } as Task;
-    if (patch.status && patch.status !== existing.status) {
-      next.completed_at = patch.status === "done" ? next.updated_at : null;
-    }
-    this.db.run(
-      `UPDATE tal_tasks SET title = ?, description = ?, status = ?, priority = ?, due_at = ?, project_id = ?,
-       updated_at = ?, completed_at = ? WHERE id = ?`,
-      next.title, next.description, next.status, next.priority, next.due_at, next.project_id,
-      next.updated_at, next.completed_at, id,
-    );
-    return next;
+    return this.db.transaction(() => {
+      const existing = this.require(id);
+      const next: Task = { ...existing, ...stripUndefined(patch), updated_at: now() } as Task;
+      if (patch.status && patch.status !== existing.status) {
+        if (patch.status === "done") {
+          next.completed_at = next.updated_at;
+          next.completion_version = existing.completion_version + 1;
+        } else {
+          next.completed_at = null;
+        }
+      }
+      this.db.run(
+        `UPDATE tal_tasks SET title = ?, description = ?, status = ?, priority = ?, due_at = ?, project_id = ?,
+         updated_at = ?, completed_at = ?, completion_version = ? WHERE id = ?`,
+        next.title, next.description, next.status, next.priority, next.due_at, next.project_id,
+        next.updated_at, next.completed_at, next.completion_version, id,
+      );
+      return next;
+    });
+  }
+
+  /**
+   * Atomically reverts a specific completion operation back to `previousStatus` only if the task
+   * is still `done` with the exact `expectedCompletionVersion`. Leaves all unrelated fields untouched.
+   */
+  undoComplete(id: string, previousStatus: TaskReopenStatus, expectedCompletionVersion: number): Task {
+    return this.db.transaction(() => {
+      const ts = now();
+      const { changes } = this.db.run(
+        `UPDATE tal_tasks
+         SET status = ?, completed_at = NULL, updated_at = ?
+         WHERE id = ? AND status = 'done' AND completion_version = ?`,
+        previousStatus,
+        ts,
+        id,
+        expectedCompletionVersion,
+      );
+      if (changes === 0) {
+        const current = this.get(id);
+        if (!current) throw new NotFoundError("Task not found");
+        throw new AppError("CONFLICT", "This task has changed since it was completed.", {
+          current_status: current.status,
+          completion_version: current.completion_version,
+        });
+      }
+      return this.require(id);
+    });
   }
 
   complete(id: string): Task {

@@ -46,12 +46,13 @@ async function seed(request) {
     d.setUTCHours(h, 0, 0, 0);
     return d.toISOString();
   };
-  await post("/projects", { name: "Home renovation", description: "Kitchen and garden updates" });
+  const proj = await post("/projects", { name: "Home renovation", description: "Kitchen and garden updates" });
+  const projId = proj.project.id;
   for (const t of [
-    { title: "Call the plumber about the kitchen sink", priority: "high", due_at: day(0, 22) },
+    { title: "Call the plumber about the kitchen sink", priority: "high", due_at: day(0, 22), project_id: projId },
     { title: "Review quarterly budget", priority: "medium", due_at: day(0, 23) },
     { title: "Book dentist appointment", priority: "low", due_at: day(1) },
-    { title: "Order seeds for the spring garden", priority: "medium", due_at: day(3) },
+    { title: "Order seeds for the spring garden", priority: "medium", due_at: day(3), project_id: projId },
     { title: "Renew passport", priority: "high", due_at: day(10) },
   ])
     await post("/tasks", t);
@@ -63,15 +64,17 @@ async function seed(request) {
     { content: "Morning person: plans the day before 8am", category: "habit" },
   ])
     await post("/memories", m);
-  await post("/notes", {
+  const gardenNote = await post("/notes", {
     title: "Garden plan",
+    project_id: projId,
     content:
-      "## Spring planting\n\n- Tomatoes along the south fence\n- Herbs by the kitchen door: basil, thyme, mint\n- Replace the old lavender\n\n> Start seeds indoors in early March.",
+      "## Spring planting\n\n- [ ] Tomatoes along the south fence\n- [x] Herbs by the kitchen door: basil, thyme, mint\n- [ ] Replace the old lavender\n\n> Start seeds indoors in early March.",
   });
   await post("/notes", { title: "Book ideas", content: "- The Design of Everyday Things\n- Four Thousand Weeks" });
   await post("/automations", { name: "Morning task digest", kind: "task_digest", schedule: { type: "daily", time: "07:30" } });
   await post("/automations", { name: "Stretch break", kind: "reminder", message: "Stand up and stretch.", schedule: { type: "weekly", days: [1, 2, 3, 4, 5], time: "15:00" } });
   await post("/automations", { name: "Water the plants", kind: "reminder", message: "Water the balcony plants.", schedule: { type: "weekly", days: [0, 3], time: "19:00" } });
+  return { gardenNoteId: gardenNote.note.id };
 }
 
 try {
@@ -100,7 +103,7 @@ try {
   const ctx = await browser.newContext({ baseURL: BASE });
   const p0 = await ctx.newPage();
   await login(p0);
-  await seed(ctx.request);
+  const seeded = await seed(ctx.request);
   await ctx.close();
 
   await shoot("light", desktop, "today", async (p) => {
@@ -118,6 +121,11 @@ try {
     await login(p);
     await p.goto("/tasks");
     await p.getByText("Call the plumber about the kitchen sink").first().waitFor();
+  });
+  await shoot("light", desktop, "notes", async (p) => {
+    await login(p);
+    await p.goto(`/notes/${seeded.gardenNoteId}?edit=1`);
+    await p.getByLabel("Note content").waitFor();
   });
   await shoot("dark", desktop, "memory", async (p) => {
     await login(p);

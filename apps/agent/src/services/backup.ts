@@ -228,16 +228,27 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
       db.run(`UPDATE tal_memories SET superseded_by = ? WHERE id = ?`, link.superseded_by, link.id);
     }
     for (const t of d.tasks) {
+      const taskStatus = pick(t.status, ["todo", "in_progress", "done"], "todo");
+      const importedCompletionVersion =
+        typeof t.completion_version === "number" && Number.isInteger(t.completion_version) && t.completion_version >= 0
+          ? t.completion_version
+          : taskStatus === "done"
+            ? 1
+            : 0;
       db.run(
-        `INSERT INTO tal_tasks (id, title, description, status, priority, due_at, project_id, created_at, updated_at, completed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO tal_tasks (id, title, description, status, priority, due_at, project_id, created_at, updated_at, completed_at, completion_version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET title = excluded.title, description = excluded.description, status = excluded.status,
            priority = excluded.priority, due_at = excluded.due_at, project_id = excluded.project_id, updated_at = excluded.updated_at,
-           completed_at = excluded.completed_at
+           completed_at = excluded.completed_at,
+           completion_version = CASE
+             WHEN excluded.status = 'done' AND tal_tasks.status != 'done' THEN max(tal_tasks.completion_version + 1, excluded.completion_version)
+             ELSE max(tal_tasks.completion_version, excluded.completion_version)
+           END
          WHERE excluded.updated_at > tal_tasks.updated_at`,
-        t.id, t.title, str(t.description), pick(t.status, ["todo", "in_progress", "done"], "todo"),
+        t.id, t.title, str(t.description), taskStatus,
         pick(t.priority, ["low", "medium", "high", "urgent"], "medium"), strOrNull(t.due_at),
-        projectExists(t.project_id) ? t.project_id : null, t.created_at, iso(t.updated_at), strOrNull(t.completed_at),
+        projectExists(t.project_id) ? t.project_id : null, t.created_at, iso(t.updated_at), strOrNull(t.completed_at), importedCompletionVersion,
       );
     }
     for (const n of d.notes) {

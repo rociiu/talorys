@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { evaluatePasswordStrength, GITHUB_URL, LANGUAGES, LIMIT_CEILINGS, type Limits, type MemoryHistorySettings, type Settings, TALORYS_VERSION } from "@talorys/shared";
 import { Download, ExternalLink, LogOut, Monitor, Moon, Sun, Upload } from "lucide-react";
-import { Badge, Button, Card, ConfirmDialog, ErrorNotice, Input, Label, PageHeader, Select, Spinner, Switch } from "../components/ui";
+import { Badge, Button, Card, ConfirmDialog, CopyCode, ErrorNotice, Input, Label, PageHeader, Select, Spinner, Switch } from "../components/ui";
 import { SemanticRecallCard } from "../components/SemanticRecallCard";
 import { ChatAlertsCard } from "../components/ChatAlertsCard";
 import { PushNotificationsCard } from "../components/PushNotificationsCard";
@@ -11,11 +11,11 @@ import { RemoteAccessCard } from "../components/RemoteAccessCard";
 import { McpServersCard } from "../components/McpServersCard";
 import { WebSearchCard } from "../components/WebSearchCard";
 import { UsageBreakdown, UsagePricingNote } from "../components/UsageBreakdown";
-import { keys, useApiMutation, useSessions, useSettings, useSystemInfo, useUpdateStatus, useUsage } from "../hooks/queries";
+import { keys, useApiMutation, useSessions, useSetTheme, useSettings, useSystemInfo, useUpdateStatus, useUsage } from "../hooks/queries";
 import { useSession } from "../hooks/session";
 import { useToast, errorMessage } from "../hooks/toast";
 import { api, ApiError } from "../lib/api";
-import { applyTheme } from "../lib/theme";
+import { themeCoordinator } from "../lib/themePersistence";
 import { cn, relativeTime } from "../lib/utils";
 import { applyLanguage, browserLanguage, type I18n, LANGUAGE_NAMES, type PlainMessageKey, useI18n } from "../lib/i18n";
 import { translateApiError, translatePasswordPolicy } from "../lib/i18n/errors";
@@ -110,7 +110,7 @@ function useSaveSettings() {
   return useApiMutation((patch: Patch) => api<{ settings: Settings }>("/settings", { method: "PATCH", body: patch }), {
     success: t("settings.saved"),
     onSuccess: (r, patch) => {
-      qc.setQueryData(keys.settings, r.settings);
+      qc.setQueryData(keys.settings, themeCoordinator.reconcileFetchedSettings(r.settings));
       if (patch.timezone !== undefined) {
         void qc.invalidateQueries({ queryKey: keys.tasks });
         void qc.invalidateQueries({ queryKey: keys.today });
@@ -124,6 +124,7 @@ function useSaveSettings() {
 
 function GeneralTab({ settings }: { settings: Settings }) {
   const save = useSaveSettings();
+  const setTheme = useSetTheme({ showSavedToast: true });
   const { t } = useI18n();
   const [name, setName] = useState(settings.agentName);
   const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [settings.timezone];
@@ -193,13 +194,13 @@ function GeneralTab({ settings }: { settings: Settings }) {
           ).map(([value, labelKey, Icon]) => (
             <button type="button"
               key={value}
+              aria-pressed={settings.theme === value}
               onClick={() => {
-                applyTheme(value);
-                save.mutate({ theme: value });
+                if (settings.theme !== value) setTheme.mutate(value);
               }}
               className={cn(
-                "flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium",
-                settings.theme === value ? "bg-surface shadow-sm" : "text-fg-muted",
+                "flex cursor-pointer items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors",
+                settings.theme === value ? "bg-surface text-fg shadow-sm" : "text-fg-muted hover:text-fg",
               )}
             >
               <Icon className="h-3.5 w-3.5" />
@@ -561,7 +562,7 @@ function SecurityTab() {
         </div>
       </Section>
       <p className="px-1 text-xs leading-5 text-fg-subtle">
-        {rich("settings.forgotPasswordHint", { command: <code className="rounded bg-muted px-1">npx create-talorys@latest reset-password</code> })}
+        {rich("settings.forgotPasswordHint", { command: <CopyCode>npx create-talorys@latest reset-password</CopyCode> })}
       </p>
       <RemoteAccessCard />
     </>
@@ -621,7 +622,9 @@ function AboutTab({ settings }: { settings: Settings }) {
         </a>
       </Row>
       <Row label={t("settings.update")} hint={t("settings.updateHint")}>
-        <code className="block rounded bg-muted px-2 py-1 text-right text-xs">npx create-talorys@latest update</code>
+        <div className="flex justify-end">
+          <CopyCode>npx create-talorys@latest update</CopyCode>
+        </div>
       </Row>
     </Section>
   );

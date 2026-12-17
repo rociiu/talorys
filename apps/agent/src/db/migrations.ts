@@ -529,6 +529,14 @@ export const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    version: 14,
+    name: "task completion version",
+    statements: [
+      `ALTER TABLE tal_tasks ADD COLUMN completion_version INTEGER NOT NULL DEFAULT 0`,
+      `UPDATE tal_tasks SET completion_version = 1 WHERE status = 'done' AND completion_version = 0`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

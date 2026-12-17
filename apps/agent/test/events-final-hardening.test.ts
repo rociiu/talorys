@@ -900,10 +900,10 @@ describe("P3 #11 — Migration 13 compatibility (fresh install, v12 -> v13 upgra
     await runInDurableObject(stub, async (agent: TalorysAgent) => {
       const db: Database = agent.services.db;
 
-      // 1. Fresh DO starts cleanly at LATEST_SCHEMA_VERSION (13) and re-run is idempotent
+      // 1. Fresh DO starts cleanly at LATEST_SCHEMA_VERSION (>= 13) and re-run is idempotent
       expect(schemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
-      expect(LATEST_SCHEMA_VERSION).toBe(13);
-      expect(migrate(db)).toBe(13);
+      expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(13);
+      expect(migrate(db)).toBe(LATEST_SCHEMA_VERSION);
 
       // 2. Simulate upgrading from a v12 (v0.3.0) database with pre-existing personal data
       const task = agent.services.tasks.create({ title: "Pre-upgrade task" });
@@ -919,9 +919,11 @@ describe("P3 #11 — Migration 13 compatibility (fresh install, v12 -> v13 upgra
       db.run(`UPDATE tal_schema SET version = 12 WHERE id = 1`);
       expect(schemaVersion(db)).toBe(12);
 
-      // Upgrade v12 -> v13
-      expect(migrate(db)).toBe(13);
+      // Upgrade v12 -> v13, then up to LATEST_SCHEMA_VERSION
+      expect(migrate(db, MIGRATIONS.filter((m) => m.version <= 13))).toBe(13);
       expect(schemaVersion(db)).toBe(13);
+      expect(migrate(db)).toBe(LATEST_SCHEMA_VERSION);
+      expect(schemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
 
       // Personal tasks, notes, and memories remain completely intact
       expect(agent.services.tasks.get(task.id)?.title).toBe("Pre-upgrade task");

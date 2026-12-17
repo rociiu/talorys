@@ -357,7 +357,8 @@ test.describe("Talorys owner experience", () => {
     await expect(nav).toBeVisible();
     await nav.getByRole("link", { name: "Tasks" }).click();
     await expect(page.getByRole("heading", { name: "Tasks", exact: true })).toBeVisible();
-    await nav.getByRole("link", { name: "Schedules" }).click();
+    await nav.getByRole("button", { name: "More" }).click();
+    await page.getByRole("dialog", { name: "More" }).getByRole("link", { name: "Automations" }).click();
     await expect(page.getByRole("heading", { name: "Automations", exact: true })).toBeVisible();
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width).toBeLessThanOrEqual(page.viewportSize()!.width);
