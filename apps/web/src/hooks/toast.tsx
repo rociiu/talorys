@@ -22,7 +22,7 @@ interface Toast {
   action?: ToastAction;
 }
 
-type PushToast = (message: string, toneOrOptions?: Toast["tone"] | ToastOptions) => void;
+export type PushToast = (message: string, toneOrOptions?: Toast["tone"] | ToastOptions) => void;
 
 const ToastContext = createContext<PushToast>(() => {});
 

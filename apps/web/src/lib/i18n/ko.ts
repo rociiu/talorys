@@ -144,6 +144,8 @@ export const ko = {
   "tasks.dueNone": "기한 없음",
   "tasks.clearDue": "지우기",
   "tasks.noMatches": "일치하는 할 일이 없습니다",
+  "tasks.addedHiddenBySearch": "할 일이 추가되었습니다 (현재 검색으로 숨겨짐)",
+  "tasks.clearSearch": "검색 지우기",
   "tasks.projectTasks": "이 프로젝트에 포함된 할 일입니다.",
   "tasks.filteredProject": "{name}의 할 일을 표시 중",
   "tasks.clearFilter": "필터 지우기",

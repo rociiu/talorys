@@ -148,6 +148,8 @@ export const pl = {
   "tasks.dueNone": "Bez terminu",
   "tasks.clearDue": "Wyczyść",
   "tasks.noMatches": "Brak pasujących zadań",
+  "tasks.addedHiddenBySearch": "Dodano zadanie (ukryte przez aktywne wyszukiwanie)",
+  "tasks.clearSearch": "Wyczyść wyszukiwanie",
   "tasks.projectTasks": "Zadania zgrupowane w tym projekcie.",
   "tasks.filteredProject": "Zadania w projekcie {name}",
   "tasks.clearFilter": "Wyczyść filtr",

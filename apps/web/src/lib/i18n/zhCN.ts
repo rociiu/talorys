@@ -144,6 +144,8 @@ export const zhCN = {
   "tasks.dueNone": "无日期",
   "tasks.clearDue": "清除",
   "tasks.noMatches": "没有匹配的任务",
+  "tasks.addedHiddenBySearch": "已添加任务（被当前搜索隐藏）",
+  "tasks.clearSearch": "清除搜索",
   "tasks.projectTasks": "此项目中分组的任务。",
   "tasks.filteredProject": "正在显示 {name} 中的任务",
   "tasks.clearFilter": "清除筛选条件",

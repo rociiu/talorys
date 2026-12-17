@@ -148,6 +148,8 @@ export const en = {
   "tasks.dueNone": "No date",
   "tasks.clearDue": "Clear",
   "tasks.noMatches": "No matching tasks",
+  "tasks.addedHiddenBySearch": "Task added (hidden by current search)",
+  "tasks.clearSearch": "Clear search",
   "tasks.projectTasks": "Tasks grouped in this project.",
   "tasks.filteredProject": "Showing tasks in {name}",
   "tasks.clearFilter": "Clear filter",

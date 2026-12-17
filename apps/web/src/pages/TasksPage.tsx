@@ -1,27 +1,25 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router";
-import { getZonedParts, zonedTimeToUtc, type Task, type TaskCategory, type TaskPriority } from "@talorys/shared";
-import { ArrowUpRight, CalendarDays, CheckCircle2, Circle, CircleDot, Flag, Plus, Search, X } from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
+import { TASK_PRIORITIES, type Task, type TaskCategory, type TaskPriority } from "@talorys/shared";
+import { ArrowUpRight, CalendarDays, CheckCircle2, ChevronDown, Circle, CircleDot, Flag, Plus, Search, X } from "lucide-react";
 import { TaskEditor } from "../components/TaskEditor";
 import { Badge, Button, EmptyState, ErrorNotice, Input, PageHeader, Select, Skeleton } from "../components/ui";
 import { taskDataKeys, useApiMutation, useProjects, useTask, useTaskCategory, useTimezone } from "../hooks/queries";
 import { useToast } from "../hooks/toast";
 import { api } from "../lib/api";
+import {
+  defaultDueForTab,
+  endOfLocalDay,
+  type QuickDue,
+  resolveQuickDueAt,
+  resolveTargetCategoryAfterQuickAdd,
+} from "../lib/taskQuickAdd";
 import { cn, formatDue } from "../lib/utils";
+import { createTaskCompletionUndo } from "../lib/undoTask";
 import { type MessageKey, useI18n } from "../lib/i18n";
 
-export function endOfLocalDay(tz: string, now = new Date()): string {
-  return endOfLocalDayOffset(tz, 0, now);
-}
-
-function endOfLocalDayOffset(tz: string, daysOffset: number, now = new Date()): string {
-  const p = getZonedParts(now, tz);
-  const next = new Date(Date.UTC(p.year, p.month - 1, p.day + 1 + daysOffset));
-  const nextMidnight = zonedTimeToUtc(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), 0, 0, tz);
-  return new Date(nextMidnight.getTime() - 1).toISOString();
-}
-
-type QuickDue = "today" | "tomorrow" | "none";
+export { endOfLocalDay };
 
 const PRIORITY_TONE: Record<TaskPriority, "neutral" | "accent" | "warning" | "danger"> = {
   low: "neutral",
@@ -56,28 +54,40 @@ const EMPTY_KEYS = {
   completed: "tasks.emptyCompleted",
 } as const satisfies Record<TaskCategory, MessageKey>;
 
-function defaultDueForTab(tab: TaskCategory): QuickDue {
-  if (tab === "today" || tab === "overdue") return "today";
-  if (tab === "upcoming") return "tomorrow";
-  return "none";
-}
-
 export default function TasksPage() {
   const i18n = useI18n();
   const { t } = i18n;
+  const qc = useQueryClient();
   const toast = useToast();
   const tz = useTimezone();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const projectId = searchParams.get("project");
+  const rawProjectId = searchParams.get("project");
   const tab = TABS.find((name) => name === searchParams.get("view")) ?? "today";
   const limit = tab === "completed" ? 200 : 500;
   const requestedPage = Number(searchParams.get("page"));
   const page = Number.isSafeInteger(requestedPage * limit) && Number.isInteger(requestedPage) ? Math.max(1, requestedPage) : 1;
   const offset = (page - 1) * limit;
-  const [quick, setQuick] = useState("");
-  const [quickDue, setQuickDue] = useState<QuickDue>(() => defaultDueForTab(tab));
-  const [quickPriority, setQuickPriority] = useState<TaskPriority>("medium");
-  const [quickFocused, setQuickFocused] = useState(false);
+
+  const projects = useProjects();
+  const project = projects.data?.find((p) => p.id === rawProjectId);
+  const projectMissing = !!rawProjectId && projects.isSuccess && !project;
+  const projectId = projectMissing ? null : rawProjectId;
+
+  // Recover cleanly if a URL references a deleted project.
+  useEffect(() => {
+    if (!projectMissing) return;
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("project");
+        next.delete("page");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [projectMissing, setSearchParams]);
+
   const urlQ = (searchParams.get("q") ?? "").trim();
   const [search, setSearch] = useState(urlQ);
   const [debouncedSearch, setDebouncedSearch] = useState(urlQ);
@@ -91,6 +101,21 @@ export default function TasksPage() {
       setDebouncedSearch(urlQ);
     }
   }, [urlQ]);
+
+  const clearSearch = useCallback(() => {
+    lastCommittedQ.current = "";
+    setSearch("");
+    setDebouncedSearch("");
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("q");
+        next.delete("page");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [setSearchParams]);
 
   useEffect(() => {
     const trimmed = search.trim();
@@ -120,16 +145,70 @@ export default function TasksPage() {
   const effectiveOffset = debouncedSearch !== urlQ ? 0 : offset;
   const { data, isLoading, error, refetch } = useTaskCategory(tab, projectId, limit, effectiveOffset, debouncedSearch);
   const editing = useTask(searchParams.get("task"));
-  const projects = useProjects();
-  const project = projects.data?.find((p) => p.id === projectId);
+
+  const quickInputRef = useRef<HTMLInputElement>(null);
+  const pendingQuickFocusRef = useRef(false);
+  const lastHandledFocusTokenRef = useRef<number | null>(null);
+  const [quick, setQuick] = useState("");
+  const [quickDue, setQuickDue] = useState<QuickDue>(() => defaultDueForTab(tab));
+  const [quickPriority, setQuickPriority] = useState<TaskPriority>("medium");
+  const [quickFocused, setQuickFocused] = useState(false);
 
   useEffect(() => {
     setQuickDue(defaultDueForTab(tab));
   }, [tab]);
 
+  // Explicitly coordinate focus requests (from ?new=1 links or Cmd+K New Task) even when
+  // already on /tasks or currently viewing the Completed tab where quick-add is hidden.
+  const focusToken = (location.state as { focusQuickAdd?: number } | null)?.focusQuickAdd ?? null;
+  const wantsQuickFocus = searchParams.get("new") === "1" || (focusToken !== null && focusToken !== lastHandledFocusTokenRef.current);
+
+  useEffect(() => {
+    if (!wantsQuickFocus) return;
+    if (focusToken !== null) lastHandledFocusTokenRef.current = focusToken;
+    pendingQuickFocusRef.current = true;
+    if (tab === "completed") {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("view", projectId ? "open" : "today");
+          next.delete("page");
+          next.delete("new");
+          return next;
+        },
+        { replace: true },
+      );
+    } else if (searchParams.get("new") === "1") {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete("new");
+          return next;
+        },
+        { replace: true },
+      );
+    }
+  }, [wantsQuickFocus, focusToken, tab, projectId, searchParams, setSearchParams]);
+
+  useEffect(() => {
+    if (!pendingQuickFocusRef.current || tab === "completed") return;
+    pendingQuickFocusRef.current = false;
+    let frame2 = 0;
+    const frame1 = requestAnimationFrame(() => {
+      frame2 = requestAnimationFrame(() => {
+        quickInputRef.current?.focus();
+        setQuickFocused(true);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(frame1);
+      cancelAnimationFrame(frame2);
+    };
+  }, [tab, wantsQuickFocus, focusToken]);
+
   const create = useApiMutation(
     (payload: { title: string; due: QuickDue; priority: TaskPriority }) => {
-      const due_at = payload.due === "today" ? endOfLocalDay(tz) : payload.due === "tomorrow" ? endOfLocalDayOffset(tz, 1) : null;
+      const due_at = resolveQuickDueAt(payload.due, tz);
       return api("/tasks", { method: "POST", body: { title: payload.title, due_at, priority: payload.priority, project_id: projectId } });
     },
     {
@@ -137,9 +216,20 @@ export default function TasksPage() {
       onSuccess: (_res, payload) => {
         setQuick("");
         setQuickPriority("medium");
-        if (tab === "overdue" && payload.due === "today") changeTab("today");
-        else if (tab === "today" && payload.due === "tomorrow") changeTab("upcoming");
-        else if (tab === "upcoming" && payload.due === "none") changeTab("unscheduled");
+        const targetTab = resolveTargetCategoryAfterQuickAdd(tab, payload.due);
+        if (targetTab !== tab || page > 1) {
+          setSearchParams((prev) => {
+            const next = new URLSearchParams(prev);
+            next.set("view", targetTab);
+            next.delete("page");
+            return next;
+          });
+        }
+        if (debouncedSearch && !payload.title.toLowerCase().includes(debouncedSearch.toLowerCase())) {
+          toast(t("tasks.addedHiddenBySearch"), {
+            action: { label: t("tasks.clearSearch"), onClick: clearSearch },
+          });
+        }
       },
     },
   );
@@ -152,21 +242,19 @@ export default function TasksPage() {
           toast(t("today.completed"), {
             action: {
               label: t("common.undo"),
-              onClick: () => undoToggle.mutate({ id: task.id, status: task.status === "in_progress" ? "in_progress" : "todo" }),
+              onClick: createTaskCompletionUndo(qc, toast, task),
             },
           });
         }
       },
     },
   );
-  const undoToggle = useApiMutation(
-    ({ id, status }: { id: string; status: Task["status"] }) => api(`/tasks/${id}`, { method: "PATCH", body: { status } }),
-    { invalidate: taskDataKeys },
-  );
 
   function submitQuick(e: FormEvent) {
     e.preventDefault();
-    if (quick.trim()) create.mutate({ title: quick.trim(), due: quickDue, priority: quickPriority });
+    if (create.isPending) return;
+    const trimmed = quick.trim();
+    if (trimmed) create.mutate({ title: trimmed, due: quickDue, priority: quickPriority });
   }
 
   function openTask(task: Task) {
@@ -255,14 +343,14 @@ export default function TasksPage() {
         >
           <div className="flex gap-2">
             <Input
+              ref={quickInputRef}
               value={quick}
               onChange={(e) => setQuick(e.target.value)}
               placeholder={quickDue === "today" ? t("tasks.addForToday") : t("tasks.addOne")}
               maxLength={300}
               aria-label={t("tasks.newTitle")}
-              autoFocus={searchParams.get("new") === "1"}
             />
-            <Button type="submit" loading={create.isPending} disabled={!quick.trim()} aria-label={t("tasks.addTask")}>
+            <Button type="submit" loading={create.isPending} disabled={!quick.trim() || create.isPending} aria-label={t("tasks.addTask")}>
               <Plus className="h-4 w-4" /><span className="hidden sm:inline">{t("tasks.add")}</span>
             </Button>
           </div>
@@ -289,22 +377,43 @@ export default function TasksPage() {
                   {t(labelKey)}
                 </button>
               ))}
-              <button
-                type="button"
-                onClick={() => setQuickPriority((p) => (p === "medium" ? "high" : p === "high" ? "urgent" : "medium"))}
-                aria-pressed={quickPriority !== "medium"}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 font-medium transition-colors",
-                  quickPriority === "urgent"
-                    ? "border-danger/40 bg-danger-soft text-danger"
-                    : quickPriority === "high"
-                      ? "border-warning/40 bg-warning/15 text-warning"
-                      : "border-border bg-surface text-fg-muted hover:bg-subtle",
-                )}
-              >
-                <Flag className="h-3 w-3" aria-hidden />
-                {t(PRIORITY_KEYS[quickPriority])}
-              </button>
+              <div className="relative inline-flex items-center">
+                <Flag
+                  className={cn(
+                    "pointer-events-none absolute left-2.5 h-3 w-3",
+                    quickPriority === "urgent"
+                      ? "text-danger"
+                      : quickPriority === "high"
+                        ? "text-warning"
+                        : quickPriority === "low"
+                          ? "text-fg-subtle"
+                          : "text-fg-muted",
+                  )}
+                  aria-hidden
+                />
+                <select
+                  value={quickPriority}
+                  onChange={(e) => setQuickPriority(e.target.value as TaskPriority)}
+                  aria-label={t("tasks.fieldPriority")}
+                  className={cn(
+                    "cursor-pointer appearance-none rounded-full border py-1 pl-7 pr-6 text-xs font-medium transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20",
+                    quickPriority === "urgent"
+                      ? "border-danger/40 bg-danger-soft text-danger"
+                      : quickPriority === "high"
+                        ? "border-warning/40 bg-warning/15 text-warning"
+                        : quickPriority === "low"
+                          ? "border-border bg-subtle text-fg-subtle"
+                          : "border-border bg-surface text-fg-muted hover:bg-subtle",
+                  )}
+                >
+                  {TASK_PRIORITIES.map((p) => (
+                    <option key={p} value={p}>
+                      {t(PRIORITY_KEYS[p])}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2 h-3 w-3 text-fg-subtle" aria-hidden />
+              </div>
             </div>
           )}
         </form>
@@ -324,8 +433,8 @@ export default function TasksPage() {
             {search && (
               <button
                 type="button"
-                onClick={() => setSearch("")}
-                aria-label={t("common.dismiss")}
+                onClick={clearSearch}
+                aria-label={t("tasks.clearSearch")}
                 className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-fg-subtle hover:text-fg"
               >
                 <X className="h-3.5 w-3.5" />
