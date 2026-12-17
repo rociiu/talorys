@@ -146,6 +146,8 @@ export const zhCN = {
   "tasks.noMatches": "没有匹配的任务",
   "tasks.addedHiddenBySearch": "已添加任务（被当前搜索隐藏）",
   "tasks.clearSearch": "清除搜索",
+  "tasks.undoStale": "任务已被更新，已跳过撤销。",
+  "tasks.undoDeleted": "任务已被删除。",
   "tasks.projectTasks": "此项目中分组的任务。",
   "tasks.filteredProject": "正在显示 {name} 中的任务",
   "tasks.clearFilter": "清除筛选条件",

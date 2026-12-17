@@ -234,15 +234,19 @@ export default function TasksPage() {
     },
   );
   const toggle = useApiMutation(
-    (task: Task) => api(`/tasks/${task.id}`, { method: "PATCH", body: { status: task.status === "done" ? "todo" : "done" } }),
+    (task: Task) => api<{ task: Task }>(`/tasks/${task.id}`, { method: "PATCH", body: { status: task.status === "done" ? "todo" : "done" } }),
     {
       invalidate: taskDataKeys,
-      onSuccess: (_res, task) => {
-        if (task.status !== "done") {
+      onSuccess: (res, task) => {
+        if (task.status !== "done" && res.task.completion_version >= 1) {
           toast(t("today.completed"), {
             action: {
               label: t("common.undo"),
-              onClick: createTaskCompletionUndo(qc, toast, task),
+              onClick: createTaskCompletionUndo(qc, toast, {
+                id: task.id,
+                previousStatus: task.status,
+                completionVersion: res.task.completion_version,
+              }),
             },
           });
         }

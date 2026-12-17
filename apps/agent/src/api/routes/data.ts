@@ -13,6 +13,7 @@ import {
   taskCategoryQuerySchema,
   taskCreateSchema,
   taskListQuerySchema,
+  taskUndoCompleteSchema,
   taskUpdateSchema,
 } from "@talorys/shared";
 import { Hono } from "hono";
@@ -67,6 +68,13 @@ dataRoutes.patch("/tasks/:id", async (c) => {
   const patch = await body(c, taskUpdateSchema);
   assertProject(c, patch.project_id);
   return c.json({ task: c.env.agent.services.tasks.update(c.req.param("id"), patch) });
+});
+
+dataRoutes.post("/tasks/:id/undo-complete", async (c) => {
+  const taskId = c.req.param("id").trim();
+  if (!taskId || taskId.length > 64) throw new ValidationError("Invalid task ID.");
+  const input = await body(c, taskUndoCompleteSchema);
+  return c.json({ task: c.env.agent.services.tasks.undoComplete(taskId, input.previous_status, input.completion_version) });
 });
 
 dataRoutes.delete("/tasks/:id", (c) => {

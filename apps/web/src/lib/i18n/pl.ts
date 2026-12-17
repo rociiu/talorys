@@ -150,6 +150,8 @@ export const pl = {
   "tasks.noMatches": "Brak pasujących zadań",
   "tasks.addedHiddenBySearch": "Dodano zadanie (ukryte przez aktywne wyszukiwanie)",
   "tasks.clearSearch": "Wyczyść wyszukiwanie",
+  "tasks.undoStale": "Zadanie zostało już zmienione, więc cofnięcie zostało pominięte.",
+  "tasks.undoDeleted": "Zadanie zostało już usunięte.",
   "tasks.projectTasks": "Zadania zgrupowane w tym projekcie.",
   "tasks.filteredProject": "Zadania w projekcie {name}",
   "tasks.clearFilter": "Wyczyść filtr",

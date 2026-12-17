@@ -31,12 +31,20 @@ export default function TodayPage() {
   const [editing, setEditing] = useState<Task | null>(null);
   const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>(() => readDismissedSuggestions());
   const toggle = useApiMutation(
-    (task: Task) => api(`/tasks/${task.id}`, { method: "PATCH", body: { status: "done" } }),
+    (task: Task) => api<{ task: Task }>(`/tasks/${task.id}`, { method: "PATCH", body: { status: "done" } }),
     {
       invalidate: taskDataKeys,
-      onSuccess: (_res, task) => {
+      onSuccess: (res, task) => {
+        if (task.status === "done" || res.task.completion_version < 1) return;
         toast(t("today.completed"), {
-          action: { label: t("common.undo"), onClick: createTaskCompletionUndo(qc, toast, task) },
+          action: {
+            label: t("common.undo"),
+            onClick: createTaskCompletionUndo(qc, toast, {
+              id: task.id,
+              previousStatus: task.status,
+              completionVersion: res.task.completion_version,
+            }),
+          },
         });
       },
     },

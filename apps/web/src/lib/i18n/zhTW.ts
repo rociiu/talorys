@@ -146,6 +146,8 @@ export const zhTW = {
   "tasks.noMatches": "沒有符合的任務",
   "tasks.addedHiddenBySearch": "已新增任務（受目前搜尋條件隱藏）",
   "tasks.clearSearch": "清除搜尋",
+  "tasks.undoStale": "任務已被更新，已略過復原。",
+  "tasks.undoDeleted": "任務已被刪除。",
   "tasks.projectTasks": "此專案中分組的任務。",
   "tasks.filteredProject": "正在顯示 {name} 中的任務",
   "tasks.clearFilter": "清除篩選條件",

@@ -150,6 +150,8 @@ export const en = {
   "tasks.noMatches": "No matching tasks",
   "tasks.addedHiddenBySearch": "Task added (hidden by current search)",
   "tasks.clearSearch": "Clear search",
+  "tasks.undoStale": "Task was already updated, so undo was skipped.",
+  "tasks.undoDeleted": "Task was already deleted.",
   "tasks.projectTasks": "Tasks grouped in this project.",
   "tasks.filteredProject": "Showing tasks in {name}",
   "tasks.clearFilter": "Clear filter",

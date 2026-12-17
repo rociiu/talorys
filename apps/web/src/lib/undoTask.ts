@@ -1,25 +1,24 @@
 import type { QueryClient } from "@tanstack/react-query";
-import type { Task } from "@talorys/shared";
+import type { Task, TaskReopenStatus } from "@talorys/shared";
 import { taskDataKeys } from "../hooks/queries";
-import type { PushToast } from "../hooks/toast";
-import { errorMessage } from "../hooks/toast";
-import { api } from "./api";
+import { errorMessage, type PushToast } from "../hooks/toast";
+import { ApiError, api } from "./api";
 import { i18nNow } from "./i18n";
 
+export interface TaskCompletionUndoTarget {
+  id: string;
+  previousStatus: TaskReopenStatus;
+  completionVersion: number;
+}
+
 /**
- * Creates a one-shot, navigation-safe Undo handler for a task completion toast.
+ * Creates a one-shot, navigation-safe Undo handler for a specific task completion operation.
  *
- * Runs directly against the API and global QueryClient so clicking Undo still
- * works if the user navigated away from Today/Tasks before clicking it.
- * Before reverting, checks the server's current task status so a newer manual
- * edit is never overwritten.
+ * Uses the atomic conditional backend endpoint `POST /tasks/:id/undo-complete` bound to
+ * the exact `completion_version` returned when the task was completed, preventing stale
+ * Undo actions or TOCTOU races from overwriting newer task state.
  */
-export function createTaskCompletionUndo(
-  qc: QueryClient,
-  pushToast: PushToast,
-  task: Pick<Task, "id" | "status">,
-): () => void {
-  const previousStatus: Task["status"] = task.status === "in_progress" ? "in_progress" : "todo";
+export function createTaskCompletionUndo(qc: QueryClient, pushToast: PushToast, target: TaskCompletionUndoTarget): () => void {
   let triggered = false;
 
   return () => {
@@ -27,17 +26,20 @@ export function createTaskCompletionUndo(
     triggered = true;
     void (async () => {
       try {
-        const { task: latest } = await api<{ task: Task }>(`/tasks/${encodeURIComponent(task.id)}`);
-        if (latest.status !== "done") {
-          await Promise.all(taskDataKeys.map((key) => qc.invalidateQueries({ queryKey: [...key] })));
-          return;
-        }
-        await api<{ task: Task }>(`/tasks/${encodeURIComponent(task.id)}`, {
-          method: "PATCH",
-          body: { status: previousStatus },
+        await api<{ task: Task }>(`/tasks/${encodeURIComponent(target.id)}/undo-complete`, {
+          method: "POST",
+          body: {
+            previous_status: target.previousStatus,
+            completion_version: target.completionVersion,
+          },
         });
         await Promise.all(taskDataKeys.map((key) => qc.invalidateQueries({ queryKey: [...key] })));
       } catch (error) {
+        if (error instanceof ApiError && (error.code === "CONFLICT" || error.code === "NOT_FOUND")) {
+          await Promise.all(taskDataKeys.map((key) => qc.invalidateQueries({ queryKey: [...key] })));
+          pushToast(i18nNow().t(error.code === "NOT_FOUND" ? "tasks.undoDeleted" : "tasks.undoStale"));
+          return;
+        }
         pushToast(errorMessage(error, i18nNow().t("common.somethingWentWrong")), "error");
       }
     })();
