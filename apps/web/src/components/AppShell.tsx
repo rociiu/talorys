@@ -12,9 +12,11 @@ import {
   type LucideIcon,
   MessageSquare,
   NotebookPen,
+  Search,
   Settings,
   Webhook,
 } from "lucide-react";
+import { CommandPalette } from "./CommandPalette";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Logo } from "./Logo";
 import { NotificationCenter } from "./NotificationCenter";
@@ -61,7 +63,18 @@ export function AppShell() {
   const notifications = useNotifications();
   const [notifOpen, setNotifOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   useKeyboardOpenFlag();
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   const location = useLocation();
   const navigate = useNavigate();
   // A clicked notification asks this window to open the conversation it is about.
@@ -111,6 +124,17 @@ export function AppShell() {
             <span className="truncate text-[15px] font-semibold tracking-tight">{agentName}</span>
           </div>
           {bell}
+        </div>
+        <div className="px-3 pb-2">
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-fg-subtle transition-colors hover:border-border-strong hover:text-fg"
+          >
+            <Search className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span className="flex-1 truncate text-left">{t("command.trigger")}</span>
+            <kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px]">⌘K</kbd>
+          </button>
         </div>
         <nav className="scrollbar-thin flex-1 overflow-y-auto px-3 py-2" aria-label={t("nav.main")}>
           {SIDEBAR_GROUPS.map((group, idx) => {
@@ -175,6 +199,14 @@ export function AppShell() {
             <span className="font-semibold tracking-tight">{agentName}</span>
           </div>
           <div className="flex items-center">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="cursor-pointer rounded-lg p-2 text-fg-muted hover:bg-muted hover:text-fg"
+              aria-label={t("command.trigger")}
+            >
+              <Search className="h-[18px] w-[18px]" />
+            </button>
             {bell}
             <NavLink to="/settings" className="rounded-lg p-2 text-fg-muted hover:bg-muted" aria-label={t("nav.settings")}>
               <Settings className="h-[18px] w-[18px]" />
@@ -270,6 +302,7 @@ export function AppShell() {
         </div>
       </Drawer>
 
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       <NotificationCenter open={notifOpen} onClose={() => setNotifOpen(false)} />
     </div>
   );
