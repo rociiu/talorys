@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { MEMORY_CATEGORIES, type Memory, type MemoryCategory, type MemoryReview, type MemoryReviewAction } from "@talorys/shared";
 import { Archive, ArchiveRestore, Brain, Clock, GitCompare, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
-import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, Label, PageHeader, Select, Spinner, Textarea } from "../components/ui";
+import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, Label, PageHeader, Select, Skeleton, Spinner, Textarea } from "../components/ui";
 import { type MemoryStatusFilter, useApiMutation, useMemories, useMemoryHistory, useMemoryReviews } from "../hooks/queries";
 import { useToast } from "../hooks/toast";
 import { api } from "../lib/api";
@@ -112,12 +112,18 @@ export default function MemoryPage() {
               aria-selected={filter === f.value}
               onClick={() => setFilter(f.value)}
               className={cn(
-                "flex-1 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium",
-                filter === f.value ? "bg-surface shadow-sm" : "text-fg-muted hover:text-fg",
+                "flex-1 cursor-pointer whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                filter === f.value ? "bg-surface text-fg shadow-sm" : "text-fg-muted hover:text-fg",
               )}
             >
               {t(f.label)}
-              {count ? <span className="ml-1 text-fg-subtle">{count}</span> : null}
+              {count ? (
+                f.value === "review" ? (
+                  <span className="ml-1.5 inline-flex items-center rounded-full bg-warning/20 px-1.5 py-0.5 text-[10px] font-semibold text-warning">{count}</span>
+                ) : (
+                  <span className="ml-1 text-fg-subtle">{count}</span>
+                )
+              ) : null}
             </button>
           );
         })}
@@ -132,8 +138,14 @@ export default function MemoryPage() {
       {error ? (
         <ErrorNotice error={error} onRetry={() => void refetch()} />
       ) : isLoading ? (
-        <div className="flex justify-center py-16">
-          <Spinner />
+        <div className="space-y-3" role="status" aria-label={t("common.loading")}>
+          <Skeleton className="h-3.5 w-24" />
+          <div className="space-y-2 rounded-xl border border-border bg-surface p-4">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-5/6" />
+            <Skeleton className="h-10 w-3/4" />
+          </div>
+          <span className="sr-only">{t("common.loading")}</span>
         </div>
       ) : grouped.length === 0 ? (
         filter === "review" && reviewList.length > 0 ? null : (
@@ -162,13 +174,17 @@ export default function MemoryPage() {
               </h2>
               <ul className="divide-y divide-border rounded-xl border border-border bg-surface">
                 {items.map((m) => (
-                  <li key={m.id} className="group flex items-start gap-3 px-4 py-3">
+                  <li key={m.id} className="group flex items-start gap-3 px-4 py-3 transition-colors hover:bg-subtle/60">
                     <div className="min-w-0 flex-1">
-                      <p className={cn("text-[15px] leading-6", m.status === "historical" && "text-fg-muted")}>
+                      <button
+                        type="button"
+                        onClick={() => setEditing(m)}
+                        className={cn("block max-w-full cursor-pointer text-left text-[15px] leading-6 hover:text-accent", m.status === "historical" && "text-fg-muted")}
+                      >
                         {m.content}
                         {m.status === "historical" && <Badge className="ml-2 align-middle">{t("memory.past")}</Badge>}
                         {m.status === "uncertain" && <Badge tone="warning" className="ml-2 align-middle">{t("memory.unsure")}</Badge>}
-                      </p>
+                      </button>
                       <p className="mt-0.5 text-xs text-fg-subtle">
                         {sourceLabel(t, m)} · {relativeTime(m.updated_at, i18n)}
                         {m.valid_from && ` · ${t("memory.since", { date: m.valid_from })}`}
@@ -176,14 +192,14 @@ export default function MemoryPage() {
                         {m.superseded_by && (
                           <>
                             {" · "}
-                            <button type="button" className="text-accent hover:underline" onClick={() => setHistoryOf(m)}>
+                            <button type="button" className="cursor-pointer text-accent hover:underline" onClick={() => setHistoryOf(m)}>
                               {t("memory.replacedByNewer")}
                             </button>
                           </>
                         )}
                       </p>
                     </div>
-                    <div className="flex shrink-0 gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
+                    <div className="flex shrink-0 items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
                       <Button variant="ghost" size="icon" onClick={() => setHistoryOf(m)} aria-label={t("memory.history")} title={t("memory.historyShort")}>
                         <Clock className="h-4 w-4" />
                       </Button>
@@ -204,7 +220,8 @@ export default function MemoryPage() {
                       <Button variant="ghost" size="icon" onClick={() => setEditing(m)} aria-label={t("memory.edit")} title={t("memory.editShort")}>
                         <Pencil className="h-4 w-4" />
                       </Button>
-                      <Button variant="ghost" size="icon" onClick={() => setDeleting(m)} aria-label={t("memory.delete")} title={t("common.delete")}>
+                      <span className="mx-0.5 hidden h-4 w-px bg-border sm:block" aria-hidden />
+                      <Button variant="ghost" size="icon" className="hover:text-danger" onClick={() => setDeleting(m)} aria-label={t("memory.delete")} title={t("common.delete")}>
                         <Trash2 className="h-4 w-4" />
                       </Button>
                     </div>
@@ -345,19 +362,39 @@ function CorrectDialog({ memory, onClose }: { memory: Memory | null; onClose: ()
           <Button variant="ghost" onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button onClick={() => save.mutate(undefined)} loading={save.isPending} disabled={!content.trim() || content.trim() === memory?.content}>
+          <Button type="submit" form="memory-correct-form" loading={save.isPending} disabled={!content.trim() || content.trim() === memory?.content}>
             {t("memory.saveNewVersion")}
           </Button>
         </>
       }
     >
-      <div className="space-y-3">
+      <form
+        id="memory-correct-form"
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (content.trim() && content.trim() !== memory?.content && !save.isPending) save.mutate(undefined);
+        }}
+      >
         <p className="text-sm text-fg-muted">{t("memory.correctExplain", { content: memory?.content ?? "" })}</p>
         <div>
           <Label htmlFor="memory-correct">{t("memory.whatIsTrueNow")}</Label>
-          <Textarea id="memory-correct" rows={3} value={content} onChange={(e) => setContent(e.target.value)} maxLength={2000} autoFocus />
+          <Textarea
+            id="memory-correct"
+            rows={3}
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && content.trim() && content.trim() !== memory?.content && !save.isPending) {
+                e.preventDefault();
+                save.mutate(undefined);
+              }
+            }}
+            maxLength={2000}
+            autoFocus
+          />
         </div>
-      </div>
+      </form>
     </Dialog>
   );
 }
@@ -399,16 +436,37 @@ function MemoryEditor({ memory, onClose }: { memory: Memory | "new" | null; onCl
           <Button variant="ghost" onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button onClick={() => save.mutate(undefined)} loading={save.isPending} disabled={!content.trim()}>
+          <Button type="submit" form="memory-editor-form" loading={save.isPending} disabled={!content.trim()}>
             {t("common.save")}
           </Button>
         </>
       }
     >
-      <div className="space-y-4">
+      <form
+        id="memory-editor-form"
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (content.trim() && !save.isPending) save.mutate(undefined);
+        }}
+      >
         <div>
           <Label htmlFor="memory-content">{t("memory.whatToRemember")}</Label>
-          <Textarea id="memory-content" rows={3} value={content} onChange={(e) => setContent(e.target.value)} maxLength={2000} autoFocus placeholder={t("memory.contentPlaceholder")} />
+          <Textarea
+            id="memory-content"
+            rows={3}
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && content.trim() && !save.isPending) {
+                e.preventDefault();
+                save.mutate(undefined);
+              }
+            }}
+            maxLength={2000}
+            autoFocus
+            placeholder={t("memory.contentPlaceholder")}
+          />
           {memory !== "new" && memory && <p className="mt-1 text-xs text-fg-subtle">{t("memory.editHint")}</p>}
         </div>
         <div>
@@ -422,7 +480,7 @@ function MemoryEditor({ memory, onClose }: { memory: Memory | "new" | null; onCl
           </Select>
         </div>
         <Badge tone="accent">{t("memory.storedOnlyInCloudflare")}</Badge>
-      </div>
+      </form>
     </Dialog>
   );
 }
