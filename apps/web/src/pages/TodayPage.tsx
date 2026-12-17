@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { getZonedParts, type Task, type TodayEventsSummary, type TodayProject, type TodaySuggestion } from "@talorys/shared";
 import { AlarmClock, ArrowRight, ArrowUpRight, CalendarDays, CheckCircle2, ChevronRight, Circle, CircleDot, Flag, FolderKanban, Lightbulb, MessageSquare, Plus, Webhook, X } from "lucide-react";
 import { OnboardingCard } from "../components/OnboardingCard";
@@ -9,6 +10,8 @@ import { Badge, ErrorNotice, Skeleton } from "../components/ui";
 import { taskDataKeys, useApiMutation, useSettings, useToday } from "../hooks/queries";
 import { useToast } from "../hooks/toast";
 import { api } from "../lib/api";
+import { readDismissedSuggestions, recordDismissedSuggestion, suggestionIdentity } from "../lib/todaySuggestion";
+import { createTaskCompletionUndo } from "../lib/undoTask";
 import { cn, formatDue, formatDateTime, relativeTime } from "../lib/utils";
 import { useI18n } from "../lib/i18n";
 
@@ -18,44 +21,22 @@ export function greetingKey(hour: number): "today.goodMorning" | "today.goodAfte
   return "today.goodEvening";
 }
 
-const SUGGESTION_DISMISSED_KEY = "talorys.today.suggestion.dismissed";
-
-function isOnboardingDismissed(): boolean {
-  try {
-    return localStorage.getItem("talorys.onboarding.v1.dismissed") === "1";
-  } catch {
-    return true;
-  }
-}
-
-function isSuggestionDismissed(): boolean {
-  try {
-    return sessionStorage.getItem(SUGGESTION_DISMISSED_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
 export default function TodayPage() {
   const i18n = useI18n();
   const { t } = i18n;
+  const qc = useQueryClient();
   const toast = useToast();
   const today = useToday();
   const settings = useSettings();
   const [editing, setEditing] = useState<Task | null>(null);
-  const [onboardingDone, setOnboardingDone] = useState(isOnboardingDismissed);
-  const [suggestionVisible, setSuggestionVisible] = useState(() => !isSuggestionDismissed());
-  const restore = useApiMutation(
-    (task: Task) => api(`/tasks/${task.id}`, { method: "PATCH", body: { status: task.status === "in_progress" ? "in_progress" : "todo" } }),
-    { invalidate: taskDataKeys },
-  );
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>(() => readDismissedSuggestions());
   const toggle = useApiMutation(
     (task: Task) => api(`/tasks/${task.id}`, { method: "PATCH", body: { status: "done" } }),
     {
       invalidate: taskDataKeys,
       onSuccess: (_res, task) => {
         toast(t("today.completed"), {
-          action: { label: t("common.undo"), onClick: () => restore.mutate(task) },
+          action: { label: t("common.undo"), onClick: createTaskCompletionUndo(qc, toast, task) },
         });
       },
     },
@@ -68,12 +49,15 @@ export default function TodayPage() {
   const overdueOutsideFocus = (data?.tasks.overdue ?? []).filter((task) => !focusIds.has(task.id));
   const todayOutsideFocus = (data?.tasks.today ?? []).filter((task) => !focusIds.has(task.id));
   const hasExtraSchedule = overdueOutsideFocus.length > 0 || todayOutsideFocus.length > 0;
+  const suggestionId = data?.suggestion ? suggestionIdentity(data.suggestion) : null;
+  const suggestionVisible = !!suggestionId && !dismissedSuggestions.includes(suggestionId);
 
   const dismissSuggestion = () => {
-    try {
-      sessionStorage.setItem(SUGGESTION_DISMISSED_KEY, "1");
-    } catch {}
-    setSuggestionVisible(false);
+    if (!suggestionId) return;
+    setDismissedSuggestions((prev) => {
+      const stored = recordDismissedSuggestion(suggestionId);
+      return stored.includes(suggestionId) ? stored : [...prev, suggestionId];
+    });
   };
 
   return (
@@ -102,8 +86,8 @@ export default function TodayPage() {
         <TodayLoading />
       ) : (
         <div className="space-y-6 animate-fade-in">
-          <OnboardingCard onDismiss={() => setOnboardingDone(true)} />
-          {onboardingDone && data.suggestion && suggestionVisible && <SuggestionCard suggestion={data.suggestion} onDismiss={dismissSuggestion} />}
+          <OnboardingCard />
+          {data.suggestion && suggestionVisible && <SuggestionCard suggestion={data.suggestion} onDismiss={dismissSuggestion} />}
 
           <section aria-label={t("today.overview")} className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <SummaryCard to="/tasks?view=overdue" value={data.counts.overdue} label={t("today.overdue")} tone={data.counts.overdue ? "danger" : undefined} />
