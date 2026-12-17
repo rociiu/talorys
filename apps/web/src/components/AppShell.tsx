@@ -1,9 +1,24 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
-import { Bell, Brain, CalendarClock, CheckSquare, House, LogOut, type LucideIcon, MessageSquare, NotebookPen, Settings, Webhook } from "lucide-react";
+import {
+  Bell,
+  Brain,
+  CalendarClock,
+  CheckSquare,
+  FolderKanban,
+  House,
+  LayoutGrid,
+  LogOut,
+  type LucideIcon,
+  MessageSquare,
+  NotebookPen,
+  Settings,
+  Webhook,
+} from "lucide-react";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Logo } from "./Logo";
 import { NotificationCenter } from "./NotificationCenter";
+import { Drawer } from "./ui";
 import { useKeyboardOpenFlag } from "../hooks/keyboard";
 import { usePageTitle } from "../hooks/pageTitle";
 import { useSession } from "../hooks/session";
@@ -13,14 +28,30 @@ import { type MessageKey, useI18n } from "../lib/i18n";
 
 type NavKey = Extract<MessageKey, `nav.${string}`>;
 
-const NAV: readonly { to: string; label: NavKey; mobileLabel?: NavKey; icon: LucideIcon; desktopOnly?: boolean }[] = [
-  { to: "/today", label: "nav.today", icon: House },
-  { to: "/chat", label: "nav.chat", icon: MessageSquare },
-  { to: "/tasks", label: "nav.tasks", icon: CheckSquare },
-  { to: "/memory", label: "nav.memory", icon: Brain },
-  { to: "/notes", label: "nav.notes", icon: NotebookPen },
-  { to: "/automations", label: "nav.automations", mobileLabel: "nav.automationsShort", icon: CalendarClock },
-  { to: "/events", label: "nav.events", icon: Webhook, desktopOnly: true },
+interface NavItem {
+  to: string;
+  label: NavKey;
+  mobileLabel?: NavKey;
+  icon: LucideIcon;
+  group?: "primary" | "workspace" | "automate";
+  mobilePrimary?: boolean;
+}
+
+const NAV: readonly NavItem[] = [
+  { to: "/today", label: "nav.today", icon: House, group: "primary", mobilePrimary: true },
+  { to: "/chat", label: "nav.chat", icon: MessageSquare, group: "primary", mobilePrimary: true },
+  { to: "/tasks", label: "nav.tasks", icon: CheckSquare, group: "workspace", mobilePrimary: true },
+  { to: "/projects", label: "nav.projects", icon: FolderKanban, group: "workspace" },
+  { to: "/notes", label: "nav.notes", icon: NotebookPen, group: "workspace", mobilePrimary: true },
+  { to: "/memory", label: "nav.memory", icon: Brain, group: "automate" },
+  { to: "/automations", label: "nav.automations", mobileLabel: "nav.automationsShort", icon: CalendarClock, group: "automate" },
+  { to: "/events", label: "nav.events", icon: Webhook, group: "automate" },
+];
+
+const SIDEBAR_GROUPS: readonly { id: NonNullable<NavItem["group"]>; title?: NavKey }[] = [
+  { id: "primary" },
+  { id: "workspace", title: "nav.groupWorkspace" },
+  { id: "automate", title: "nav.groupAutomate" },
 ];
 
 export function AppShell() {
@@ -29,6 +60,7 @@ export function AppShell() {
   const settings = useSettings();
   const notifications = useNotifications();
   const [notifOpen, setNotifOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   useKeyboardOpenFlag();
   const location = useLocation();
   const navigate = useNavigate();
@@ -48,10 +80,16 @@ export function AppShell() {
   const section = location.pathname.startsWith("/settings") ? "nav.settings" : NAV.find((n) => location.pathname.startsWith(n.to))?.label;
   usePageTitle(isChat || !section ? null : t(section));
 
+  const mobilePrimaryItems = NAV.filter((item) => item.mobilePrimary);
+  const mobileMoreItems = NAV.filter((item) => !item.mobilePrimary);
+  const moreActive =
+    mobileMoreItems.some((item) => location.pathname.startsWith(item.to)) || location.pathname.startsWith("/settings");
+
   const bell = (
-    <button type="button"
+    <button
+      type="button"
       onClick={() => setNotifOpen(true)}
-      className="relative rounded-lg p-2 text-fg-muted transition-colors hover:bg-muted hover:text-fg"
+      className="relative cursor-pointer rounded-lg p-2 text-fg-muted transition-colors hover:bg-muted hover:text-fg"
       aria-label={unread ? t("notifications.titleUnread", { count: unread }) : t("notifications.title")}
     >
       <Bell className="h-[18px] w-[18px]" />
@@ -74,22 +112,36 @@ export function AppShell() {
           </div>
           {bell}
         </div>
-        <nav className="flex-1 space-y-0.5 px-3 py-2" aria-label={t("nav.main")}>
-          {NAV.map(({ to, label, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              className={({ isActive }) =>
-                cn(
-                  "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-                  isActive ? "bg-surface text-fg shadow-sm ring-1 ring-border" : "text-fg-muted hover:bg-muted hover:text-fg",
-                )
-              }
-            >
-              <Icon className="h-4 w-4" />
-              {t(label)}
-            </NavLink>
-          ))}
+        <nav className="scrollbar-thin flex-1 overflow-y-auto px-3 py-2" aria-label={t("nav.main")}>
+          {SIDEBAR_GROUPS.map((group, idx) => {
+            const items = NAV.filter((item) => item.group === group.id);
+            return (
+              <div key={group.id} className={cn(idx > 0 && "mt-5")}>
+                {group.title && (
+                  <p className="mb-1 px-3 text-[11px] font-medium uppercase tracking-wider text-fg-subtle">
+                    {t(group.title)}
+                  </p>
+                )}
+                <div className="space-y-0.5">
+                  {items.map(({ to, label, icon: Icon }) => (
+                    <NavLink
+                      key={to}
+                      to={to}
+                      className={({ isActive }) =>
+                        cn(
+                          "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+                          isActive ? "bg-surface text-fg shadow-sm ring-1 ring-border" : "text-fg-muted hover:bg-muted hover:text-fg",
+                        )
+                      }
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      {t(label)}
+                    </NavLink>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
         </nav>
         <div className="space-y-0.5 border-t border-border px-3 py-3">
           <NavLink
@@ -104,9 +156,10 @@ export function AppShell() {
             <Settings className="h-4 w-4" />
             {t("nav.settings")}
           </NavLink>
-          <button type="button"
+          <button
+            type="button"
             onClick={() => void logout()}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-fg-muted transition-colors hover:bg-muted hover:text-fg"
+            className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-fg-muted transition-colors hover:bg-muted hover:text-fg"
           >
             <LogOut className="h-4 w-4" />
             {t("nav.lock")}
@@ -122,9 +175,6 @@ export function AppShell() {
             <span className="font-semibold tracking-tight">{agentName}</span>
           </div>
           <div className="flex items-center">
-            <NavLink to="/events" className="rounded-lg p-2 text-fg-muted hover:bg-muted" aria-label={t("nav.events")}>
-              <Webhook className="h-[18px] w-[18px]" />
-            </NavLink>
             {bell}
             <NavLink to="/settings" className="rounded-lg p-2 text-fg-muted hover:bg-muted" aria-label={t("nav.settings")}>
               <Settings className="h-[18px] w-[18px]" />
@@ -138,25 +188,87 @@ export function AppShell() {
           </ErrorBoundary>
         </main>
 
-        {/* Mobile bottom navigation */}
+        {/* Mobile bottom navigation (5 thumb-friendly slots) */}
         <nav
           aria-label={t("nav.main")}
-          className="mobile-nav fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t border-border bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+          className="mobile-nav fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-border bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
         >
-          {NAV.filter((item) => !item.desktopOnly).map(({ to, label, mobileLabel, icon: Icon }) => (
+          {mobilePrimaryItems.map(({ to, label, mobileLabel, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}
               className={({ isActive }) =>
-                cn("flex flex-col items-center gap-1 py-2 text-[11px] font-medium", isActive ? "text-accent" : "text-fg-subtle")
+                cn("flex flex-col items-center gap-1 py-2 text-[11px] font-medium transition-colors", isActive ? "text-accent" : "text-fg-subtle")
               }
             >
               <Icon className="h-5 w-5" />
-              {t(mobileLabel ?? label)}
+              <span className="truncate">{t(mobileLabel ?? label)}</span>
             </NavLink>
           ))}
+          <button
+            type="button"
+            onClick={() => setMoreOpen(true)}
+            aria-expanded={moreOpen}
+            className={cn(
+              "flex cursor-pointer flex-col items-center gap-1 py-2 text-[11px] font-medium transition-colors",
+              moreActive || moreOpen ? "text-accent" : "text-fg-subtle",
+            )}
+          >
+            <LayoutGrid className="h-5 w-5" />
+            <span className="truncate">{t("nav.more")}</span>
+          </button>
         </nav>
       </div>
+
+      <Drawer open={moreOpen} onClose={() => setMoreOpen(false)} title={t("nav.more")} side="bottom">
+        <div className="grid grid-cols-2 gap-2">
+          {mobileMoreItems.map(({ to, label, icon: Icon }) => {
+            const active = location.pathname.startsWith(to);
+            return (
+              <NavLink
+                key={to}
+                to={to}
+                onClick={() => setMoreOpen(false)}
+                className={cn(
+                  "flex items-center gap-3 rounded-xl border px-3.5 py-3 text-sm font-medium transition-colors",
+                  active
+                    ? "border-accent/40 bg-accent-soft text-accent"
+                    : "border-border bg-bg text-fg hover:bg-subtle",
+                )}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{t(label)}</span>
+              </NavLink>
+            );
+          })}
+          <NavLink
+            to="/settings"
+            onClick={() => setMoreOpen(false)}
+            className={({ isActive }) =>
+              cn(
+                "flex items-center gap-3 rounded-xl border px-3.5 py-3 text-sm font-medium transition-colors",
+                isActive
+                  ? "border-accent/40 bg-accent-soft text-accent"
+                  : "border-border bg-bg text-fg hover:bg-subtle",
+              )
+            }
+          >
+            <Settings className="h-4 w-4 shrink-0" />
+            <span className="truncate">{t("nav.settings")}</span>
+          </NavLink>
+          <button
+            type="button"
+            onClick={() => {
+              setMoreOpen(false);
+              void logout();
+            }}
+            className="flex cursor-pointer items-center gap-3 rounded-xl border border-border bg-bg px-3.5 py-3 text-sm font-medium text-fg-muted transition-colors hover:bg-subtle hover:text-fg"
+          >
+            <LogOut className="h-4 w-4 shrink-0" />
+            <span className="truncate">{t("nav.lock")}</span>
+          </button>
+        </div>
+      </Drawer>
 
       <NotificationCenter open={notifOpen} onClose={() => setNotifOpen(false)} />
     </div>

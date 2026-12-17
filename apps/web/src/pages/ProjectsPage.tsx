@@ -1,9 +1,9 @@
 import { type FormEvent, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import type { Project } from "@talorys/shared";
-import { ArrowLeft, ArrowUpRight, CheckCircle2, Circle, CircleDot, FolderKanban, MessageSquare, Plus } from "lucide-react";
-import { Badge, Button, EmptyState, ErrorNotice, Input, PageHeader, Select, Spinner } from "../components/ui";
-import { keys, useApiMutation, useProject, useProjects, useProjectTasks, useTimezone } from "../hooks/queries";
+import { ArrowLeft, ArrowUpRight, CheckCircle2, Circle, CircleDot, FolderKanban, MessageSquare, Pencil, Plus, Trash2 } from "lucide-react";
+import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, Label, PageHeader, Select, Spinner, Textarea } from "../components/ui";
+import { keys, taskDataKeys, useApiMutation, useProject, useProjects, useProjectTasks, useTimezone } from "../hooks/queries";
 import { api, ApiError } from "../lib/api";
 import { formatDue } from "../lib/utils";
 import { useI18n } from "../lib/i18n";
@@ -67,12 +67,28 @@ function ProjectDetail({ id }: { id: string }) {
   const i18n = useI18n();
   const { t } = i18n;
   const tz = useTimezone();
+  const navigate = useNavigate();
   const detail = useProject(id);
   const tasks = useProjectTasks(id);
-  const update = useApiMutation((status: Project["status"]) => api(`/projects/${id}`, { method: "PATCH", body: { status } }), {
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editDesc, setEditDesc] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const update = useApiMutation((patch: Partial<Pick<Project, "name" | "description" | "status">>) => api(`/projects/${id}`, { method: "PATCH", body: patch }), {
     invalidate: [keys.projects, [...keys.projectDetails, id], keys.today],
     success: t("projects.saved"),
+    onSuccess: () => setEditing(false),
   });
+  const remove = useApiMutation(() => api(`/projects/${id}`, { method: "DELETE" }), {
+    invalidate: [keys.projects, ...taskDataKeys, ["notes"]],
+    success: t("projects.deleted"),
+    onSuccess: () => {
+      setConfirmDelete(false);
+      navigate("/projects");
+    },
+  });
+
   if (detail.isLoading || tasks.isLoading) return <div className="flex justify-center py-24"><Spinner /></div>;
   if (detail.error instanceof ApiError && detail.error.status === 404) return <EmptyState title={t("projects.notFound")} action={<Link to="/projects" className="text-accent hover:underline">{t("projects.viewAll")}</Link>} />;
   if (detail.error) return <div className="mx-auto max-w-3xl p-8"><ErrorNotice error={detail.error} onRetry={() => void detail.refetch()} /></div>;
@@ -82,6 +98,13 @@ function ProjectDetail({ id }: { id: string }) {
   const { project, task_counts } = detail.data;
   const open = tasks.data ?? [];
   const planningPrompt = t("projects.planPrompt", { project: project.name });
+
+  function openEdit() {
+    setEditName(project.name);
+    setEditDesc(project.description);
+    setEditing(true);
+  }
+
   return (
     <div className="mx-auto w-full max-w-4xl px-4 py-8 md:px-8">
       <Link to="/projects" className="mb-5 inline-flex items-center gap-1.5 text-sm font-medium text-fg-muted hover:text-fg"><ArrowLeft className="h-4 w-4" />{t("projects.viewAll")}</Link>
@@ -89,9 +112,17 @@ function ProjectDetail({ id }: { id: string }) {
         title={project.name}
         description={project.description || t("projects.noDescription")}
         actions={
-          <Select value={project.status} onChange={(e) => update.mutate(e.target.value as Project["status"])} disabled={update.isPending} aria-label={t("projects.status")} className="w-auto">
-            {(Object.keys(STATUS_KEYS) as Project["status"][]).map((status) => <option key={status} value={status}>{t(STATUS_KEYS[status])}</option>)}
-          </Select>
+          <>
+            <Select value={project.status} onChange={(e) => update.mutate({ status: e.target.value as Project["status"] })} disabled={update.isPending} aria-label={t("projects.status")} className="w-auto">
+              {(Object.keys(STATUS_KEYS) as Project["status"][]).map((status) => <option key={status} value={status}>{t(STATUS_KEYS[status])}</option>)}
+            </Select>
+            <Button variant="ghost" size="icon" onClick={openEdit} aria-label={t("projects.edit")} title={t("projects.edit")}>
+              <Pencil className="h-4 w-4" />
+            </Button>
+            <Button variant="ghost" size="icon" className="hover:text-danger" onClick={() => setConfirmDelete(true)} aria-label={t("projects.deleteName", { name: project.name })} title={t("common.delete")}>
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          </>
         }
       />
       <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -121,6 +152,50 @@ function ProjectDetail({ id }: { id: string }) {
         </ul>
       )}
       <Link to={`/tasks?project=${id}&view=open`} className="mt-4 inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">{t("projects.allTasks")}<ArrowUpRight className="h-4 w-4" /></Link>
+
+      <Dialog
+        open={editing}
+        onClose={() => setEditing(false)}
+        title={t("projects.edit")}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setEditing(false)}>{t("common.cancel")}</Button>
+            <Button
+              onClick={() => editName.trim() && update.mutate({ name: editName.trim(), description: editDesc.trim() })}
+              loading={update.isPending}
+              disabled={!editName.trim()}
+            >
+              {t("common.save")}
+            </Button>
+          </>
+        }
+      >
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (editName.trim()) update.mutate({ name: editName.trim(), description: editDesc.trim() });
+          }}
+        >
+          <div>
+            <Label htmlFor="project-edit-name">{t("projects.nameLabel")}</Label>
+            <Input id="project-edit-name" value={editName} onChange={(e) => setEditName(e.target.value)} maxLength={200} autoFocus />
+          </div>
+          <div>
+            <Label htmlFor="project-edit-desc">{t("projects.fieldDescription")}</Label>
+            <Textarea id="project-edit-desc" rows={3} value={editDesc} onChange={(e) => setEditDesc(e.target.value)} maxLength={5000} placeholder={t("projects.descriptionPlaceholder")} />
+          </div>
+        </form>
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title={t("projects.deleteTitle")}
+        message={t("projects.deleteMessage", { name: project.name })}
+        onCancel={() => setConfirmDelete(false)}
+        onConfirm={() => remove.mutate(undefined)}
+        loading={remove.isPending}
+      />
     </div>
   );
 }
