@@ -21,7 +21,7 @@ function CodeBlock({ children, className }: { children?: React.ReactNode; classN
               setTimeout(() => setCopied(false), 1500);
             });
           }}
-          className="rounded-md border border-border bg-surface p-1 text-fg-subtle opacity-0 transition-opacity hover:text-fg group-hover:opacity-100 focus:opacity-100"
+          className="cursor-pointer rounded-md border border-border bg-surface p-1 text-fg-subtle opacity-100 transition-opacity hover:text-fg md:opacity-0 md:group-hover:opacity-100 focus:opacity-100"
           aria-label={t("markdown.copyCode")}
         >
           {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}

@@ -213,12 +213,79 @@ export function Dialog({
         <div className="animate-slide-up">
           <div className="flex items-center justify-between border-b border-border px-5 py-4">
             <h2 id={titleId} className="text-base font-semibold">{title}</h2>
-            <button type="button" onClick={onClose} className="rounded-md p-1 text-fg-subtle hover:bg-muted hover:text-fg" aria-label={t("common.close")}>
+            <button type="button" onClick={onClose} className="cursor-pointer rounded-md p-1 text-fg-subtle hover:bg-muted hover:text-fg" aria-label={t("common.close")}>
               <X className="h-4 w-4" />
             </button>
           </div>
           <div className="max-h-[70vh] overflow-y-auto px-5 py-4">{children}</div>
           {footer && <div className="flex justify-end gap-2 border-t border-border px-5 py-3">{footer}</div>}
+        </div>
+      )}
+    </dialog>
+  );
+}
+
+/** Accessible slide-over drawer or bottom sheet built on the native <dialog> element. */
+export function Drawer({
+  open,
+  onClose,
+  title,
+  side = "right",
+  children,
+  footer,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  side?: "left" | "right" | "bottom";
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
+  const { t } = useI18n();
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (open && !el.open) el.showModal();
+    if (!open && el.open) el.close();
+  }, [open]);
+  const position =
+    side === "right"
+      ? "ml-auto mr-0 my-0 h-dvh max-h-dvh w-full max-w-md rounded-none border-l sm:rounded-l-2xl"
+      : side === "left"
+        ? "mr-auto ml-0 my-0 h-dvh max-h-dvh w-[86vw] max-w-sm rounded-none border-r sm:rounded-r-2xl"
+        : "mt-auto mb-0 mx-auto max-h-[85dvh] w-full max-w-lg rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)]";
+  const anim = side === "right" ? "animate-slide-in-right" : side === "left" ? "animate-slide-in-left" : "animate-slide-up";
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby={titleId}
+      onClose={() => {
+        if (open) onClose();
+      }}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current) onClose();
+      }}
+      className={cn(
+        "border-border bg-surface p-0 text-fg shadow-2xl backdrop:bg-black/40 backdrop:backdrop-blur-[2px]",
+        position,
+      )}
+    >
+      {open && (
+        <div className={cn("flex h-full max-h-[inherit] flex-col", anim)}>
+          <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-4">
+            <h2 id={titleId} className="text-base font-semibold">{title}</h2>
+            <button type="button" onClick={onClose} className="cursor-pointer rounded-md p-1 text-fg-subtle hover:bg-muted hover:text-fg" aria-label={t("common.close")}>
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          {footer && <div className="flex shrink-0 justify-end gap-2 border-t border-border px-5 py-3">{footer}</div>}
         </div>
       )}
     </dialog>

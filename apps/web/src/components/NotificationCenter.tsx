@@ -1,5 +1,5 @@
 import { BellOff, Trash2 } from "lucide-react";
-import { Button, Dialog, EmptyState, Spinner } from "./ui";
+import { Button, Drawer, EmptyState, Spinner } from "./ui";
 import { Markdown } from "./Markdown";
 import { keys, useApiMutation, useNotifications } from "../hooks/queries";
 import { api } from "../lib/api";
@@ -17,11 +17,11 @@ export function NotificationCenter({ open, onClose }: { open: boolean; onClose: 
   const remove = useApiMutation((id: string) => api(`/notifications/${id}`, { method: "DELETE" }), { invalidate: [keys.notifications] });
 
   return (
-    <Dialog
+    <Drawer
       open={open}
       onClose={onClose}
       title={t("notifications.title")}
-      wide
+      side="right"
       footer={
         (data?.unread ?? 0) > 0 ? (
           <Button variant="outline" size="sm" onClick={() => markRead.mutate(undefined)} loading={markRead.isPending}>
@@ -41,20 +41,25 @@ export function NotificationCenter({ open, onClose }: { open: boolean; onClose: 
       ) : (
         <ul className="-mx-2 divide-y divide-border">
           {data.notifications.map((n) => (
-            <li key={n.id} className={cn("group flex gap-3 rounded-lg px-2 py-3", !n.read_at && "bg-accent-soft/60")}>
+            <li key={n.id} className={cn("group flex gap-3 rounded-lg px-2 py-3 transition-colors hover:bg-subtle/70", !n.read_at && "bg-accent-soft/60")}>
               <span className={cn("mt-2 h-2 w-2 shrink-0 rounded-full", n.read_at ? "bg-transparent" : "bg-accent")} />
-              <div className="min-w-0 flex-1" onClick={() => !n.read_at && markRead.mutate(n.id)}>
+              <button
+                type="button"
+                onClick={() => !n.read_at && markRead.mutate(n.id)}
+                className="min-w-0 flex-1 cursor-pointer text-left"
+              >
                 <div className="flex items-baseline justify-between gap-3">
-                  <p className="font-medium">{n.title}</p>
+                  <p className="font-medium text-fg">{n.title}</p>
                   <time className="shrink-0 text-xs text-fg-subtle">{relativeTime(n.created_at, i18n)}</time>
                 </div>
                 <div className="mt-1 text-sm text-fg-muted">
                   <Markdown content={n.body} compact />
                 </div>
-              </div>
-              <button type="button"
+              </button>
+              <button
+                type="button"
                 onClick={() => remove.mutate(n.id)}
-                className="self-start rounded p-1 text-fg-subtle opacity-0 transition-opacity hover:text-danger group-hover:opacity-100 focus:opacity-100"
+                className="cursor-pointer self-start rounded p-1 text-fg-subtle opacity-100 transition-opacity hover:bg-danger-soft hover:text-danger md:opacity-0 md:group-hover:opacity-100 focus:opacity-100"
                 aria-label={t("notifications.delete")}
               >
                 <Trash2 className="h-4 w-4" />
@@ -63,6 +68,6 @@ export function NotificationCenter({ open, onClose }: { open: boolean; onClose: 
           ))}
         </ul>
       )}
-    </Dialog>
+    </Drawer>
   );
 }
