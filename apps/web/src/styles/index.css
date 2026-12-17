@@ -41,6 +41,8 @@
 
   --animate-fade-in: fade-in 160ms ease-out;
   --animate-slide-up: slide-up 180ms ease-out;
+  --animate-slide-in-right: slide-in-right 200ms ease-out;
+  --animate-slide-in-left: slide-in-left 200ms ease-out;
 }
 
 @keyframes fade-in {
@@ -50,6 +52,14 @@
 @keyframes slide-up {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
+}
+@keyframes slide-in-right {
+  from { opacity: 0; transform: translateX(16px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes slide-in-left {
+  from { opacity: 0; transform: translateX(-16px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 
 :root {
@@ -87,9 +97,9 @@
   --border: oklch(0.29 0.009 250);
   --border-strong: oklch(0.36 0.01 250);
   --control-off: oklch(0.52 0.01 250);
-  --accent: var(--color-brand-400);
-  --accent-fg: oklch(0.18 0.03 185);
-  --accent-soft: oklch(0.27 0.04 185);
+  --accent: oklch(0.72 0.105 185);
+  --accent-fg: oklch(0.16 0.03 185);
+  --accent-soft: oklch(0.26 0.035 185);
   --danger: oklch(0.68 0.17 25);
   --danger-soft: oklch(0.28 0.05 25);
   --warning: oklch(0.72 0.14 70);

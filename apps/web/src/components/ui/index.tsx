@@ -8,9 +8,10 @@ import {
   useEffect,
   useId,
   useRef,
+  useState,
 } from "react";
-import { Loader2, X } from "lucide-react";
-import { cn } from "../../lib/utils";
+import { Check, ChevronDown, Copy, Loader2, X } from "lucide-react";
+import { cn, copyText } from "../../lib/utils";
 import { useI18n } from "../../lib/i18n";
 import { translateApiError } from "../../lib/i18n/errors";
 
@@ -20,7 +21,7 @@ type Variant = "primary" | "secondary" | "ghost" | "danger" | "outline";
 type Size = "sm" | "md" | "icon";
 
 const variants: Record<Variant, string> = {
-  primary: "bg-accent text-accent-fg hover:opacity-90 shadow-sm",
+  primary: "bg-accent text-accent-fg hover:opacity-90 shadow-sm disabled:bg-muted disabled:text-fg-subtle disabled:opacity-100 disabled:shadow-none",
   secondary: "bg-muted text-fg hover:bg-border",
   ghost: "text-fg-muted hover:bg-muted hover:text-fg",
   outline: "border border-border bg-surface text-fg hover:bg-subtle",
@@ -48,7 +49,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       type={type}
       disabled={disabled || loading}
       className={cn(
-        "inline-flex shrink-0 items-center rounded-lg font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
+        "inline-flex shrink-0 cursor-pointer items-center rounded-lg font-medium transition-colors disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50",
         variants[variant],
         sizes[size],
         className,
@@ -79,10 +80,14 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
   { className, children, ...props },
   ref,
 ) {
+  const autoWidth = className?.includes("w-auto");
   return (
-    <select ref={ref} className={cn(field, "h-10 pr-8", className)} {...props}>
-      {children}
-    </select>
+    <div className={cn("relative", autoWidth ? "inline-flex" : "w-full")}>
+      <select ref={ref} className={cn(field, "h-10 cursor-pointer appearance-none pr-8", className)} {...props}>
+        {children}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-subtle" aria-hidden />
+    </div>
   );
 });
 
@@ -125,11 +130,11 @@ export function EmptyState({ icon, title, children, action }: { icon?: ReactNode
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-4 pb-6">
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1 basis-64 max-w-2xl">
         <h1 className="text-2xl font-semibold tracking-tight text-fg">{title}</h1>
-        {description && <p className="mt-1 text-sm text-fg-muted">{description}</p>}
+        {description && <p className="mt-1 text-sm leading-6 text-fg-muted">{description}</p>}
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
     </div>
   );
 }
@@ -269,7 +274,7 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors disabled:opacity-50",
+        "relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50",
         checked ? "bg-accent" : "bg-control-off",
       )}
     >
@@ -280,4 +285,33 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
 
 export function Card({ children, className }: { children: ReactNode; className?: string }) {
   return <section className={cn("rounded-xl border border-border bg-surface", className)}>{children}</section>;
+}
+
+export function Skeleton({ className }: { className?: string }) {
+  return <div className={cn("animate-pulse rounded-lg bg-muted", className)} aria-hidden />;
+}
+
+/** Inline CLI command snippet with a one-click copy button. */
+export function CopyCode({ children, className }: { children: string; className?: string }) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  return (
+    <span className={cn("inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/70 px-2 py-0.5 align-middle font-mono text-xs text-fg", className)}>
+      <code className="truncate">{children}</code>
+      <button
+        type="button"
+        onClick={() => {
+          void copyText(children).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          });
+        }}
+        className="shrink-0 cursor-pointer rounded p-0.5 text-fg-subtle transition-colors hover:bg-surface hover:text-fg"
+        aria-label={copied ? t("common.copied") : t("common.copy")}
+        title={copied ? t("common.copied") : t("common.copy")}
+      >
+        {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+      </button>
+    </span>
+  );
 }
