@@ -310,7 +310,7 @@ export function ChatPage() {
           )}
         </div>
 
-        <Composer key={initialPrompt} initialValue={initialPrompt} streaming={streamingHere || remoteStreaming} onSend={(t) => void send(t)} onStop={stop} autoFocus={showEmpty} restoreRef={restoreDraft} />
+        <Composer initialValue={initialPrompt} streaming={streamingHere || remoteStreaming} onSend={(t) => void send(t)} onStop={stop} autoFocus={showEmpty} restoreRef={restoreDraft} />
         <div role="status" className="sr-only">{announcement}</div>
       </section>
 
@@ -605,7 +605,8 @@ function UserBubble({ text }: { text: string }) {
         <button
           type="button"
           onClick={() =>
-            void copyText(text).then(() => {
+            void copyText(text).then((ok) => {
+              if (!ok) return;
               setCopied(true);
               setTimeout(() => setCopied(false), 1500);
             })
@@ -723,7 +724,8 @@ function AssistantBubble({
           <div className="flex gap-1 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
             <button type="button"
               onClick={() =>
-                void copyText(text).then(() => {
+                void copyText(text).then((ok) => {
+                  if (!ok) return;
                   setCopied(true);
                   setTimeout(() => setCopied(false), 1500);
                 })
@@ -759,7 +761,20 @@ function Composer({
 }) {
   const { t } = useI18n();
   const [value, setValue] = useState(initialValue);
+  const appliedInitialRef = useRef(initialValue);
   const ref = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!initialValue) {
+      appliedInitialRef.current = "";
+      return;
+    }
+    if (initialValue !== appliedInitialRef.current) {
+      appliedInitialRef.current = initialValue;
+      setValue(initialValue);
+    }
+  }, [initialValue]);
+
   restoreRef.current = (text) => {
     setValue((typed) => (typed.trim() ? `${text}\n\n${typed}` : text));
     ref.current?.focus();

@@ -76,14 +76,28 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
   return <textarea ref={ref} className={cn(field, "py-2 leading-6", className)} {...props} />;
 });
 
+const WRAPPER_TOKEN_RE = /^(?:(?:sm|md|lg|xl|2xl):)?(?:w-|min-w-|max-w-|flex-|grow$|shrink)/;
+
 export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(function Select(
   { className, children, ...props },
   ref,
 ) {
-  const autoWidth = className?.includes("w-auto");
+  const tokens = (className ?? "").split(/\s+/).filter(Boolean);
+  const wrapperTokens: string[] = [];
+  const selectTokens: string[] = [];
+  for (const token of tokens) {
+    if (WRAPPER_TOKEN_RE.test(token)) wrapperTokens.push(token);
+    else selectTokens.push(token);
+  }
+  const hasBaseWidth = wrapperTokens.some((token) => /^w-/.test(token));
+  const autoWidth = wrapperTokens.includes("w-auto");
   return (
-    <div className={cn("relative", autoWidth ? "inline-flex" : "w-full")}>
-      <select ref={ref} className={cn(field, "h-10 cursor-pointer appearance-none pr-8", className)} {...props}>
+    <div className={cn("relative", autoWidth ? "inline-flex" : hasBaseWidth ? undefined : "w-full", ...wrapperTokens)}>
+      <select
+        ref={ref}
+        className={cn(field, autoWidth ? "w-auto" : "w-full", "h-10 cursor-pointer appearance-none pr-8", ...selectTokens)}
+        {...props}
+      >
         {children}
       </select>
       <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-subtle" aria-hidden />
@@ -182,12 +196,21 @@ export function Dialog({
 }) {
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (open && !el.open) el.showModal();
-    if (!open && el.open) el.close();
+    if (open && !el.open) {
+      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      el.showModal();
+    }
+    if (!open && el.open) {
+      el.close();
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (target?.isConnected) requestAnimationFrame(() => target.focus());
+    }
   }, [open]);
   return (
     <dialog
@@ -243,12 +266,21 @@ export function Drawer({
 }) {
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (open && !el.open) el.showModal();
-    if (!open && el.open) el.close();
+    if (open && !el.open) {
+      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      el.showModal();
+    }
+    if (!open && el.open) {
+      el.close();
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (target?.isConnected) requestAnimationFrame(() => target.focus());
+    }
   }, [open]);
   const position =
     side === "right"
@@ -368,7 +400,8 @@ export function CopyCode({ children, className }: { children: string; className?
       <button
         type="button"
         onClick={() => {
-          void copyText(children).then(() => {
+          void copyText(children).then((ok) => {
+            if (!ok) return;
             setCopied(true);
             setTimeout(() => setCopied(false), 1500);
           });

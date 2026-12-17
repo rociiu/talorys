@@ -148,31 +148,33 @@
         <h2 class="section-title">Everything in one calm space</h2>
       </div>
       <div class="tabs" role="tablist" aria-label="Workspace screens">
-        <button type="button" role="tab" aria-selected="false" data-shot="today">Today</button>
-        <button type="button" role="tab" aria-selected="true" data-shot="chat">Chat</button>
-        <button type="button" role="tab" aria-selected="false" data-shot="tasks">Tasks</button>
-        <button type="button" role="tab" aria-selected="false" data-shot="notes">Notes</button>
-        <button type="button" role="tab" aria-selected="false" data-shot="memory">Memory</button>
-        <button type="button" role="tab" aria-selected="false" data-shot="automations">Automations</button>
+        <button type="button" role="tab" id="tab-today" aria-controls="demo-tabpanel" aria-selected="false" tabindex="-1" data-shot="today">Today</button>
+        <button type="button" role="tab" id="tab-chat" aria-controls="demo-tabpanel" aria-selected="true" tabindex="0" data-shot="chat">Chat</button>
+        <button type="button" role="tab" id="tab-tasks" aria-controls="demo-tabpanel" aria-selected="false" tabindex="-1" data-shot="tasks">Tasks</button>
+        <button type="button" role="tab" id="tab-notes" aria-controls="demo-tabpanel" aria-selected="false" tabindex="-1" data-shot="notes">Notes</button>
+        <button type="button" role="tab" id="tab-memory" aria-controls="demo-tabpanel" aria-selected="false" tabindex="-1" data-shot="memory">Memory</button>
+        <button type="button" role="tab" id="tab-automations" aria-controls="demo-tabpanel" aria-selected="false" tabindex="-1" data-shot="automations">Automations</button>
       </div>
     </div>
 
-    <div class="tour-caption">
-      <span id="demo-caption">Private streaming chat with clickable tool chips, interactive task plans, and owner approval cards.</span>
-      <div class="tour-highlights" id="demo-tags">
-        <span class="tag-chip">Streaming SSE</span>
-        <span class="tag-chip">Task plans</span>
-        <span class="tag-chip">Approval rails</span>
+    <div id="demo-tabpanel" role="tabpanel" aria-labelledby="tab-chat">
+      <div class="tour-caption">
+        <span id="demo-caption">Private streaming chat with clickable tool chips, interactive task plans, and owner approval cards.</span>
+        <div class="tour-highlights" id="demo-tags">
+          <span class="tag-chip">Streaming SSE</span>
+          <span class="tag-chip">Task plans</span>
+          <span class="tag-chip">Approval rails</span>
+        </div>
       </div>
-    </div>
 
-    <div class="window tour-shot-wrap">
-      <div class="window-bar">
-        <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-        <div class="window-url" id="demo-url">talorys.pages.dev/chat</div>
-        <div class="window-spacer" aria-hidden="true"></div>
+      <div class="window tour-shot-wrap">
+        <div class="window-bar">
+          <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div class="window-url" id="demo-url">talorys.pages.dev/chat</div>
+          <div class="window-spacer" aria-hidden="true"></div>
+        </div>
+        <img id="demo-shot" src="screenshots/chat.png" alt="Talorys Chat screen" loading="lazy">
       </div>
-      <img id="demo-shot" src="screenshots/chat.png" alt="Talorys Chat screen" loading="lazy">
     </div>
   </div>
 </section>
@@ -358,16 +360,23 @@
     },
   };
 
-  const tabs = document.querySelectorAll('.tabs button');
+  const tabs = [...document.querySelectorAll('.tabs button')];
+  const demoPanel = document.getElementById('demo-tabpanel');
   const demoImg = document.getElementById('demo-shot');
   const demoUrl = document.getElementById('demo-url');
   const demoCaption = document.getElementById('demo-caption');
   const demoTags = document.getElementById('demo-tags');
 
-  function selectShot(key) {
+  function selectShot(key, focusTab) {
     const info = SHOTS[key];
     if (!info) return;
-    for (const btn of tabs) btn.setAttribute('aria-selected', String(btn.dataset.shot === key));
+    for (const btn of tabs) {
+      const selected = btn.dataset.shot === key;
+      btn.setAttribute('aria-selected', String(selected));
+      btn.setAttribute('tabindex', selected ? '0' : '-1');
+      if (selected && focusTab) btn.focus();
+    }
+    demoPanel?.setAttribute('aria-labelledby', `tab-${key}`);
     demoImg.classList.add('fading');
     const nextSrc = `screenshots/${key}.png`;
     const preload = new Image();
@@ -386,29 +395,65 @@
     demoTags.innerHTML = info.tags.map((t) => `<span class="tag-chip">${t}</span>`).join('');
   }
 
-  for (const btn of tabs) {
-    btn.addEventListener('click', () => selectShot(btn.dataset.shot));
+  for (const [idx, btn] of tabs.entries()) {
+    btn.addEventListener('click', () => selectShot(btn.dataset.shot, false));
+    btn.addEventListener('keydown', (e) => {
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = tabs.length - 1;
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        selectShot(tabs[nextIdx].dataset.shot, true);
+      }
+    });
+  }
+
+  async function copyValue(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
   }
 
   for (const btn of document.querySelectorAll('[data-copy]')) {
     btn.addEventListener('click', async () => {
       const text = btn.getAttribute('data-copy');
       if (!text) return;
-      try {
-        await navigator.clipboard.writeText(text);
-        const orig = btn.textContent;
-        btn.textContent = 'Copied ✓';
-        btn.classList.add('copied');
-        setTimeout(() => {
-          btn.textContent = orig;
-          btn.classList.remove('copied');
-        }, 1600);
-      } catch {}
+      if (!(await copyValue(text))) return;
+      const orig = btn.textContent;
+      btn.textContent = 'Copied ✓';
+      btn.classList.add('copied');
+      setTimeout(() => {
+        btn.textContent = orig;
+        btn.classList.remove('copied');
+      }, 1600);
     });
   }
 
   const toggle = document.getElementById('theme-toggle');
   if (toggle) {
+    const syncPressed = () => {
+      toggle.setAttribute('aria-pressed', String(document.documentElement.getAttribute('data-theme') === 'dark'));
+    };
+    syncPressed();
     toggle.addEventListener('click', () => {
       const dark = document.documentElement.getAttribute('data-theme') === 'dark';
       if (dark) {
@@ -418,6 +463,7 @@
         document.documentElement.setAttribute('data-theme', 'dark');
         try { localStorage.setItem('talorys-site-theme', 'dark'); } catch {}
       }
+      syncPressed();
     });
   }
 </script>

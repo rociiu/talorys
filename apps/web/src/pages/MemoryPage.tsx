@@ -385,7 +385,7 @@ function CorrectDialog({ memory, onClose }: { memory: Memory | null; onClose: ()
             value={content}
             onChange={(e) => setContent(e.target.value)}
             onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && content.trim() && content.trim() !== memory?.content && !save.isPending) {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing && content.trim() && content.trim() !== memory?.content && !save.isPending) {
                 e.preventDefault();
                 save.mutate(undefined);
               }
@@ -458,7 +458,7 @@ function MemoryEditor({ memory, onClose }: { memory: Memory | "new" | null; onCl
             value={content}
             onChange={(e) => setContent(e.target.value)}
             onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && content.trim() && !save.isPending) {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing && content.trim() && !save.isPending) {
                 e.preventDefault();
                 save.mutate(undefined);
               }

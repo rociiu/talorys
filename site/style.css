@@ -625,3 +625,12 @@ section[id] { scroll-margin-top: 76px; }
   .footer { flex-direction: column; align-items: flex-start; gap: 12px; }
   .footer nav { margin-left: 0; gap: 14px 22px; }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after,
+  .btn, .icon-btn, .copy-btn, .copy-dark, .bento-card, .tabs button, .tour-shot-wrap img, .links a, .footer nav a {
+    transition: none;
+    animation: none;
+  }
+}

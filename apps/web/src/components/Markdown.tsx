@@ -16,7 +16,8 @@ function CodeBlock({ children, className }: { children?: React.ReactNode; classN
         {lang && <span className="text-[11px] uppercase tracking-wide text-fg-subtle">{lang}</span>}
         <button type="button"
           onClick={() => {
-            void copyText(text).then(() => {
+            void copyText(text).then((ok) => {
+              if (!ok) return;
               setCopied(true);
               setTimeout(() => setCopied(false), 1500);
             });
