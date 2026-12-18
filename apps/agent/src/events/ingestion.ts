@@ -5,9 +5,9 @@ import {
   type EventSource,
   type EventStatsOverview,
   type TalorysEvent,
-  eventSourceCreateSchema,
-  eventSourceRotateSchema,
-  eventSourceUpdateSchema,
+  type eventSourceCreateSchema,
+  type eventSourceRotateSchema,
+  type eventSourceUpdateSchema,
 } from "@talorys/shared";
 import type { z } from "zod";
 import { AppError, ValidationError } from "../api/errors";

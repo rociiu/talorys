@@ -42,13 +42,35 @@
   occurrence in the owner's timezone. `onStart` reconciles lost or interrupted
   schedules (a run missed by < 24 h executes once). Finishing an active run
   preserves owner pauses, deletions and replacement schedules; duplicate callbacks
-  do not execute again while that run is active.
+  do not execute again while that run is active. The next scheduled time is
+  persisted before alarm registration so reconciliation can repair a failed
+  registration without replaying the completed occurrence.
 - **Agent turns**: `agent/runner.ts` builds context (system prompt, relevant
   memories, running summary, recent history within the token budget), calls the
   provider with tools, streams events, persists the result and records usage.
   Memories come from keyword recall (`agent/memory.ts`) or, when enabled,
   semantic recall (`semantic/`), then are labelled current / unsure / past and
   kept within a token budget of 20% of the context limit (max 1,500 tokens).
+
+## Notes and backups
+
+The editor sends the last acknowledged `revision` as `expected_revision` on
+each queued PATCH. A stale write returns HTTP 409 and the current note. The
+editor pauses autosave until the owner restores or discards the draft. Older
+API clients can still omit the precondition. Note lists apply project and
+search filters before pagination, with the note ID breaking sort ties.
+
+The raw export streams one JSON document. Settings requests
+`GET /api/export?parts=1` and receives newline-delimited JSON. Each file is
+a complete v1 backup within the import byte limit. Parent rows precede their
+dependents, including replacement memories. A final `true` line releases
+the downloads. A final `null` signals an indivisible record. A missing
+marker invalidates the entire set.
+
+SQLite triggers clear a shared snapshot token on changes to exported tables.
+The Worker checks the token before reading each chunk and aborts a changed
+snapshot. The browser assembles blobs incrementally and retains them until
+the owner leaves Settings or starts another download.
 
 ## Today overview
 

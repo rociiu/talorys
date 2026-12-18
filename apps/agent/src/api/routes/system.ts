@@ -111,7 +111,7 @@ systemRoutes.get("/activity", (c) => c.json({ activity: c.env.agent.services.act
 
 systemRoutes.get("/export", (c) => {
   const parts = c.req.query("parts") === "1";
-  c.env.agent.services.activity.record("data.exported", "Exported a backup");
+  c.env.agent.services.activity.record("data.exported", "Started a backup export");
   return new Response(exportStream(c.env.agent.services, parts), {
     headers: {
       "content-type": parts ? "application/x-ndjson" : "application/json; charset=utf-8",

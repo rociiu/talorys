@@ -253,7 +253,7 @@ export class AutomationService {
       if (missedAt > Date.now() && a.status !== "running") {
         this.repo.update(a.id, { schedule_id: null });
         await this.register(a.id, new Date(missedAt));
-      } else if (Date.now() - missedAt < MAX_CATCH_UP_MS) {
+      } else if (missedAt <= Date.now() && Date.now() - missedAt < MAX_CATCH_UP_MS) {
         const scheduleId = await this.scheduler.schedule(new Date(Date.now() + 1000), a.id);
         this.repo.update(a.id, { schedule_id: scheduleId, status: "scheduled" });
       } else {

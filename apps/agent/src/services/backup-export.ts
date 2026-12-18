@@ -1,4 +1,4 @@
-import { BACKUP_FORMAT, BACKUP_MAX_BYTES, BACKUP_VERSION, type Backup, EVENT_LIMITS, TALORYS_VERSION } from "@talorys/shared";
+import { backupFragments, BACKUP_FORMAT, BACKUP_MAX_BYTES, BACKUP_VERSION, type Backup, EVENT_LIMITS, TALORYS_VERSION } from "@talorys/shared";
 import type { Services } from "./container";
 
 type Collection = Exclude<keyof Backup["data"], "settings">;
@@ -53,44 +53,14 @@ function collections({ db }: Services) {
   } satisfies Record<Collection, Iterable<RecordRow>>;
 }
 
-const encoder = new TextEncoder();
-const size = (value: string) => encoder.encode(value).byteLength;
-
-// Stream fragments, reserving space for the closing array and object delimiters.
-// In multipart mode each line is independently importable. A final marker lets
-// the client discard all provisional files if the connection ends prematurely.
-function* fragments(s: Services, parts: boolean, limit: number) {
-  const header = { format: BACKUP_FORMAT, version: BACKUP_VERSION, exported_at: new Date().toISOString(), app_version: TALORYS_VERSION };
-  const start = JSON.stringify(header).slice(0, -1) + ',"data":{';
-  const first = start + '"settings":' + JSON.stringify(s.settings.get());
-  let bytes = size(first);
-  if (parts && bytes + 2 > limit) { yield "null\n"; return; }
-  yield first;
-  for (const [name, records] of Object.entries(collections(s))) {
-    const field = JSON.stringify(name) + ":[";
-    let open = false;
-    for (const record of records) {
-      const json = JSON.stringify(record);
-      const length = size(json);
-      let prefix = open ? "," : "," + field;
-      if (parts && bytes + prefix.length + length + 3 > limit) {
-        yield (open ? "]" : "") + "}}\n";
-        prefix = field;
-        bytes = size(start);
-        if (bytes + prefix.length + length + 3 > limit) { yield "null\n"; return; }
-        yield start;
-      }
-      yield prefix + json;
-      bytes += prefix.length + length;
-      open = true;
-    }
-    if (open) {
-      yield "]";
-      bytes++;
-    } else if (!parts) yield "," + field + "]";
-  }
-  yield parts ? "}}\ntrue\n" : "}}";
+function fragments(s: Services, parts: boolean, limit: number) {
+  return backupFragments(
+    { format: BACKUP_FORMAT, version: BACKUP_VERSION, exported_at: new Date().toISOString(), app_version: TALORYS_VERSION },
+    s.settings.get(), collections(s), parts ? limit : undefined,
+  );
 }
+
+const encoder = new TextEncoder();
 
 /** Synchronous materialization for small in-process consumers only. */
 export function exportData(s: Services): Backup {

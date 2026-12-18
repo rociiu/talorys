@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { type Conversation } from "@talorys/shared";
+import type { Conversation } from "@talorys/shared";
 import {
   MoreHorizontal,
   Pencil,

@@ -1,8 +1,8 @@
 import { RuleEditorDialog } from "./RuleEditorDialog";
 import { useState } from "react";
-import {
-  type EventRule,
-  type EventRuleTemplate,
+import type {
+  EventRule,
+  EventRuleTemplate,
 } from "@talorys/shared";
 import { Copy, Pencil, Plus, Sparkles, Trash2, Workflow } from "lucide-react";
 import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorNotice, Spinner, Switch } from "../ui";
