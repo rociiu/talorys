@@ -250,6 +250,37 @@ test.describe("Talorys owner experience", () => {
     await expect(page.getByLabel("Note title")).toHaveValue("e2e Ordered save latest");
   });
 
+  test("a failed navigation save leaves a recoverable note draft", async ({ page }) => {
+    await login(page);
+    await page.getByRole("link", { name: "Notes" }).first().click();
+    await page.getByRole("button", { name: "New note" }).click();
+    const title = page.getByLabel("Note title");
+    await title.fill("e2e Original draft");
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+
+    const path = new URL(page.url()).pathname;
+    const failed = page.waitForEvent("requestfailed", (r) => r.method() === "PATCH" && r.url().endsWith(path));
+    await page.route(`**/api${path}`, (route) =>
+      route.request().method() === "PATCH" ? route.abort() : route.continue(),
+    );
+    await title.fill("e2e Recovered title");
+    await page.getByLabel("Note content").fill("My unsaved text");
+    await page.getByRole("link", { name: "Tasks", exact: true }).first().click();
+    await failed;
+    await expect(page.getByRole("status").filter({ hasText: "Couldn't save" })).toBeVisible();
+    await page.unroute(`**/api${path}`);
+
+    await page.getByRole("link", { name: "Notes" }).first().click();
+    await page.getByRole("button", { name: /e2e Original draft/ }).click();
+    await page.getByRole("button", { name: "Restore draft" }).click();
+    await expect(title).toHaveValue("e2e Recovered title");
+    await expect(page.getByLabel("Note content")).toHaveValue("My unsaved text");
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(title).toHaveValue("e2e Recovered title");
+    await expect(page.getByRole("main").locator("section").getByText("My unsaved text", { exact: true })).toBeVisible();
+  });
+
   test("notes support todos that can be toggled", async ({ page }) => {
     await login(page);
     await page.getByRole("link", { name: "Notes" }).first().click();

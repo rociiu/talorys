@@ -1,6 +1,10 @@
 import type { Note } from "@talorys/shared";
 import type { I18n } from "./i18n";
 
+export type NoteDraft = Pick<Note, "title" | "content" | "project_id">;
+/** A returning editor waits for the last navigation write. Only failed writes retain their draft. */
+export type NoteDrafts = Map<string, Promise<NoteDraft | null>>;
+
 /** Fixed persisted title used when a note is created or saved with an empty title. */
 export const DEFAULT_NOTE_TITLE = "Untitled";
 

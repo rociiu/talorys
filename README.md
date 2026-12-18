@@ -57,6 +57,7 @@ npx create-talorys@latest
 - **Private chat** — streaming SSE responses, Markdown rendering, clickable tool activity chips, and explicit approval cards before destructive or external actions run.
 - **Tasks, notes & projects** — full CRUD in the UI and from chat (*"Add a task to review my project tomorrow"*), a distraction-free Markdown writer with inline todos and focus mode, quick-add due/priority chips, and project pages with actionable task counts instead of estimated percentages. Chat task due dates reject impossible calendar dates, including timestamps with explicit UTC offsets.
 - **Interactive AI task planning** — describe a goal (*"Plan the tasks to launch my iOS app next month"*) and Talorys proposes an editable plan card in chat. Review, edit, or remove tasks, pick a project, then confirm: nothing is created until you do, and confirming creates everything at once, exactly once.
+- **Note recovery** — if saving fails when you switch notes or pages, reopen the note in the same tab to copy, restore or discard the draft. Unsaved drafts stay in memory and are lost on reload, closing the tab or signing out.
 - **Fast navigation (`⌘K`)** — global Command Palette for jumping to pages, notes, projects, recent chats, and quick actions, paired with a grouped desktop sidebar and a 5-slot mobile bar with a `More` sheet.
 
 ### Memory & Intelligence
