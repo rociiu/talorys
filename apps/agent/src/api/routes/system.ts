@@ -1,4 +1,4 @@
-import { type HealthReport, TALORYS_VERSION, type UsageReport, WEB_SEARCH_KEY_SECRETS, WEB_SEARCH_PROVIDER_NAMES, settingsUpdateSchema } from "@talorys/shared";
+import { BACKUP_MAX_BYTES, type HealthReport, TALORYS_VERSION, type UsageReport, WEB_SEARCH_KEY_SECRETS, WEB_SEARCH_PROVIDER_NAMES, settingsUpdateSchema } from "@talorys/shared";
 import { ValidationError } from "../errors";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -111,7 +111,7 @@ systemRoutes.get("/activity", (c) => c.json({ activity: c.env.agent.services.act
 systemRoutes.get("/export", (c) => {
   const backup = exportData(c.env.agent.services);
   c.env.agent.services.activity.record("data.exported", "Exported a backup");
-  return new Response(JSON.stringify(backup, null, 2), {
+  return new Response(JSON.stringify(backup), {
     headers: {
       "content-type": "application/json; charset=utf-8",
       "content-disposition": `attachment; filename="talorys-backup.json"`,
@@ -120,7 +120,7 @@ systemRoutes.get("/export", (c) => {
 });
 
 systemRoutes.post("/import", async (c) => {
-  const raw = await body(c, z.unknown(), 25 * 1024 * 1024);
+  const raw = await body(c, z.unknown(), BACKUP_MAX_BYTES);
   const summary = await importData(c.env.agent.services, raw);
   return c.json({ imported: summary });
 });

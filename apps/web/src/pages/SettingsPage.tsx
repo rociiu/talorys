@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { evaluatePasswordStrength, GITHUB_URL, LANGUAGES, LIMIT_CEILINGS, type Limits, type MemoryHistorySettings, type Settings, TALORYS_VERSION } from "@talorys/shared";
+import { type Backup, BACKUP_MAX_BYTES, backupParts, evaluatePasswordStrength, GITHUB_URL, LANGUAGES, LIMIT_CEILINGS, type Limits, type MemoryHistorySettings, type Settings, TALORYS_VERSION } from "@talorys/shared";
 import { Download, ExternalLink, LogOut, Monitor, Moon, Sun, Upload } from "lucide-react";
 import { Badge, Button, Card, ConfirmDialog, CopyCode, ErrorNotice, Input, Label, PageHeader, Select, Spinner, Switch } from "../components/ui";
 import { SemanticRecallCard } from "../components/SemanticRecallCard";
@@ -377,6 +377,64 @@ function MemoryHistorySection({ settings }: { settings: Settings }) {
   );
 }
 
+function downloadJson(json: string, filename: string) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function BackupDownload() {
+  const { t } = useI18n();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [files, setFiles] = useState<string[] | null>([]);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function prepare() {
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setFiles([]);
+    try {
+      const backup = await api<Backup>("/export", { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      const parts = backupParts(backup);
+      if (parts?.length === 1) downloadJson(parts[0]!, "talorys-backup.json");
+      else setFiles(parts);
+    } catch (error) {
+      if (!controller.signal.aborted) toast(errorMessage(error, t("common.somethingWentWrong")), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <Button variant="outline" className="w-full" loading={busy} onClick={prepare}>
+        <Download className="h-4 w-4" /> {t("settings.downloadBackup")}
+      </Button>
+      {files === null ? (
+        <div role="alert" className="text-sm text-danger">
+          {t("settings.backupIndivisible")}{" "}
+          <a className="underline" href="/api/export" download="talorys-archive.json">{t("settings.downloadArchive")}</a>
+        </div>
+      ) : files.length > 0 && (
+        <>
+          <p role="status" className="text-sm text-fg-muted">{t("settings.backupParts")}</p>
+          {files.map((file, i) => {
+            const part = String(i + 1).padStart(String(files.length).length, "0");
+            const name = `talorys-backup-${part}-of-${files.length}.json`;
+            return <Button key={name} variant="outline" className="w-full" onClick={() => downloadJson(file, name)}>{name}</Button>;
+          })}
+        </>
+      )}
+    </div>
+  );
+}
+
 function PrivacyTab() {
   const { t } = useI18n();
   const toast = useToast();
@@ -396,7 +454,7 @@ function PrivacyTab() {
   async function onImport(file: File) {
     setImporting(true);
     try {
-      if (file.size > 25 * 1024 * 1024) throw new Error(t("settings.backupTooLarge"));
+      if (file.size > BACKUP_MAX_BYTES) throw new Error(t("settings.backupTooLarge"));
       const json = JSON.parse(await file.text());
       const r = await api<{ imported: Record<string, number> & { automations_paused: number; mcp_servers?: number; ignored_settings: string[] } }>("/import", {
         method: "POST",
@@ -428,9 +486,7 @@ function PrivacyTab() {
           {t("settings.yourDataExplain")}
         </div>
         <Row label={t("settings.exportData")} hint={t("settings.exportDataHint")}>
-          <a href="/api/export" download="talorys-backup.json" className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-border bg-surface px-4 text-sm font-medium hover:bg-subtle">
-            <Download className="h-4 w-4" /> {t("settings.downloadBackup")}
-          </a>
+          <BackupDownload />
         </Row>
         <Row label={t("settings.importData")} hint={t("settings.importDataHint")}>
           <input ref={fileRef} type="file" accept="application/json,.json" className="hidden" onChange={(e) => e.target.files?.[0] && void onImport(e.target.files[0])} />
