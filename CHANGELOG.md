@@ -2,6 +2,32 @@
 
 All notable changes to Talorys are listed here. Versions match the `create-talorys` package.
 
+## 0.5.0 — 2026-12-18
+
+### Added
+
+- Open the **Command Palette** with Cmd/Ctrl+K to find projects, notes, and chats, jump to a page, or start an action (#142)
+- Search across all pages of tasks, filter by project, and set a due date and priority when adding a task (#142)
+- Undo task completion from Today or Tasks to restore the previous status. Undo leaves the task alone if you’ve completed it again since then (#142)
+- Switch Notes to a wider layout on large screens. Talorys remembers your choice. Filter notes by project and create notes directly in the selected project (#141, #142)
+
+### Changed
+
+- Grouped sidebar links, added a five-tab mobile navigation bar, and moved notifications into a drawer (#142)
+- In Chat, jump to the latest message or follow links from successful tool actions to the relevant pages (#142)
+- Redesigned the website with light and dark themes, a workspace tour, and updated screenshots in the README (#142)
+- Updated Vite from 8.3.4 to 8.4.4 (#140) and removed the older copy from the workspace lockfile
+
+### Fixed
+
+- Fixed highlighting and cursor movement for quoted tasks in Notes. Wide Markdown tables now scroll within the preview (#141)
+- Fixed theme settings getting out of sync after rapid changes or a failed save (#142)
+- Fixed duplicate items on Today and made dismissing a suggestion affect only that suggestion (#142)
+
+### Upgrading
+
+- Run `npx create-talorys@latest update` to update the Worker and frontend together. Migration 14 adds `completion_version` to `tal_tasks` and initializes it for existing tasks. Task statuses stay unchanged.
+
 ## 0.4.0 — 2026-12-16
 
 ### Added

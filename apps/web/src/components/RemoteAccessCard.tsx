@@ -49,10 +49,12 @@ export function RemoteAccessCard() {
   const create = useApiMutation(
     async (input: { name: string; scope: RemoteScope }) => {
       const r = await api<{ token: RemoteTokenInfo & { token: string } }>("/remote/tokens", { method: "POST", body: input });
+      // Reset the submitted name with the panel, before the token list refetches.
+      setName((current) => (current.trim() === input.name ? "" : current));
       setPlaintext(r.token.token);
       return r.token.name;
     },
-    { invalidate: [keys.remoteTokens], success: (n) => t("remote.created", { name: n }), onSuccess: () => setName("") },
+    { invalidate: [keys.remoteTokens], success: (n) => t("remote.created", { name: n }) },
   );
   const revoke = useApiMutation((token: RemoteTokenInfo) => api(`/remote/tokens/${token.id}`, { method: "DELETE" }), {
     invalidate: [keys.remoteTokens],
