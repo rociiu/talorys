@@ -1,6 +1,7 @@
-import { createContext, type ReactNode, useCallback, useContext, useEffect } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, onUnauthorized } from "../lib/api";
+import type { NoteDrafts } from "../lib/noteTitle";
+import { api, ApiError, onUnauthorized } from "../lib/api";
 import { applyTheme } from "../lib/theme";
 import { themeCoordinator } from "../lib/themePersistence";
 import { applyLanguage, type LanguagePreference } from "../lib/i18n";
@@ -14,6 +15,7 @@ interface SessionState {
 }
 
 interface SessionContextValue {
+  noteDrafts: NoteDrafts;
   session: SessionState | undefined;
   loading: boolean;
   error: unknown;
@@ -31,6 +33,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     staleTime: 60_000,
     retry: 1,
   });
+
+  // A failed session refresh unmounts AppShell, but does not end the session.
+  const [noteDrafts] = useState<NoteDrafts>(() => new Map());
+  const signedOut = query.data?.authenticated === false || (query.error instanceof ApiError && query.error.status === 401);
+  useEffect(() => {
+    if (signedOut) {
+      noteDrafts.clear();
+      return;
+    }
+    const warn = (e: BeforeUnloadEvent) => {
+      if (noteDrafts.size) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [noteDrafts, signedOut]);
 
   useEffect(() => {
     if (query.data?.theme && !themeCoordinator.isPending()) applyTheme(query.data.theme);
@@ -60,7 +77,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [qc]);
 
   return (
-    <SessionContext.Provider value={{ session: query.data, loading: query.isLoading, error: query.error, refresh: query.refetch, logout }}>
+    <SessionContext.Provider value={{ noteDrafts, session: query.data, loading: query.isLoading, error: query.error, refresh: query.refetch, logout }}>
       {children}
     </SessionContext.Provider>
   );

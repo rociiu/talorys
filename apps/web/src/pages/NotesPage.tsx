@@ -9,8 +9,10 @@ import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, S
 import { keys, taskDataKeys, useApiMutation, useNotes, useProjects } from "../hooks/queries";
 import { api } from "../lib/api";
 import { cn, relativeTime } from "../lib/utils";
-import { DEFAULT_NOTE_TITLE, displayNoteTitle, isNoteDirty, normalizeSavedNoteTitle } from "../lib/noteTitle";
-import { useI18n } from "../lib/i18n";
+import { useSession } from "../hooks/session";
+import { useToast } from "../hooks/toast";
+import { type NoteDraft, DEFAULT_NOTE_TITLE, displayNoteTitle, isNoteDirty, normalizeSavedNoteTitle } from "../lib/noteTitle";
+import { i18nNow, useI18n } from "../lib/i18n";
 
 export default function NotesPage() {
   const i18n = useI18n();
@@ -206,6 +208,9 @@ function writeStoredFlag(key: string, value: boolean): void {
 function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   const { t } = useI18n();
   const projects = useProjects();
+  const { noteDrafts: drafts } = useSession();
+  const toast = useToast();
+  const [recovery, setRecovery] = useState<NoteDraft | null>(null);
   const [note, setNote] = useState<Note | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [title, setTitle] = useState("");
@@ -247,22 +252,27 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   useEffect(() => {
     // Ignore a superseded load: a late response must not overwrite what the owner already typed.
     let stale = false;
-    api<{ note: Note }>(`/notes/${id}`)
-      .then((r) => {
+    const load = async () => {
+      const draft = await drafts.get(id);
+      if (stale) return;
+      if (draft) setRecovery(draft);
+      try {
+        const r = await api<{ note: Note }>(`/notes/${id}`);
         if (stale) return;
         setNote(r.note);
         setTitle(r.note.title);
         setContent(r.note.content);
         setProjectId(r.note.project_id ?? "");
         if (!r.note.content) setMode("edit");
-      })
-      .catch((error) => {
+      } catch (error) {
         if (!stale) setLoadError(error);
-      });
+      }
+    };
+    void load();
     return () => {
       stale = true;
     };
-  }, [id]);
+  }, [id, drafts]);
 
   // If the note's assigned project is deleted while the editor is open, clear it so autosave stays valid.
   useEffect(() => {
@@ -318,11 +328,24 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   useEffect(
     () => () => {
       if (!pending.current.dirty || deleted.current) return;
-      void queueSave(pending.current.body)
-        .then(() => qc.invalidateQueries({ queryKey: ["notes"] }))
-        .catch(() => {});
+      const snapshot = pending.current.body;
+      const flush: Promise<NoteDraft | null> = queueSave(snapshot).then(
+        () => {
+          if (drafts.get(id) !== flush) return null;
+          drafts.delete(id);
+          void qc.invalidateQueries({ queryKey: ["notes"] });
+          void qc.invalidateQueries({ queryKey: keys.today });
+          return null;
+        },
+        () => {
+          if (drafts.get(id) !== flush) return null;
+          toast(i18nNow().t("notes.draftKept"), "error");
+          return snapshot;
+        },
+      );
+      drafts.set(id, flush);
     },
-    [id, qc, queueSave],
+    [id, qc, queueSave, drafts, toast],
   );
 
   // Autosave shortly after typing stops.
@@ -366,6 +389,32 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
+  // Ask before resuming autosave: another device may have changed the server copy.
+  if (recovery) {
+    const finish = (restore: boolean) => {
+      if (restore) {
+        setTitle(recovery.title);
+        setContent(recovery.content);
+        setProjectId(recovery.project_id ?? "");
+        setMode("edit");
+      }
+      drafts.delete(id);
+      setRecovery(null);
+    };
+    return (
+      <div className="mx-auto max-w-2xl space-y-4 p-5">
+        <h2 className="font-semibold">{t("notes.draftKept")}</h2>
+        <p className="break-words">{recovery.title}</p>
+        <textarea aria-label={t("notes.contentLabel")} readOnly value={recovery.content} className="h-64 w-full rounded border border-border bg-surface p-3" />
+        {loadError ? <ErrorNotice error={loadError} /> : null}
+        <div className="flex flex-wrap gap-2">
+          <Button disabled={!note} onClick={() => finish(true)}>{t("notes.restoreDraft")}</Button>
+          <Button variant="outline" onClick={() => finish(false)}>{t("notes.discardDraft")}</Button>
+          <Button variant="ghost" onClick={onBack}>{t("notes.backToNotes")}</Button>
+        </div>
+      </div>
+    );
+  }
   if (loadError) return <div className="p-6"><ErrorNotice error={loadError} /></div>;
   if (!note) return <div className="flex justify-center py-16"><Spinner /></div>;
 

@@ -285,6 +285,91 @@ test.describe("Talorys owner experience", () => {
     await expect(page.getByLabel("Note title")).toHaveValue("e2e Ordered save latest");
   });
 
+  async function leaveUnsavedDraft(page: Page, original: string) {
+    await login(page);
+    await page.getByRole("link", { name: "Notes" }).first().click();
+    await page.getByRole("button", { name: "New note" }).click();
+    const title = page.getByLabel("Note title");
+    await title.fill(original);
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+
+    const path = new URL(page.url()).pathname;
+    const failed = page.waitForEvent("requestfailed", (r) => r.method() === "PATCH" && r.url().endsWith(path));
+    await page.route(`**/api${path}`, (route) =>
+      route.request().method() === "PATCH" ? route.abort() : route.continue(),
+    );
+    await title.fill("e2e Recovered title");
+    await page.getByLabel("Note content").fill("My unsaved text");
+    await page.getByRole("link", { name: "Tasks", exact: true }).first().click();
+    await failed;
+    await expect(page.getByRole("status").filter({ hasText: "Couldn't save" })).toBeVisible();
+    await page.unroute(`**/api${path}`);
+  }
+
+  async function refocusWithStaleSession(page: Page) {
+    // Advance Date.now past the session stale time without waiting a minute.
+    await page.clock.setFixedTime(new Date(Date.now() + 65_000));
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  }
+
+  function warnsBeforeUnload(page: Page) {
+    return page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  }
+
+  test("a failed navigation save survives a session refresh failure and retry", async ({ page }) => {
+    await leaveUnsavedDraft(page, "e2e Original draft");
+    let attempts = 0;
+    await page.route("**/api/auth/session", (route) => {
+      attempts++;
+      return route.abort();
+    });
+    await refocusWithStaleSession(page);
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    expect(attempts).toBe(2);
+    expect.soft(await warnsBeforeUnload(page)).toBe(true);
+    await page.unroute("**/api/auth/session");
+    await retry.click();
+
+    const title = page.getByLabel("Note title");
+    await page.getByRole("link", { name: "Notes" }).first().click();
+    await page.getByRole("button", { name: /e2e Original draft/ }).click();
+    const restore = page.getByRole("button", { name: "Restore draft" });
+    await expect(restore).toBeVisible();
+    await restore.click();
+    await expect(title).toHaveValue("e2e Recovered title");
+    await expect(page.getByLabel("Note content")).toHaveValue("My unsaved text");
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    expect(await warnsBeforeUnload(page)).toBe(false);
+    await page.reload();
+    await expect(title).toHaveValue("e2e Recovered title");
+    await expect(page.getByRole("main").locator("section").getByText("My unsaved text", { exact: true })).toBeVisible();
+  });
+
+  for (const reason of ["sign-out", "session expiry"] as const) {
+    test(`a failed navigation save is cleared on ${reason}`, async ({ page }) => {
+      const original = `e2e draft before ${reason}`;
+      await leaveUnsavedDraft(page, original);
+      expect(await warnsBeforeUnload(page)).toBe(true);
+      if (reason === "sign-out") {
+        await page.getByRole("button", { name: "Lock", exact: true }).first().click();
+      } else {
+        await page.context().clearCookies();
+        await refocusWithStaleSession(page);
+      }
+      const password = page.getByPlaceholder("Owner password");
+      await expect(password).toBeVisible();
+      expect(await warnsBeforeUnload(page)).toBe(false);
+      // Unlock in the same tab so a reload cannot mask a leaked draft.
+      await password.fill(PASSWORD);
+      await page.getByRole("button", { name: "Unlock" }).click();
+      await page.getByRole("link", { name: "Notes" }).first().click();
+      await page.getByRole("button", { name: new RegExp(original) }).click();
+      await expect(page.getByLabel("Note title")).toHaveValue(original);
+      await expect(page.getByRole("button", { name: "Restore draft" })).toHaveCount(0);
+    });
+  }
+
   test("notes support todos that can be toggled", async ({ page }) => {
     await login(page);
     await page.getByRole("link", { name: "Notes" }).first().click();
