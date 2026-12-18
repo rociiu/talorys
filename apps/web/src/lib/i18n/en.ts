@@ -700,6 +700,7 @@ export const en = {
   "notes.wideWidthHint": "Toggle wider editor column for tables and code",
   "notes.addTodo": "Add todo",
   "notes.addTodoHint": "Add todo (⌘↵ toggles the current line)",
+  "notes.serverCopy": "View saved version before replacing it",
   "notes.draftKept": "Couldn't save this note. The draft is available in this tab until you reload or sign out.",
   "notes.restoreDraft": "Restore draft",
   "notes.discardDraft": "Discard draft",

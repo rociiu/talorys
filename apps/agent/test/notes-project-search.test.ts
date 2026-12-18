@@ -27,3 +27,36 @@ describe("project-filtered note search", () => {
       .toEqual([ids[0]]);
   });
 });
+
+it("rejects a stale editor's rename without replacing newer content", async () => {
+  const c = await loggedIn();
+  const { note } = await c.json("/api/notes", { method: "POST", body: { title: "A", content: "original" } });
+  const path = `/api/notes/${note.id}`;
+  const patch = (expected_revision: number, content: string) =>
+    c.call(path, { method: "PATCH", body: { title: "B", content, expected_revision } });
+  expect((await patch(note.revision, "newer")).ok).toBe(true);
+  const stale = await patch(note.revision, "original");
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ error: { details: { note: { content: "newer", revision: 1 } } } });
+  expect((await c.json(path)).note.content).toBe("newer");
+  expect((await patch(1, "merged")).ok).toBe(true);
+});
+
+it("pages within the selected project for lists and both search modes", async () => {
+  const c = await loggedIn();
+  const project = await inAgent(({ services: s }) => {
+    const p = s.projects.create({ name: "Pages" });
+    for (const title of ["Alpha 1%", "Alpha 2%", "Alpha 3%"]) s.notes.create({ title, project_id: p.id });
+    s.notes.create({ title: "Alpha 4%" });
+    return p;
+  });
+  for (const q of ["", "alpha", "%"]) {
+    const get = async (offset: number) =>
+      (await c.json(`/api/notes?${new URLSearchParams({ q, project_id: project.id, limit: "2", offset: String(offset) })}`)).notes;
+    const first = await get(0);
+    const second = await get(2);
+    expect(first).toHaveLength(2);
+    expect(second).toHaveLength(1);
+    expect([...first, ...second].map((n) => n.title).sort()).toEqual(["Alpha 1%", "Alpha 2%", "Alpha 3%"]);
+  }
+});

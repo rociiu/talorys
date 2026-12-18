@@ -1,37 +1,38 @@
 import type { Note, Project } from "@talorys/shared";
 import { type Database, ftsQuery, likePattern, newId, now } from "../database";
-import { NotFoundError } from "../../api/errors";
+import { AppError, NotFoundError } from "../../api/errors";
 import { DUE, stripUndefined } from "./tasks";
 
 export class NoteRepository {
   constructor(private readonly db: Database) {}
 
-  list(opts: { q?: string; project_id?: string; limit?: number } = {}): Note[] {
-    if (opts.q) return this.search(opts.q, opts.limit ?? 50, opts.project_id);
+  list(opts: { q?: string; project_id?: string; limit?: number; offset?: number } = {}): Note[] {
+    if (opts.q) return this.search(opts.q, opts.limit ?? 50, opts.project_id, opts.offset);
     const params: unknown[] = [];
     let where = "";
     if (opts.project_id) {
       where = "WHERE project_id = ?";
       params.push(opts.project_id);
     }
-    return this.db.all<Note>(`SELECT * FROM tal_notes ${where} ORDER BY updated_at DESC LIMIT ?`, ...params, opts.limit ?? 500);
+    return this.db.all<Note>(`SELECT * FROM tal_notes ${where} ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`, ...params, opts.limit ?? 500, opts.offset ?? 0);
   }
 
-  search(q: string, limit = 20, projectId?: string): Note[] {
+  search(q: string, limit = 20, projectId?: string, offset = 0): Note[] {
     const projectParams = projectId ? [projectId] : [];
     const match = ftsQuery(q);
     if (match) {
       return this.db.all<Note>(
         `SELECT n.* FROM tal_notes_fts f JOIN tal_notes n ON n.rowid = f.rowid
-         WHERE tal_notes_fts MATCH ?${projectId ? " AND n.project_id = ?" : ""} ORDER BY bm25(tal_notes_fts, 2.0, 1.0) LIMIT ?`,
+         WHERE tal_notes_fts MATCH ?${projectId ? " AND n.project_id = ?" : ""} ORDER BY bm25(tal_notes_fts, 2.0, 1.0), n.id LIMIT ? OFFSET ?`,
         match,
         ...projectParams,
         limit,
+        offset,
       );
     }
     return this.db.all<Note>(
-      `SELECT * FROM tal_notes WHERE (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')${projectId ? " AND project_id = ?" : ""} ORDER BY updated_at DESC LIMIT ?`,
-      likePattern(q), likePattern(q), ...projectParams, limit,
+      `SELECT * FROM tal_notes WHERE (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')${projectId ? " AND project_id = ?" : ""} ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`,
+      likePattern(q), likePattern(q), ...projectParams, limit, offset,
     );
   }
 
@@ -48,6 +49,7 @@ export class NoteRepository {
   create(input: { title: string; content?: string; project_id?: string | null }): Note {
     const ts = now();
     const note: Note = {
+      revision: 0,
       id: newId(),
       title: input.title.trim(),
       content: input.content ?? "",
@@ -62,11 +64,15 @@ export class NoteRepository {
     return note;
   }
 
-  update(id: string, patch: { title?: string; content?: string; project_id?: string | null }): Note {
+  update(id: string, patch: { title?: string; content?: string; project_id?: string | null }, expectedRevision?: number): Note {
+    // All reads and writes here are synchronous on the same Durable Object.
     const existing = this.require(id);
-    const next = { ...existing, ...stripUndefined(patch), updated_at: now() };
+    if (expectedRevision !== undefined && existing.revision !== expectedRevision) {
+      throw new AppError("CONFLICT", "This note changed elsewhere.", { note: existing });
+    }
+    const next = { ...existing, ...stripUndefined(patch), updated_at: now(), revision: existing.revision + 1 };
     this.db.run(
-      `UPDATE tal_notes SET title = ?, content = ?, project_id = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE tal_notes SET revision = revision + 1, title = ?, content = ?, project_id = ?, updated_at = ? WHERE id = ?`,
       next.title, next.content, next.project_id, next.updated_at, id,
     );
     return next;
@@ -157,7 +163,7 @@ export class ProjectRepository {
     this.require(id);
     this.db.transaction(() => {
       this.db.run(`UPDATE tal_tasks SET project_id = NULL WHERE project_id = ?`, id);
-      this.db.run(`UPDATE tal_notes SET project_id = NULL WHERE project_id = ?`, id);
+      this.db.run(`UPDATE tal_notes SET revision = revision + 1, project_id = NULL WHERE project_id = ?`, id);
       this.db.run(`DELETE FROM tal_projects WHERE id = ?`, id);
     });
   }

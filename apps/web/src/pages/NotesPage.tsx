@@ -6,8 +6,8 @@ import { ArrowLeft, ChevronDown, CircleCheck, Crosshair, Eye, FoldHorizontal, Fo
 import { Markdown } from "../components/Markdown";
 import { WriterEditor, type WriterHandle, taskStats, toggleTaskLine } from "../components/WriterEditor";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, Select, Spinner } from "../components/ui";
-import { keys, taskDataKeys, useApiMutation, useNotes, useProjects } from "../hooks/queries";
-import { api } from "../lib/api";
+import { keys, taskDataKeys, useApiMutation, useNotePages, useProjects } from "../hooks/queries";
+import { api, ApiError } from "../lib/api";
 import { cn, relativeTime } from "../lib/utils";
 import { useSession } from "../hooks/session";
 import { useToast } from "../hooks/toast";
@@ -42,7 +42,6 @@ export default function NotesPage() {
     const t = setTimeout(() => setDebounced(q.trim()), 200);
     return () => clearTimeout(t);
   }, [q]);
-  const { data: notes, isLoading, error, refetch } = useNotes(debounced || undefined);
   const projects = useProjects();
   const projectMap = useMemo(() => new Map((projects.data ?? []).map((p) => [p.id, p.name])), [projects.data]);
   const validProjectFilter = projectFilter && projects.isSuccess && !projectMap.has(projectFilter) ? "" : projectFilter;
@@ -54,10 +53,8 @@ export default function NotesPage() {
     }
   }, [projectFilter, projects.isSuccess, projectMap, setProjectFilter]);
 
-  const filteredNotes = useMemo(
-    () => (validProjectFilter ? (notes ?? []).filter((n) => n.project_id === validProjectFilter) : (notes ?? [])),
-    [notes, validProjectFilter],
-  );
+  const { data, isLoading, error, refetch, hasNextPage, fetchNextPage, isFetchingNextPage } = useNotePages(debounced, validProjectFilter);
+  const notes = useMemo(() => data?.pages.flatMap((page) => page.items) ?? [], [data]);
   const sidebarTasks = useMemo(() => new Map((notes ?? []).map((n) => [n.id, taskStats(n.content)])), [notes]);
 
   const noteUrl = useCallback(
@@ -127,13 +124,13 @@ export default function NotesPage() {
             <div className="flex justify-center py-10">
               <Spinner />
             </div>
-          ) : !filteredNotes.length ? (
+          ) : !notes.length ? (
             <EmptyState icon={<NotebookPen className="h-8 w-8" />} title={debounced || projectFilter ? t("notes.noMatches") : t("notes.emptyTitle")}>
               {debounced || projectFilter ? t("notes.emptySearch") : t("notes.emptyBody")}
             </EmptyState>
           ) : (
             <ul className="space-y-0.5">
-              {filteredNotes.map((n) => {
+              {notes.map((n) => {
                 const tasks = sidebarTasks.get(n.id) ?? { done: 0, total: 0 };
                 const isUntitled = n.title === DEFAULT_NOTE_TITLE;
                 const proj = n.project_id ? projectMap.get(n.project_id) : undefined;
@@ -167,6 +164,9 @@ export default function NotesPage() {
                   </li>
                 );
               })}
+              {hasNextPage && (
+                <li><Button variant="ghost" loading={isFetchingNextPage} onClick={() => void fetchNextPage()}>{t("common.loadMore")}</Button></li>
+              )}
             </ul>
           )}
         </div>
@@ -210,6 +210,7 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   const projects = useProjects();
   const { noteDrafts: drafts } = useSession();
   const toast = useToast();
+  const revision = useRef(0);
   const [recovery, setRecovery] = useState<NoteDraft | null>(null);
   const [note, setNote] = useState<Note | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
@@ -259,6 +260,7 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
       try {
         const r = await api<{ note: Note }>(`/notes/${id}`);
         if (stale) return;
+        revision.current = r.note.revision;
         setNote(r.note);
         setTitle(r.note.title);
         setContent(r.note.content);
@@ -289,14 +291,21 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   // Reverting to the acknowledged note still needs a write if a different edit is in flight.
   const [saving, setSaving] = useState<Pick<Note, "title" | "content" | "project_id"> | null>(null);
   const draft = { title, content, projectId };
-  const dirty = isNoteDirty(note, draft) || isNoteDirty(saving, draft);
+  const dirty = !recovery && (isNoteDirty(note, draft) || isNoteDirty(saving, draft));
   const body = { title: savedTitle, content, project_id: projectId || null };
 
   const saveFailures = useRef(0);
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
   const queueSave = useCallback(
     (nextBody: typeof body) => {
-      const request = saveQueue.current.catch(() => {}).then(() => api<{ note: Note }>(`/notes/${id}`, { method: "PATCH", body: nextBody }));
+      const request = saveQueue.current.catch(() => {}).then(async () => {
+        // Read at dispatch, so a navigation flush follows the prior acknowledgement.
+        const result = await api<{ note: Note }>(`/notes/${id}`, {
+          method: "PATCH", body: { ...nextBody, expected_revision: revision.current },
+        });
+        revision.current = result.note.revision;
+        return result;
+      });
       saveQueue.current = request;
       return request;
     },
@@ -309,8 +318,19 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   }, {
     invalidate: [["notes"], keys.today],
     quiet: true,
-    onError: () => {
+    onError: (error) => {
       setSaving(null);
+      if (error instanceof ApiError && error.status === 409) {
+        const current = (error.details as { note?: Note } | undefined)?.note;
+        if (current && current.id === id) {
+          setRecovery(pending.current.body);
+          setNote(current);
+          setTitle(current.title);
+          setContent(current.content);
+          setProjectId(current.project_id ?? "");
+          return;
+        }
+      }
       saveFailures.current++;
     },
     onSuccess: (r) => {
@@ -347,6 +367,12 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
     },
     [id, qc, queueSave, drafts, toast],
   );
+
+  // Keep the conflict draft while navigating. Only explicit recovery can
+  // advance the revision to the server version displayed alongside it.
+  useEffect(() => {
+    if (recovery) drafts.set(id, Promise.resolve(recovery));
+  }, [recovery, drafts, id]);
 
   // Autosave shortly after typing stops.
   const saveRef = useRef(save);
@@ -392,6 +418,7 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   // Ask before resuming autosave: another device may have changed the server copy.
   if (recovery) {
     const finish = (restore: boolean) => {
+      if (note) revision.current = note.revision;
       if (restore) {
         setTitle(recovery.title);
         setContent(recovery.content);
@@ -402,10 +429,16 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
       setRecovery(null);
     };
     return (
-      <div className="mx-auto max-w-2xl space-y-4 p-5">
+      <div className="mx-auto h-full max-w-2xl space-y-4 overflow-y-auto p-5">
         <h2 className="font-semibold">{t("notes.draftKept")}</h2>
         <p className="break-words">{recovery.title}</p>
         <textarea aria-label={t("notes.contentLabel")} readOnly value={recovery.content} className="h-64 w-full rounded border border-border bg-surface p-3" />
+        {note && (
+          <details>
+            <summary className="cursor-pointer">{t("notes.serverCopy")} · {note.title}</summary>
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words">{note.content}</pre>
+          </details>
+        )}
         {loadError ? <ErrorNotice error={loadError} /> : null}
         <div className="flex flex-wrap gap-2">
           <Button disabled={!note} onClick={() => finish(true)}>{t("notes.restoreDraft")}</Button>

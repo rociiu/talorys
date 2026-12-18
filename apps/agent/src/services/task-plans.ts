@@ -65,7 +65,14 @@ export class TaskPlanService {
    * to an open task the owner already has, are left out and reported in `skipped`.
    */
   propose(conversationId: string, input: ProposedPlanInput): { draft: TaskPlanDraft; skipped: string[] } {
-    const existingTitles = new Set(this.tasks.list({ status: "open", limit: 500 }).map((t) => normalizeTitle(t.title)));
+    // Keep JS Unicode case and whitespace normalization, retaining only candidate matches.
+    const candidates = new Set(input.tasks.map((task) => normalizeTitle(task.title)));
+    const existingTitles = new Set<string>();
+    for (const title of this.tasks.openTitles()) {
+      const key = normalizeTitle(title);
+      if (candidates.has(key)) existingTitles.add(key);
+      if (existingTitles.size === candidates.size) break;
+    }
     const seen = new Set<string>();
     const skipped: string[] = [];
     const tasks: TaskPlanContent["tasks"] = [];

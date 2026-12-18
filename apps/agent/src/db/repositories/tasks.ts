@@ -47,6 +47,12 @@ const CATEGORY_PREDICATES: Record<TaskCategory, string> = {
 export class TaskRepository {
   constructor(private readonly db: Database) {}
 
+  *openTitles(): Generator<string> {
+    for (const row of this.db.iterate<{ title: string }>("SELECT title FROM tal_tasks WHERE status != 'done'")) {
+      yield row.title;
+    }
+  }
+
   list(query: TaskQuery = {}): Task[] {
     const where: string[] = [];
     const params: unknown[] = [];

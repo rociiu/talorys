@@ -161,7 +161,12 @@ dataRoutes.post("/memories/:id/correct", async (c) => {
 const NOTE_BODY_BYTES = 200_000 * 6 + 16 * 1024;
 
 dataRoutes.get("/notes", (c) => {
-  const q = query(c, z.object({ q: z.string().max(200).optional(), project_id: z.string().max(64).optional() }));
+  const q = query(c, z.object({
+    q: z.string().max(200).optional(),
+    project_id: z.string().max(64).optional(),
+    limit: z.coerce.number().int().min(1).max(500).optional(),
+    offset: z.coerce.number().int().nonnegative().optional(),
+  }));
   return c.json({ notes: c.env.agent.services.notes.list(q) });
 });
 
@@ -174,9 +179,9 @@ dataRoutes.post("/notes", async (c) => {
 dataRoutes.get("/notes/:id", (c) => c.json({ note: c.env.agent.services.notes.require(c.req.param("id")) }));
 
 dataRoutes.patch("/notes/:id", async (c) => {
-  const patch = await body(c, noteUpdateSchema, NOTE_BODY_BYTES);
+  const { expected_revision, ...patch } = await body(c, noteUpdateSchema, NOTE_BODY_BYTES);
   assertProject(c, patch.project_id);
-  return c.json({ note: c.env.agent.services.notes.update(c.req.param("id"), patch) });
+  return c.json({ note: c.env.agent.services.notes.update(c.req.param("id"), patch, expected_revision) });
 });
 
 dataRoutes.delete("/notes/:id", (c) => {

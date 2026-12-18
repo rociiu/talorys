@@ -537,6 +537,31 @@ export const MIGRATIONS: Migration[] = [
       `UPDATE tal_tasks SET completion_version = 1 WHERE status = 'done' AND completion_version = 0`,
     ],
   },
+  {
+    version: 15,
+    name: "optimistic note edits",
+    statements: [
+      `ALTER TABLE tal_notes ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`,
+      `CREATE INDEX IF NOT EXISTS tal_notes_project_updated ON tal_notes(project_id, updated_at DESC, id)`,
+    ],
+  },
+  {
+    version: 16,
+    name: "invalidate active export snapshots on source writes",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS tal_export_snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL)`,
+      // A single shared token, invalidated once per snapshot. No per-row version
+      // writes during normal operation. Ignore session, usage and cache updates.
+      ...["settings", "projects", "conversations", "messages", "memories", "tasks", "notes", "automations",
+        "mcp_servers", "event_sources", "event_rules", "events", "event_action_runs"].flatMap((table) =>
+        ["INSERT", "UPDATE", "DELETE"].map((op) => {
+          const filter = table === "settings" ? `WHEN ${op === "DELETE" ? "OLD" : "NEW"}.key = 'app.settings'` : "";
+          return `CREATE TRIGGER IF NOT EXISTS tal_export_${table}_${op} AFTER ${op} ON tal_${table}
+            ${filter} BEGIN DELETE FROM tal_export_snapshot WHERE id = 1; END`;
+        }),
+      ),
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

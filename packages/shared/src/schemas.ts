@@ -95,6 +95,7 @@ export interface MemoryHistory {
 }
 
 export interface Note {
+  revision: number;
   id: string;
   title: string;
   content: string;
@@ -301,7 +302,7 @@ export const noteCreateSchema = z.object({
   project_id: id.nullable().optional(),
 });
 export const noteUpdateSchema = z
-  .object({ title: shortText(300), content: z.string().max(200_000), project_id: id.nullable() })
+  .object({ expected_revision: z.number().int().nonnegative(), title: shortText(300), content: z.string().max(200_000), project_id: id.nullable() })
   .partial();
 
 export const projectCreateSchema = z.object({

@@ -1,4 +1,5 @@
 import { CSRF_HEADER, type ApiErrorBody, type ApiErrorCode, type ApiErrorReason, type ChatStreamEvent } from "@talorys/shared";
+import { readBackupFiles } from "./backup";
 import { i18nNow } from "./i18n";
 
 export class ApiError extends Error {
@@ -41,6 +42,18 @@ async function toApiError(res: Response): Promise<ApiError> {
     body.error?.message ??
     (res.status >= 500 ? i18nNow().t("common.temporarilyUnavailable") : i18nNow().t("common.requestFailed", { status: res.status }));
   return new ApiError(res.status, code, message, body.error?.details, body.error?.reason);
+}
+
+export async function downloadBackup(signal: AbortSignal) {
+  const response = await fetch("/api/export?parts=1", {
+    credentials: "same-origin", headers: { [CSRF_HEADER]: "1" }, signal,
+  }).catch(rethrowNetworkFailure);
+  if (!response.ok) {
+    if (response.status === 401) for (const fn of unauthorizedListeners) fn();
+    throw await toApiError(response);
+  }
+  if (!response.body) throw new NetworkError(i18nNow().t("common.connectionFailed"));
+  return readBackupFiles(response.body).catch(rethrowNetworkFailure);
 }
 
 /** Same-origin JSON API call. Cookies carry the session; the custom header defeats CSRF. */

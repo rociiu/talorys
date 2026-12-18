@@ -8,6 +8,10 @@ export type Row = Record<string, SqlValue>;
 export class Database {
   constructor(private readonly storage: DurableObjectStorage) {}
 
+  *iterate<T = Row>(query: string, ...params: unknown[]): Generator<T> {
+    for (const row of this.storage.sql.exec(query, ...params.map(normalize))) yield row as T;
+  }
+
   all<T = Row>(query: string, ...params: unknown[]): T[] {
     return this.storage.sql.exec(query, ...params.map(normalize)).toArray() as T[];
   }

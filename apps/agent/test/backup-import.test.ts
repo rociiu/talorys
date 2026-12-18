@@ -152,3 +152,19 @@ describe("backup import treats the file as untrusted", () => {
     expect(decodeTools('{"id":"1"}')).toEqual([]);
   });
 });
+
+it("removes a supersession link when a newer backup restores an active memory", async () => {
+  const c = await loggedIn();
+  const id = crypto.randomUUID();
+  const successor = crypto.randomUUID();
+  const m = { id, content: "old", category: "other", created_at: at(0), updated_at: at(1) };
+  const send = async (memories: unknown[]) => {
+    const response = await c.call("/api/import", { method: "POST", body: backupOf({ memories }) });
+    expect(response.status).toBe(200);
+  };
+  await send([{ ...m, status: "historical", superseded_by: successor }, { ...m, id: successor, content: "new" }]);
+  const get = async () => (await c.json("/api/export")).data.memories.find((x: { id: string }) => x.id === id);
+  expect((await get()).superseded_by).toBe(successor);
+  await send([{ ...m, status: "active", superseded_by: null, updated_at: at(5) }]);
+  expect(await get()).toMatchObject({ status: "active", superseded_by: null });
+});

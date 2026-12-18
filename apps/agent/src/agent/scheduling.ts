@@ -18,7 +18,7 @@ export interface Scheduler {
 
 export type AutomationExecutor = (automation: Automation) => Promise<{ status: "success" | "skipped"; result: string }>;
 
-/** A run that was missed (e.g. during an outage) by more than this is executed once on recovery. */
+/** A run that was missed (e.g. during an outage) by less than this is executed once on recovery. */
 const MAX_CATCH_UP_MS = 24 * 3600_000;
 
 export class AutomationService {
@@ -124,8 +124,20 @@ export class AutomationService {
     if (!next) {
       return this.repo.update(automation.id, { status: "completed", enabled: false, next_run: null, schedule_id: null });
     }
-    const scheduleId = await this.scheduler.schedule(next, automation.id);
-    return this.repo.update(automation.id, {
+    // Commit the intended slot before yielding to the SDK. A failed registration
+    // must never leave the just-completed occurrence eligible for catch-up.
+    this.repo.update(automation.id, { next_run: next.toISOString(), schedule_id: null });
+    return this.register(automation.id, next);
+  }
+
+  private async register(id: string, next: Date): Promise<Automation> {
+    const scheduleId = await this.scheduler.schedule(next, id);
+    const current = this.repo.get(id);
+    if (!current?.enabled || current.schedule_id || current.next_run !== next.toISOString()) {
+      await this.scheduler.cancel(scheduleId);
+      return this.repo.require(id);
+    }
+    return this.repo.update(id, {
       status: "scheduled",
       next_run: next.toISOString(),
       schedule_id: scheduleId,
@@ -238,7 +250,10 @@ export class AutomationService {
       repaired++;
       if (a.schedule_id) await this.scheduler.cancel(a.schedule_id);
       const missedAt = a.next_run ? Date.parse(a.next_run) : NaN;
-      if (!Number.isNaN(missedAt) && missedAt <= Date.now() && Date.now() - missedAt < MAX_CATCH_UP_MS) {
+      if (missedAt > Date.now() && a.status !== "running") {
+        this.repo.update(a.id, { schedule_id: null });
+        await this.register(a.id, new Date(missedAt));
+      } else if (Date.now() - missedAt < MAX_CATCH_UP_MS) {
         const scheduleId = await this.scheduler.schedule(new Date(Date.now() + 1000), a.id);
         this.repo.update(a.id, { schedule_id: scheduleId, status: "scheduled" });
       } else {

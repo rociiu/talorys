@@ -212,6 +212,25 @@ test.describe("Talorys owner experience", () => {
     await expect(page.getByRole("button", { name: /e2e Quick switch/ })).toBeVisible();
   });
 
+  test("a stale note rename preserves the draft and shows the saved version", async ({ page }) => {
+    await login(page);
+    await page.goto("/notes");
+    await page.getByRole("button", { name: "New note" }).click();
+    await expect(page.getByLabel("Note title")).toHaveValue("Untitled");
+    const path = `/api${new URL(page.url()).pathname}`;
+    const other = await page.request.patch(path, {
+      headers: { "x-talorys-request": "1" }, data: { content: "Newer server content" },
+    });
+    expect(other.ok()).toBe(true);
+    await page.getByLabel("Note title").fill("My unsaved title");
+    await page.getByText("View saved version", { exact: false }).click();
+    await expect(page.getByText("Newer server content", { exact: true })).toBeVisible();
+    await expect(page.getByText("My unsaved title", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Discard draft" }).click();
+    await expect(page.getByLabel("Note title")).toHaveValue("Untitled");
+    expect((await (await page.request.get(path)).json()).note.content).toBe("Newer server content");
+  });
+
   test("reverting a note during a save survives switching notes", async ({ page }) => {
     await login(page);
     await page.getByRole("link", { name: "Notes" }).first().click();
