@@ -1148,7 +1148,10 @@ export const pl = {
     many: "Usunięto {count} elementów",
     other: "Usunięto {count} elementu",
   },
-  "settings.backupTooLarge": "Plik kopii zapasowej przekracza 25 MB.",
+  "settings.backupParts": "Pobierz wszystkie części przed opuszczeniem strony. Importuj je kolejno według numerów. Każda część jest zapisywana osobno.",
+  "settings.backupIndivisible": "Pojedynczy wpis lub ustawienia przekracza limit 25 MiB. Nie można bezpośrednio zaimportować surowego archiwum.",
+  "settings.downloadArchive": "Pobierz surowe archiwum",
+  "settings.backupTooLarge": "Plik kopii zapasowej przekracza 25 MiB.",
   "settings.importAutomationsPaused": {
     one: "Zaimportowano {count} automatyzację jako wstrzymaną — włącz ją w Automatyzacjach",
     few: "Zaimportowano {count} automatyzacje jako wstrzymane — włącz je w Automatyzacjach",

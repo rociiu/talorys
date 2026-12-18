@@ -216,7 +216,9 @@ The Usage panel separates **provider-reported tokens** from **fallback token est
 ### Back up & restore your data
 **Settings → Privacy → Download backup** exports `talorys-backup.json` containing conversations, memories (including history), tasks, notes, projects, settings, automations, and event configuration/history — never sessions, credentials, webhook tokens, or signing secrets.
 
-**Import** validates the file and merges it in one transaction: importing the same backup twice is safe, locally edited items newer than the backup are preserved, imported event sources/rules arrive disabled, historical events are never replayed, and backup files are treated as untrusted (new automations arrive paused; model, limits, demo mode, auto-memory, memory history, and agent name settings are kept intact).
+The import limit is 25 MiB per JSON file. For larger exports, Settings offers numbered parts from one snapshot. Download **all** parts before leaving the page and import them in numeric order so parent records are available first. Each file commits independently. If an import fails, earlier files remain applied and you can retry the failed file. The raw `/api/export` endpoint still returns a single snapshot. If a single record or the settings cannot fit in one file, Settings warns before offering a raw archive that cannot be imported directly.
+
+**Import** validates each file and merges it in one transaction: importing the same backup twice is safe, locally edited items newer than the backup are preserved, imported event sources/rules arrive disabled, historical events are never replayed, and backup files are treated as untrusted (new automations arrive paused; model, limits, demo mode, auto-memory, memory history, and agent name settings are kept intact).
 
 ### Update
 
