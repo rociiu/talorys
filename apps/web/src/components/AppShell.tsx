@@ -21,7 +21,6 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { Logo } from "./Logo";
 import { NotificationCenter } from "./NotificationCenter";
 import { Drawer } from "./ui";
-import type { NoteDrafts } from "../lib/noteTitle";
 import { useKeyboardOpenFlag } from "../hooks/keyboard";
 import { usePageTitle } from "../hooks/pageTitle";
 import { useSession } from "../hooks/session";
@@ -62,15 +61,6 @@ export function AppShell() {
   const { logout } = useSession();
   const settings = useSettings();
   const notifications = useNotifications();
-  // Keep failed note writes across routes, only for this authenticated shell.
-  const [noteDrafts] = useState<NoteDrafts>(() => new Map());
-  useEffect(() => {
-    const warn = (e: BeforeUnloadEvent) => {
-      if (noteDrafts.size) e.preventDefault();
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [noteDrafts]);
   const [notifOpen, setNotifOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -228,7 +218,7 @@ export function AppShell() {
 
         <main className={cn("min-h-0 flex-1", isChat ? "overflow-hidden" : "overflow-y-auto pb-20 md:pb-0")}>
           <ErrorBoundary resetKey={location.pathname}>
-            <Outlet context={noteDrafts} />
+            <Outlet />
           </ErrorBoundary>
         </main>
 

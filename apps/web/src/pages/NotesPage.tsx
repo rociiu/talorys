@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useOutletContext, useParams, useSearchParams } from "react-router";
+import { useNavigate, useParams, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Note, Project } from "@talorys/shared";
 import { ArrowLeft, ChevronDown, CircleCheck, Crosshair, Eye, FoldHorizontal, FolderKanban, Keyboard, ListTodo, NotebookPen, Pencil, Plus, Search, Trash2, UnfoldHorizontal } from "lucide-react";
@@ -9,8 +9,9 @@ import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, S
 import { keys, taskDataKeys, useApiMutation, useNotes, useProjects } from "../hooks/queries";
 import { api } from "../lib/api";
 import { cn, relativeTime } from "../lib/utils";
+import { useSession } from "../hooks/session";
 import { useToast } from "../hooks/toast";
-import { type NoteDraft, type NoteDrafts, DEFAULT_NOTE_TITLE, displayNoteTitle, isNoteDirty, normalizeSavedNoteTitle } from "../lib/noteTitle";
+import { type NoteDraft, DEFAULT_NOTE_TITLE, displayNoteTitle, isNoteDirty, normalizeSavedNoteTitle } from "../lib/noteTitle";
 import { i18nNow, useI18n } from "../lib/i18n";
 
 export default function NotesPage() {
@@ -207,7 +208,7 @@ function writeStoredFlag(key: string, value: boolean): void {
 function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   const { t } = useI18n();
   const projects = useProjects();
-  const drafts = useOutletContext<NoteDrafts>();
+  const { noteDrafts: drafts } = useSession();
   const toast = useToast();
   const [recovery, setRecovery] = useState<NoteDraft | null>(null);
   const [note, setNote] = useState<Note | null>(null);
@@ -320,14 +321,16 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
     () => () => {
       if (!pending.current.dirty || deleted.current) return;
       const snapshot = pending.current.body;
-      const flush = queueSave(snapshot).then(
+      const flush: Promise<NoteDraft | null> = queueSave(snapshot).then(
         () => {
+          if (drafts.get(id) !== flush) return null;
           drafts.delete(id);
           void qc.invalidateQueries({ queryKey: ["notes"] });
           void qc.invalidateQueries({ queryKey: keys.today });
           return null;
         },
         () => {
+          if (drafts.get(id) !== flush) return null;
           toast(i18nNow().t("notes.draftKept"), "error");
           return snapshot;
         },
