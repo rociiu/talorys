@@ -19,6 +19,10 @@ async function openSecurity(page: Page) {
 async function generate(page: Page, name: string, scope: "read" | "write" = "read"): Promise<string> {
   await page.getByLabel("Token name").fill(name);
   await page.getByLabel("Scope").selectOption(scope);
+  return submitToken(page);
+}
+
+async function submitToken(page: Page): Promise<string> {
   await page.getByRole("button", { name: "Generate token" }).click();
   const panel = page.getByRole("region", { name: "New access token" });
   await expect(panel.getByText("Copy this token now. It will not be shown again.")).toBeVisible();
@@ -100,9 +104,28 @@ test.describe("Remote access", () => {
     await expect(page.getByText("No access tokens yet.")).toBeVisible();
     expect((await bearerGet(page, first)).status()).toBe(401);
 
-    const a = await generate(page, "Sync A", "write");
-    await page.getByRole("button", { name: "Done" }).click();
-    const b = await generate(page, "Sync B");
+    // A slow list refresh must not erase the next token name after the panel is dismissed.
+    let releaseRefresh!: () => void;
+    const refresh = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    await page.route("**/api/remote/tokens", async (route) => {
+      if (route.request().method() === "GET") await refresh;
+      await route.continue();
+    });
+    const name = page.getByLabel("Token name");
+    let a: string;
+    try {
+      a = await generate(page, "Sync A", "write");
+      await page.getByRole("button", { name: "Done" }).click();
+      await name.fill("Sync B");
+      await page.getByLabel("Scope").selectOption("read");
+    } finally {
+      releaseRefresh();
+    }
+    await expect(page.getByRole("button", { name: "Generate token" })).toBeEnabled();
+    await expect(name).toHaveValue("Sync B");
+    const b = await submitToken(page);
     await page.getByRole("button", { name: "Done" }).click();
     await expect(page.getByText("2 of 20 tokens.")).toBeVisible();
     expect((await bearerGet(page, a)).status()).toBe(200);
