@@ -276,7 +276,10 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   // Keep the persisted title as the source of truth: trim whitespace and only fall back to
   // DEFAULT_NOTE_TITLE when empty, never by comparing against localized text.
   const savedTitle = normalizeSavedNoteTitle(title);
-  const dirty = isNoteDirty(note, { title, content, projectId });
+  // Reverting to the acknowledged note still needs a write if a different edit is in flight.
+  const [saving, setSaving] = useState<Pick<Note, "title" | "content" | "project_id"> | null>(null);
+  const draft = { title, content, projectId };
+  const dirty = isNoteDirty(note, draft) || isNoteDirty(saving, draft);
   const body = { title: savedTitle, content, project_id: projectId || null };
 
   const saveFailures = useRef(0);
@@ -290,13 +293,18 @@ function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
     [id],
   );
   // Quiet: autosave retries by itself, so the failure is a status in the toolbar, not a toast per attempt.
-  const save = useApiMutation(() => queueSave(body), {
+  const save = useApiMutation(() => {
+    setSaving(body);
+    return queueSave(body);
+  }, {
     invalidate: [["notes"], keys.today],
     quiet: true,
     onError: () => {
+      setSaving(null);
       saveFailures.current++;
     },
     onSuccess: (r) => {
+      setSaving(null);
       saveFailures.current = 0;
       setNote(r.note);
     },

@@ -212,6 +212,41 @@ test.describe("Talorys owner experience", () => {
     await expect(page.getByRole("button", { name: /e2e Quick switch/ })).toBeVisible();
   });
 
+  test("reverting a note during a save survives switching notes", async ({ page }) => {
+    await login(page);
+    await page.getByRole("link", { name: "Notes" }).first().click();
+    await page.getByRole("button", { name: "New note" }).click();
+    const title = page.getByLabel("Note title");
+    await title.fill("e2e Before revert");
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+
+    const notePath = new URL(page.url()).pathname;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    await page.route(`**/api${notePath}`, async (route) => {
+      if (route.request().method() === "PATCH") await gate;
+      await route.continue();
+    });
+    const started = page.waitForRequest((r) => r.method() === "PATCH" && r.url().endsWith(notePath));
+    await title.fill("e2e Temporary edit");
+    await started;
+    await title.fill("e2e Before revert");
+    const restored = page.waitForResponse(
+      (r) => r.url().endsWith(notePath) && r.request().method() === "PATCH" &&
+        r.request().postDataJSON().title === "e2e Before revert",
+      { timeout: 5000 },
+    );
+    try {
+      await page.getByRole("button", { name: "New note" }).click();
+      await expect(title).toHaveValue("Untitled");
+    } finally {
+      release();
+    }
+    expect((await restored).ok()).toBe(true);
+    await page.goto(notePath);
+    await expect(title).toHaveValue("e2e Before revert");
+  });
+
   test("note saves stay ordered when leaving during autosave", async ({ page }) => {
     await login(page);
     await page.getByRole("link", { name: "Notes" }).first().click();
