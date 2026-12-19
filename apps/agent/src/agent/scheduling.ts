@@ -154,13 +154,14 @@ export class AutomationService {
       enabled: !!next, status: next ? "scheduled" : "paused",
       next_run: next?.toISOString() ?? null, schedule_id: null,
     });
-    await Promise.all([this.cancel(a.schedule_id), next ? this.register(intent) : undefined]);
+    const [, registration] = await Promise.allSettled([this.cancel(a.schedule_id), next ? this.register(intent) : undefined]);
+    if (registration.status === "rejected") throw registration.reason;
     return this.repo.get(a.id) ?? intent;
   }
 
-  private async register(intent: Automation): Promise<void> {
+  private async register(intent: Automation): Promise<boolean> {
     const { id, next_run } = intent;
-    if (!next_run) return;
+    if (!next_run) return false;
     const token = Symbol();
     this.operations.set(id, token);
     const owns = () => {
@@ -170,18 +171,19 @@ export class AutomationService {
     };
     try {
       await this.watch.ensure();
-      if (!owns()) return;
+      if (!owns()) return false;
       const slot = Date.parse(next_run);
       const at = slot <= Date.now() ? Date.now() + 1000 : slot;
       const scheduleId = await this.scheduler.schedule(new Date(at), id);
       if (!owns()) {
         await this.cancel(scheduleId);
-        return;
+        return false;
       }
       this.repo.update(id, { schedule_id: scheduleId });
       this.settings.delete(retryKey(id));
+      return true;
     } catch (error) {
-      if (!owns()) return;
+      if (!owns()) return false;
       // Persist only the cooldown. The enabled row with no schedule_id IS
       // the work queue, including if the process dies before this write.
       this.settings.setJson(retryKey(id), Date.now() + RETRY_COOLDOWN_MS);
@@ -202,7 +204,6 @@ export class AutomationService {
     const outcome = busy
       ? { status: "skipped" as const, result: "Skipped because a manual run was in progress.", error: null }
       : await this.execute(a, execute);
-    if (!busy) this.inFlight.delete(a.id);
 
     // The receipt and advancement of the claimed slot commit together. No
     // transaction spans the executor or the asynchronous alarm registration.
@@ -219,7 +220,8 @@ export class AutomationService {
         if (!busy) this.repo.update(a.id, receipt);
         return;
       }
-      const after = new Date(Math.max(Date.now(), a.next_run ? Date.parse(a.next_run) : 0));
+      const parsed = a.next_run ? Date.parse(a.next_run) : 0;
+      const after = new Date(Number.isFinite(parsed) ? Math.max(Date.now(), parsed) : Date.now());
       const next = computeNextRun(current.schedule, this.tz(), after);
       const failed = busy ? current.status === "failed" : outcome.status === "error";
       return this.repo.update(a.id, {
@@ -242,7 +244,6 @@ export class AutomationService {
     }
     const run = this.repo.startRun(automation);
     const { status, result: lastResult, error: lastError } = await this.execute(automation, execute);
-    this.inFlight.delete(id);
     this.repo.finishRun(run.id, status, lastResult, lastError);
     if (lastError) this.activity.record("automation.failed", `Automation “${automation.name}” failed: ${lastError}`);
     this.repo.pruneRuns();
@@ -268,13 +269,15 @@ export class AutomationService {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return { status: "error" as const, result: null, error: message };
+    } finally {
+      this.inFlight.delete(automation.id);
     }
   }
 
   /** Startup and the shared interval use the same durable recovery path. */
   async reconcile({ automatic = false, pendingOnly = false } = {}): Promise<{ repaired: number }> {
     let repaired = 0;
-    if (!pendingOnly) this.repo.closeInterruptedRuns([...this.inFlight]);
+    this.repo.closeInterruptedRuns([...this.inFlight]);
     await this.watch.ensure();
     const ids = this.repo.recoveryIds(pendingOnly);
     const queue = ids.values();
@@ -304,7 +307,7 @@ export class AutomationService {
       this.operations.set(id, token);
       try {
         const alive = await this.scheduler.exists(schedule_id);
-        if (alive || this.operations.get(id) !== token) return false;
+        if (alive || this.operations.get(id) !== token || this.inFlight.has(id)) return false;
         const current = this.repo.get(id);
         if (!current?.enabled || current.schedule_id !== schedule_id || current.status === "running") return false;
         // A manual run can change the failure badge without replacing the slot.
@@ -329,7 +332,8 @@ export class AutomationService {
         status: a.status === "failed" ? "failed" : "scheduled", next_run: next.toISOString(), schedule_id: null,
       })
       : a;
-    await Promise.all([this.cancel(schedule_id), this.register(intent)]);
-    return true;
+    const [, registration] = await Promise.allSettled([this.cancel(schedule_id), this.register(intent)]);
+    if (registration.status === "rejected") throw registration.reason;
+    return registration.value;
   }
 }

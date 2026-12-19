@@ -39,7 +39,10 @@ export class AutomationWatch {
       const defer = this.scheduler.defer ?? ((fn, ms) => setTimeout(() => void fn(), ms));
       defer(async () => {
         this.retryPending = false;
-        if (!this.enabled()) return;
+        if (!this.enabled()) {
+          this.delay = 5_000;
+          return;
+        }
         await this.ensure();
         await this.repair().catch((cause) => console.error("Automation bootstrap repair failed", cause));
       }, this.delay);
@@ -49,8 +52,15 @@ export class AutomationWatch {
 
   async tick(id: string): Promise<void> {
     if (this.changing) await this.changing;
-    if (this.id && this.id !== id) return;
+    if (this.id && this.id !== id) {
+      await this.scheduler.cancel(id).catch((error) => console.error("Could not retire obsolete automation interval", error));
+      return;
+    }
     if (this.enabled()) {
+      if (!this.id) {
+        this.id = id;
+        this.delay = 5_000;
+      }
       await this.repair();
       return;
     }

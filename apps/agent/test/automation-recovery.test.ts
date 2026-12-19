@@ -352,3 +352,74 @@ it("does not restore a failure badge cleared by a manual run during a probe", ()
     await probing;
     expect(service.get(a.id)).toMatchObject({ status: "scheduled", last_error: null, last_result: "manual", run_count: 1 });
   }));
+
+it("updates unread notifications even when next-occurrence registration fails", async () => {
+  await inAgent(async (agent) => {
+    const s = agent.services;
+    const before = s.notifications.unreadCount();
+    const a = await s.automations.create(reminder);
+    const schedule = vi.spyOn(agent, "schedule");
+    try {
+      schedule.mockRejectedValueOnce(new Error("next slot unavailable"));
+      await expect(agent.runAutomation({ automationId: a.id }, { id: a.schedule_id! }))
+        .rejects.toThrow("next slot unavailable");
+      expect(s.notifications.unreadCount()).toBe(before + 1);
+      expect(agent.state.unread).toBe(before + 1);
+    } finally {
+      schedule.mockRestore();
+      await s.automations.delete(a.id);
+      s.notifications.markRead();
+      agent.refreshUnread();
+    }
+  });
+});
+
+it("reports zero repairs when superseded, clears retry keys, and closes abandoned runs on watchdog ticks", () =>
+  harness(async (s, alarms, service) => {
+    const a = await service.create(reminder);
+    await failAfterRun(s, alarms, service, a);
+    expect(s.settings.getJson<number>(`automation.retry.${a.id}`)).toBeTypeOf("number");
+    alarms.failures.clear();
+    const gate = alarms.registration = barrier();
+    const repairing = service.reconcile();
+    await gate.entered;
+    await service.update(a.id, { enabled: false });
+    expect(s.settings.getJson<number>(`automation.retry.${a.id}`)).toBeNull();
+    gate.release();
+    expect(await repairing).toEqual({ repaired: 0 });
+
+    const b = await service.create(reminder);
+    const orphan = s.automationsRepo.startRun(b);
+    s.automationsRepo.update(b.id, { status: "running", next_run: new Date(Date.now() - 1000).toISOString() });
+    const restarted = new AutomationService(s.automationsRepo, s.settings, s.activity, alarms);
+    await restarted.recover("watch");
+    expect(s.automationsRepo.getRun(orphan.id)?.status).toBe("error");
+    expect(restarted.get(b.id)?.status).toBe("scheduled");
+    expect(restarted.get(b.id)?.schedule_id).toBeTruthy();
+  }));
+
+it("resets bootstrap backoff when idle, adopts a live interval on tick, and retires duplicate intervals", () =>
+  harness(async (_, alarms, service) => {
+    alarms.failWatch = true;
+    const a = await service.create(reminder);
+    expect(alarms.timers.map((t) => t.delay)).toEqual([5000]);
+    await alarms.timers.shift()!.run();
+    expect(alarms.timers.map((t) => t.delay)).toEqual([10000]);
+    await service.delete(a.id);
+    await alarms.timers.shift()!.run();
+    expect(alarms.timers).toHaveLength(0);
+
+    // After going idle, the next failed watch install starts from 5s again.
+    const b = await service.create(reminder);
+    expect(alarms.timers.map((t) => t.delay)).toEqual([5000]);
+    alarms.failWatch = false;
+    // A live interval tick adopts the running watch ID so the next timer does not reinstall.
+    await service.recover("watch-live");
+    await alarms.timers.shift()!.run();
+    expect(alarms.installations).toBe(3);
+
+    // An obsolete duplicate interval ID is retired on its next tick.
+    await service.recover("watch-stale");
+    expect(alarms.cancelled).toContain("watch-stale");
+    await service.delete(b.id);
+  }));

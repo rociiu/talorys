@@ -152,15 +152,18 @@ export class TalorysAgent extends Agent<Env, AgentState> {
 
   /** Scheduled callback invoked by the Agents SDK (Durable Object alarm). */
   async runAutomation(payload: AutomationPayload, schedule: { id: string }): Promise<void> {
-    await this.services.automations.fire(payload.automationId, schedule.id, async (a) => {
-      try {
-        return await this.executeAutomation(a);
-      } catch (error) {
-        this.notifyFailure(a, error);
-        throw error;
-      }
-    });
-    this.refreshUnread();
+    try {
+      await this.services.automations.fire(payload.automationId, schedule.id, async (a) => {
+        try {
+          return await this.executeAutomation(a);
+        } catch (error) {
+          this.notifyFailure(a, error);
+          throw error;
+        }
+      });
+    } finally {
+      this.refreshUnread();
+    }
   }
 
   /** Coalesced scheduled callback invoked by the Agents SDK for event batch processing. */
