@@ -36,15 +36,10 @@
   and preserved, allowing the remaining statements and version bump to complete.
 - **Full-text search**: FTS5 external-content indexes for memories and notes,
   kept in sync with triggers. Tasks and conversations use escaped `LIKE`.
-- **Scheduling**: each enabled automation owns exactly one pending one-shot SDK
-  schedule (`this.schedule(date, "runAutomation", { automationId })`). When it
-  fires, `AutomationService.fire` runs it, records the run, and computes the next
-  occurrence in the owner's timezone. `onStart` reconciles lost or interrupted
-  schedules (a run missed by < 24 h executes once). Finishing an active run
-  preserves owner pauses, deletions and replacement schedules; duplicate callbacks
-  do not execute again while that run is active. The next scheduled time is
-  persisted before alarm registration so reconciliation can repair a failed
-  registration without replaying the completed occurrence.
+- **Scheduling**: an enabled automation has at most one authoritative one-shot
+  SDK job. SQLite holds the intended time even when the SDK is unavailable.
+  A single [recurring SDK callback](https://developers.cloudflare.com/agents/agent-class/schedule-tasks/)
+  checks for missing registrations while any automation is enabled.
 - **Agent turns**: `agent/runner.ts` builds context (system prompt, relevant
   memories, running summary, recent history within the token budget), calls the
   provider with tools, streams events, persists the result and records usage.
@@ -52,11 +47,56 @@
   semantic recall (`semantic/`), then are labelled current / unsure / past and
   kept within a token budget of 20% of the context limit (max 1,500 tokens).
 
+## Automation recovery
+
+The Agent owns the physical Durable Object alarm. Talorys uses the public
+Agents scheduler for automation one-shots, the recovery interval and the
+separate event dispatcher. Application code never sets or deletes that alarm
+directly.
+
+1. Before registering a one-shot, install or reuse a single five-minute
+   `scheduleEvery` callback. At startup, check every enabled automation.
+   Regular ticks inspect only missing, overdue or interrupted entries. The
+   next idle tick cancels the interval if there are no enabled automations.
+2. After execution, commit the run receipt and the next wall-clock slot (or
+   one-off completion) in one synchronous transaction. An enabled row with
+   a slot and no schedule ID needs registration. Each failed registration
+   stores a one-minute cooldown in internal settings so a restart or overlapping
+   tick won't immediately repeat it. Recovery works on up to four rows at once.
+   These timestamps are excluded from v1 backups.
+3. Keep the intended slot through retries. A missed slot less than 24 hours
+   old gets one catch-up registration. Older slots advance from the current
+   time. Interrupted runs are recorded as errors and may be caught up.
+   A crash after an external action but before recording its result can
+   still repeat that action.
+4. A pause, deletion, new slot or accepted callback invalidates pending SDK
+   operations synchronously. After an await, only the current operation can
+   attach a job to its still-enabled row. An obsolete job is cancelled on a
+   best-effort basis. Its callback cannot run without the exact stored ID.
+   A manual execution records its result without taking over scheduling.
+
+If the SDK cannot install the interval, one resident timer retries installation
+after five seconds, doubling to a five-minute cap. It also checks pending
+registrations. This timer is temporary and is lost on eviction. The next
+startup reinstalls the interval and reads pending work from SQLite. If no
+durable wakeup can be registered and the object stops running, recovery
+requires a later request or another SDK wakeup. Persistent storage or alarm
+outages can delay delivery beyond the catch-up limit.
+
+The local Workers tests drive the installed SDK alarm loop and use controlled
+scheduler failures and clock changes. A fresh service over the same SQLite
+state simulates a restart. These tests do not certify production eviction,
+alarm timing or availability during a Cloudflare outage.
+
 ## Notes and backups
 
 The editor sends the last acknowledged `revision` as `expected_revision` on
-each queued PATCH. A stale write returns HTTP 409 and the current note. The
-editor pauses autosave until the owner restores or discards the draft. Older
+each queued PATCH. The repository checks the revision before checking the
+project association. A stale write returns HTTP 409 and the current note,
+even after another session deletes its project. Unresolved drafts suspend
+autosave and remain protected by the unload warning across internal navigation.
+Restore uses the revision shown during recovery. A second change prompts a
+new conflict. Drafts remain in tab memory and sign-out clears them. Older
 API clients can still omit the precondition. Note lists apply project and
 search filters before pagination, with the note ID breaking sort ties.
 
