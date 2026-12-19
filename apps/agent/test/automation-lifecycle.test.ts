@@ -1,3 +1,4 @@
+import { AutomationService } from "../src/agent/scheduling";
 import { describe, expect, it } from "vitest";
 import { toLocalMinute } from "../src/services/time";
 import { inAgent, loggedIn } from "./helpers";
@@ -269,5 +270,32 @@ describe("run now concurrency and recovery", () => {
       await expect(agent.runAutomationNow(a.id)).resolves.toMatchObject({ status: "success" });
       await s.automations.delete(a.id);
     });
+  });
+});
+
+it("repairs a failed registration without replaying a completed occurrence", async () => {
+  await inAgent(async ({ services: s }) => {
+    const scheduled: Date[] = [];
+    let offline = false;
+    const service = new AutomationService(s.automationsRepo, s.settings, s.activity, {
+      schedule: async (at) => {
+        if (offline) throw new Error("scheduler offline");
+        scheduled.push(at);
+        return crypto.randomUUID();
+      },
+      cancel: async () => {},
+      exists: async () => false,
+    });
+    const a = await service.create({ name: "Repair", kind: "reminder", message: "Hi", schedule: { type: "interval", minutes: 15 }, enabled: true });
+    s.automationsRepo.update(a.id, { next_run: new Date(Date.now() - 1000).toISOString() });
+    offline = true;
+    await expect(service.fire(a.id, a.schedule_id!, async () => ({ status: "success", result: "done" }))).rejects.toThrow("scheduler offline");
+    const pending = service.get(a.id)!;
+    expect(pending).toMatchObject({ run_count: 1, schedule_id: null });
+    expect(Date.parse(pending.next_run!) - Date.now()).toBeGreaterThan(840_000);
+    offline = false;
+    await service.reconcile();
+    expect(scheduled.at(-1)?.toISOString()).toBe(pending.next_run);
+    await service.delete(a.id);
   });
 });

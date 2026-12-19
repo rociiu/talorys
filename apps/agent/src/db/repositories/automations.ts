@@ -22,6 +22,24 @@ function toAutomation(row: AutomationRow): Automation {
 export class AutomationRepository {
   constructor(private readonly db: Database) {}
 
+  transaction<T>(operation: () => T): T {
+    return this.db.transaction(operation);
+  }
+
+  recoveryIds(pendingOnly: boolean): string[] {
+    // Avoid one SDK lookup per healthy future alarm on each interval. Check
+    // overdue IDs too, in case an earlier existence probe itself failed.
+    return this.db.all<{ id: string }>(
+      `SELECT id FROM tal_automations WHERE enabled = 1
+       AND (? = 0 OR schedule_id IS NULL OR status = 'running' OR next_run IS NULL OR next_run <= ?)`,
+      pendingOnly, now(),
+    ).map((row) => row.id);
+  }
+
+  hasEnabled(): boolean {
+    return !!this.db.one("SELECT 1 FROM tal_automations WHERE enabled = 1 LIMIT 1");
+  }
+
   list(): Automation[] {
     return this.db
       .all<AutomationRow>(`SELECT * FROM tal_automations ORDER BY enabled DESC, next_run IS NULL, next_run ASC, created_at DESC`)
@@ -121,7 +139,7 @@ export class AutomationRepository {
   /** Keeps the run history bounded. */
   pruneRuns(keep = 500): void {
     this.db.run(
-      `DELETE FROM tal_automation_runs WHERE id NOT IN (SELECT id FROM tal_automation_runs ORDER BY started_at DESC LIMIT ?)`,
+      `DELETE FROM tal_automation_runs WHERE status != 'running' AND id NOT IN (SELECT id FROM tal_automation_runs ORDER BY started_at DESC LIMIT ?)`,
       keep,
     );
   }

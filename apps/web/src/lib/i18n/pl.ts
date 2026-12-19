@@ -787,6 +787,7 @@ export const pl = {
   "notes.wideWidthHint": "Przełącz szerszą kolumnę edytora dla tabel i kodu",
   "notes.addTodo": "Dodaj zadanie",
   "notes.addTodoHint": "Dodaj zadanie (⌘↵ przełącza bieżący wiersz)",
+  "notes.serverCopy": "Zobacz zapisaną wersję przed jej zastąpieniem",
   "notes.draftKept": "Nie udało się zapisać notatki. Szkic pozostanie na tej karcie do jej odświeżenia lub wylogowania.",
   "notes.restoreDraft": "Przywróć szkic",
   "notes.discardDraft": "Odrzuć szkic",

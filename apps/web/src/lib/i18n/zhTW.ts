@@ -692,6 +692,7 @@ export const zhTW = {
   "notes.wideWidthHint": "切換更寬的編輯欄，方便檢視表格與程式碼",
   "notes.addTodo": "新增待辦",
   "notes.addTodoHint": "新增待辦（按 ⌘↵ 切換目前行）",
+  "notes.serverCopy": "覆寫前查看已儲存的版本",
   "notes.draftKept": "筆記儲存失敗。草稿會保留在此分頁，直到重新整理或登出。",
   "notes.restoreDraft": "還原草稿",
   "notes.discardDraft": "捨棄草稿",

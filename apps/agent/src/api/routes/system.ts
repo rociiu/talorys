@@ -5,7 +5,8 @@ import { z } from "zod";
 import type { AppEnv } from "../app";
 import { body } from "../middleware";
 import { schemaVersion } from "../../db/migrations";
-import { exportData, importData } from "../../services/backup";
+import { exportStream } from "../../services/backup-export";
+import { importData } from "../../services/backup";
 import { WORKERS_AI_PRICING } from "../../ai/pricing";
 import { checkForUpdate } from "../../services/update-check";
 
@@ -109,12 +110,12 @@ systemRoutes.get("/system/update", async (c) => {
 systemRoutes.get("/activity", (c) => c.json({ activity: c.env.agent.services.activity.list(100) }));
 
 systemRoutes.get("/export", (c) => {
-  const backup = exportData(c.env.agent.services);
-  c.env.agent.services.activity.record("data.exported", "Exported a backup");
-  return new Response(JSON.stringify(backup), {
+  const parts = c.req.query("parts") === "1";
+  c.env.agent.services.activity.record("data.exported", "Started a backup export");
+  return new Response(exportStream(c.env.agent.services, parts), {
     headers: {
-      "content-type": "application/json; charset=utf-8",
-      "content-disposition": `attachment; filename="talorys-backup.json"`,
+      "content-type": parts ? "application/x-ndjson" : "application/json; charset=utf-8",
+      ...(!parts && { "content-disposition": `attachment; filename="talorys-backup.json"` }),
     },
   });
 });

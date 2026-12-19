@@ -2,15 +2,19 @@ import { type Automation, type AutomationKind, type AutomationRun, type Schedule
 import type { AutomationRepository } from "../db/repositories/automations";
 import type { SettingsService } from "../services/settings";
 import type { ActivityLog } from "../services/usage";
+import { AutomationWatch } from "./automation-watch";
 import { ValidationError } from "../api/errors";
 
 /**
  * Bridge to the Agents SDK scheduler (Durable Object alarms). Each enabled
- * automation has exactly one pending one-shot SDK schedule for its next run;
+ * automation has at most one authoritative one-shot SDK schedule for its next run;
  * after it fires we compute the following occurrence in the owner's timezone.
  * This keeps wall-clock rules correct across DST and timezone changes.
  */
 export interface Scheduler {
+  /** Idempotent, recurring SDK callback. Test-only schedulers may omit it. */
+  watch?(seconds: number): Promise<string>;
+  defer?(callback: () => Promise<void>, delayMs: number): void;
   schedule(at: Date, automationId: string): Promise<string>;
   cancel(scheduleId: string): Promise<void>;
   exists(scheduleId: string): Promise<boolean>;
@@ -18,10 +22,17 @@ export interface Scheduler {
 
 export type AutomationExecutor = (automation: Automation) => Promise<{ status: "success" | "skipped"; result: string }>;
 
-/** A run that was missed (e.g. during an outage) by more than this is executed once on recovery. */
+/** A run that was missed (e.g. during an outage) by less than this is executed once on recovery. */
 const MAX_CATCH_UP_MS = 24 * 3600_000;
 
+const retryKey = (id: string) => `automation.retry.${id}`;
+const RETRY_COOLDOWN_MS = 60_000;
+
 export class AutomationService {
+  private readonly watch: AutomationWatch;
+  // Tokens live only for the duration of an SDK operation. A new decision
+  // revokes the old token even if the new slot has exactly the same timestamp.
+  private readonly operations = new Map<string, symbol>();
   /** Automations executing in this instance; a run row left "running" without one was interrupted. */
   private readonly inFlight = new Set<string>();
 
@@ -30,7 +41,15 @@ export class AutomationService {
     private readonly settings: SettingsService,
     private readonly activity: ActivityLog,
     private readonly scheduler: Scheduler,
-  ) {}
+  ) {
+    this.watch = new AutomationWatch(scheduler, () => repo.hasEnabled(), async () => {
+      await this.reconcile({ automatic: true, pendingOnly: true });
+    });
+  }
+
+  recover(watchId: string): Promise<void> {
+    return this.watch.tick(watchId);
+  }
 
   private tz(): string {
     return this.settings.get().timezone;
@@ -57,7 +76,7 @@ export class AutomationService {
     if (!first) throw new ValidationError("That time is in the past. Choose a future time.", undefined, "SCHEDULE_TIME_IN_PAST");
     const automation = this.repo.create({ ...input, schedule });
     this.activity.record("automation.created", `Created automation “${automation.name}”`);
-    return automation.enabled ? this.arm(automation) : automation;
+    return automation.enabled ? this.replace(automation, first) : automation;
   }
 
   async update(
@@ -73,107 +92,145 @@ export class AutomationService {
       );
     }
     const timingChanged = patch.schedule !== undefined || (patch.enabled !== undefined && patch.enabled !== existing.enabled);
-    // Rescheduling an enabled automation, or turning a paused one back on, needs a run still ahead.
-    const resuming = patch.enabled === true && !existing.enabled;
-    if ((patch.schedule !== undefined && (patch.enabled ?? existing.enabled)) || resuming) {
-      const schedule = scheduleSpecSchema.parse(patch.schedule ?? existing.schedule);
-      if (!computeNextRun(schedule, this.tz(), new Date())) {
-        throw new ValidationError("That time is in the past. Choose a future time.", undefined, "SCHEDULE_TIME_IN_PAST");
-      }
+    const schedule = patch.schedule ? scheduleSpecSchema.parse(patch.schedule) : existing.schedule;
+    const needsSlot = timingChanged && (patch.enabled ?? existing.enabled);
+    const slot = needsSlot ? computeNextRun(schedule, this.tz(), new Date()) : null;
+    if (needsSlot && !slot) {
+      throw new ValidationError("That time is in the past. Choose a future time.", undefined, "SCHEDULE_TIME_IN_PAST");
     }
-    let next = this.repo.update(id, {
+    const next = this.repo.update(id, {
       name: patch.name,
       message: patch.message,
-      schedule: patch.schedule ? scheduleSpecSchema.parse(patch.schedule) : undefined,
+      schedule,
       enabled: patch.enabled,
     });
-    if (timingChanged) {
-      await this.disarm(next);
-      next = next.enabled ? await this.arm(next) : this.repo.update(id, { status: "paused", next_run: null, schedule_id: null });
-    }
-    return next;
+    if (!timingChanged) return next;
+    return this.replace(next, slot);
   }
 
   async delete(id: string): Promise<void> {
     const existing = this.repo.require(id);
-    await this.disarm(existing);
+    this.invalidate(id);
     this.repo.delete(id);
     this.activity.record("automation.deleted", `Deleted automation “${existing.name}”`);
+    await this.cancel(existing.schedule_id);
   }
 
-  /**
-   * Re-arms every enabled automation, e.g. after a timezone change or an import.
-   * Disabled automations that still hold a schedule (e.g. disabled by an import) are disarmed.
-   * A pending one-off whose local time is now in the past never ran, so it is paused, not completed.
-   */
-  async rearmAll(): Promise<void> {
-    for (const a of this.repo.list()) {
-      await this.disarm(a);
-      if (a.enabled && !computeNextRun(a.schedule, this.tz(), new Date())) {
-        this.repo.update(a.id, { enabled: false, status: "paused", next_run: null, schedule_id: null });
-        this.activity.record("automation.paused", `Paused “${a.name}”: its time has passed before it ran`);
-      } else if (a.enabled) await this.arm(a);
-      else if (a.schedule_id || a.status === "scheduled") {
-        this.repo.update(a.id, { status: "paused", next_run: null, schedule_id: null });
+  private invalidate(id: string): void {
+    this.operations.delete(id);
+    this.settings.delete(retryKey(id));
+  }
+
+  private async cancel(id: string | null): Promise<void> {
+    if (!id) return;
+    try {
+      await this.scheduler.cancel(id);
+    } catch (error) {
+      // Detachment always precedes cancellation. A surviving callback has no authority.
+      console.error("Could not cancel obsolete automation alarm", id, error);
+    }
+  }
+
+  /** Revoke all former slots synchronously before yielding to the first SDK operation. */
+  async rearmAll({ pausedOnly = false } = {}): Promise<void> {
+    const tz = this.tz();
+    const now = new Date();
+    const targets = this.repo.list().filter((a) =>
+      a.enabled ? !pausedOnly : a.schedule_id || a.next_run || a.status === "scheduled",
+    );
+    const changes = targets.map((a) => {
+      const next = a.enabled ? computeNextRun(a.schedule, tz, now) : null;
+      if (a.enabled && !next) this.activity.record("automation.paused", `Paused “${a.name}”: its time has passed before it ran`);
+      return this.replace(a, next);
+    });
+    const results = await Promise.allSettled(changes);
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
+  }
+
+  private async replace(a: Automation, next: Date | null): Promise<Automation> {
+    this.invalidate(a.id);
+    const intent = this.repo.update(a.id, {
+      enabled: !!next, status: next ? "scheduled" : "paused",
+      next_run: next?.toISOString() ?? null, schedule_id: null,
+    });
+    const [, registration] = await Promise.allSettled([this.cancel(a.schedule_id), next ? this.register(intent) : undefined]);
+    if (registration.status === "rejected") throw registration.reason;
+    return this.repo.get(a.id) ?? intent;
+  }
+
+  private async register(intent: Automation): Promise<boolean> {
+    const { id, next_run } = intent;
+    if (!next_run) return false;
+    const token = Symbol();
+    this.operations.set(id, token);
+    const owns = () => {
+      if (this.operations.get(id) !== token) return false;
+      const current = this.repo.get(id);
+      return current?.enabled && !current.schedule_id && current.next_run === next_run;
+    };
+    try {
+      await this.watch.ensure();
+      if (!owns()) return false;
+      const slot = Date.parse(next_run);
+      const at = slot <= Date.now() ? Date.now() + 1000 : slot;
+      const scheduleId = await this.scheduler.schedule(new Date(at), id);
+      if (!owns()) {
+        await this.cancel(scheduleId);
+        return false;
       }
+      this.repo.update(id, { schedule_id: scheduleId });
+      this.settings.delete(retryKey(id));
+      return true;
+    } catch (error) {
+      if (!owns()) return false;
+      // Persist only the cooldown. The enabled row with no schedule_id IS
+      // the work queue, including if the process dies before this write.
+      this.settings.setJson(retryKey(id), Date.now() + RETRY_COOLDOWN_MS);
+      throw error;
+    } finally {
+      if (this.operations.get(id) === token) this.operations.delete(id);
     }
   }
 
-  private async arm(automation: Automation, after = new Date()): Promise<Automation> {
-    const next = computeNextRun(automation.schedule, this.tz(), after);
-    if (!next) {
-      return this.repo.update(automation.id, { status: "completed", enabled: false, next_run: null, schedule_id: null });
-    }
-    const scheduleId = await this.scheduler.schedule(next, automation.id);
-    return this.repo.update(automation.id, {
-      status: "scheduled",
-      next_run: next.toISOString(),
-      schedule_id: scheduleId,
-    });
-  }
-
-  private async disarm(automation: Automation): Promise<void> {
-    if (automation.schedule_id) await this.scheduler.cancel(automation.schedule_id);
-  }
-
-  /**
-   * Called when an SDK schedule fires. Stale schedules (automation deleted,
-   * paused or re-armed since) are ignored, so double execution cannot happen.
-   */
+  /** A callback can only claim the exact ID currently attached to the row. */
   async fire(automationId: string, scheduleId: string, execute: AutomationExecutor): Promise<void> {
-    const automation = this.repo.get(automationId);
-    if (!automation?.enabled || automation.schedule_id !== scheduleId || automation.status === "running") return;
-    if (this.inFlight.has(automation.id)) {
-      // A manual run is in progress: skip this occurrence rather than running twice.
-      const run = this.repo.startRun(automation);
-      this.repo.finishRun(run.id, "skipped", "Skipped because a manual run was in progress.", null);
-      const slot = automation.next_run ? new Date(automation.next_run) : new Date();
-      const rearmed = await this.arm(this.repo.update(automation.id, { schedule_id: null }), new Date(Math.max(Date.now(), slot.getTime())));
-      if (automation.status === "failed" && rearmed.enabled) this.repo.update(automation.id, { status: "failed" });
-      return;
-    }
-    const run = this.repo.startRun(automation);
-    this.repo.update(automation.id, { status: "running" });
-    const { lastResult, lastError } = await this.execute(automation, run.id, execute);
-    const current = this.repo.get(automation.id);
-    this.repo.pruneRuns();
-    // The owner can pause, delete or reschedule while the executor awaits AI.
-    // Keep the completed run receipt without claiming a replacement schedule.
-    if (!current) return;
-    const ownsSchedule = current.enabled && current.schedule_id === scheduleId;
-    const updated = this.repo.update(automation.id, {
-      last_run: new Date().toISOString(),
-      last_result: lastResult,
-      last_error: lastError,
-      run_count: current.run_count + 1,
-      ...(ownsSchedule ? { schedule_id: null, status: lastError ? "failed" as const : "scheduled" as const } : {}),
+    const a = this.repo.get(automationId);
+    if (!a?.enabled || a.schedule_id !== scheduleId || a.status === "running") return;
+    this.invalidate(a.id);
+    const run = this.repo.startRun(a);
+    const busy = this.inFlight.has(a.id);
+    if (!busy) this.repo.update(a.id, { status: "running" });
+    const outcome = busy
+      ? { status: "skipped" as const, result: "Skipped because a manual run was in progress.", error: null }
+      : await this.execute(a, execute);
+
+    // The receipt and advancement of the claimed slot commit together. No
+    // transaction spans the executor or the asynchronous alarm registration.
+    const intent = this.repo.transaction(() => {
+      this.repo.finishRun(run.id, outcome.status, outcome.result, outcome.error);
+      if (outcome.error) this.activity.record("automation.failed", `Automation “${a.name}” failed: ${outcome.error}`);
+      const current = this.repo.get(a.id);
+      if (!current) return;
+      const receipt = busy ? {} : {
+        last_run: new Date().toISOString(), last_result: outcome.result,
+        last_error: outcome.error, run_count: current.run_count + 1,
+      };
+      if (!current.enabled || current.schedule_id !== scheduleId) {
+        if (!busy) this.repo.update(a.id, receipt);
+        return;
+      }
+      const parsed = a.next_run ? Date.parse(a.next_run) : 0;
+      const after = new Date(Number.isFinite(parsed) ? Math.max(Date.now(), parsed) : Date.now());
+      const next = computeNextRun(current.schedule, this.tz(), after);
+      const failed = busy ? current.status === "failed" : outcome.status === "error";
+      return this.repo.update(a.id, {
+        ...receipt, schedule_id: null, next_run: next?.toISOString() ?? null,
+        enabled: !!next, status: !next ? "completed" : failed ? "failed" : "scheduled",
+      });
     });
-    if (!ownsSchedule) return;
-    // Schedule the next occurrence after both "now" and the slot that just fired.
-    const slot = automation.next_run ? new Date(automation.next_run) : new Date();
-    const after = new Date(Math.max(Date.now(), slot.getTime()));
-    const rearmed = await this.arm(updated, after);
-    if (lastError && rearmed.enabled) this.repo.update(automation.id, { status: "failed" });
+    this.repo.pruneRuns();
+    if (intent?.enabled) await this.register(intent);
   }
 
   /**
@@ -186,7 +243,9 @@ export class AutomationService {
       throw new ValidationError("This automation is already running.", undefined, "AUTOMATION_ALREADY_RUNNING");
     }
     const run = this.repo.startRun(automation);
-    const { lastResult, lastError } = await this.execute(automation, run.id, execute);
+    const { status, result: lastResult, error: lastError } = await this.execute(automation, execute);
+    this.repo.finishRun(run.id, status, lastResult, lastError);
+    if (lastError) this.activity.record("automation.failed", `Automation “${automation.name}” failed: ${lastError}`);
     this.repo.pruneRuns();
     const current = this.repo.get(id);
     if (current) {
@@ -202,49 +261,79 @@ export class AutomationService {
     return this.repo.getRun(run.id) ?? run;
   }
 
-  /** Executes once and records the outcome on the run row. */
-  private async execute(
-    automation: Automation,
-    runId: string,
-    execute: AutomationExecutor,
-  ): Promise<{ lastResult: string | null; lastError: string | null }> {
+  private async execute(automation: Automation, execute: AutomationExecutor) {
     this.inFlight.add(automation.id);
     try {
       const outcome = await execute(automation);
-      const lastResult = outcome.result.slice(0, 2000);
-      this.repo.finishRun(runId, outcome.status, lastResult, null);
-      return { lastResult, lastError: null };
+      return { status: outcome.status, result: outcome.result.slice(0, 2000), error: null };
     } catch (error) {
-      const lastError = error instanceof Error ? error.message : String(error);
-      this.repo.finishRun(runId, "error", null, lastError);
-      this.activity.record("automation.failed", `Automation “${automation.name}” failed: ${lastError}`);
-      return { lastResult: null, lastError };
+      const message = error instanceof Error ? error.message : String(error);
+      return { status: "error" as const, result: null, error: message };
     } finally {
       this.inFlight.delete(automation.id);
     }
   }
 
-  /**
-   * Makes sure every enabled automation has a live SDK schedule. Recovers from
-   * interrupted runs and lost schedules; a recently missed run executes once.
-   */
-  async reconcile(): Promise<{ repaired: number }> {
+  /** Startup and the shared interval use the same durable recovery path. */
+  async reconcile({ automatic = false, pendingOnly = false } = {}): Promise<{ repaired: number }> {
     let repaired = 0;
     this.repo.closeInterruptedRuns([...this.inFlight]);
-    for (const a of this.repo.list()) {
-      if (!a.enabled) continue;
-      const alive = a.schedule_id ? await this.scheduler.exists(a.schedule_id) : false;
-      if (alive && a.status !== "running") continue;
-      repaired++;
-      if (a.schedule_id) await this.scheduler.cancel(a.schedule_id);
-      const missedAt = a.next_run ? Date.parse(a.next_run) : NaN;
-      if (!Number.isNaN(missedAt) && missedAt <= Date.now() && Date.now() - missedAt < MAX_CATCH_UP_MS) {
-        const scheduleId = await this.scheduler.schedule(new Date(Date.now() + 1000), a.id);
-        this.repo.update(a.id, { schedule_id: scheduleId, status: "scheduled" });
-      } else {
-        await this.arm(a);
+    await this.watch.ensure();
+    const ids = this.repo.recoveryIds(pendingOnly);
+    const queue = ids.values();
+    // A slow SDK operation should not hold up unrelated repairs. Workers
+    // share one iterator and claim each ID synchronously before awaiting.
+    const worker = async () => {
+      for (const id of queue) {
+        const a = this.repo.get(id);
+        if (!a?.enabled || this.operations.has(id) || this.inFlight.has(id)) continue;
+        if (automatic && (this.settings.getJson<number>(retryKey(id)) ?? 0) > Date.now()) continue;
+        try {
+          if (await this.repair(a)) repaired++;
+        } catch (error) {
+          console.error("Automation registration repair failed", id, error);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+    return { repaired };
+  }
+
+  private async repair(snapshot: Automation): Promise<boolean> {
+    let a = snapshot;
+    const { id, schedule_id } = a;
+    if (schedule_id && a.status !== "running") {
+      const token = Symbol();
+      this.operations.set(id, token);
+      try {
+        const alive = await this.scheduler.exists(schedule_id);
+        if (alive || this.operations.get(id) !== token || this.inFlight.has(id)) return false;
+        const current = this.repo.get(id);
+        if (!current?.enabled || current.schedule_id !== schedule_id || current.status === "running") return false;
+        // A manual run can change the failure badge without replacing the slot.
+        a = current;
+      } finally {
+        if (this.operations.get(id) === token) this.operations.delete(id);
       }
     }
-    return { repaired };
+
+    const now = Date.now();
+    const slot = a.next_run ? Date.parse(a.next_run) : NaN;
+    // Keep the original timestamp even when the SDK needs a short catch-up delay.
+    const next = now - slot < MAX_CATCH_UP_MS ? new Date(slot) : computeNextRun(a.schedule, this.tz(), new Date(now));
+    if (!next) {
+      this.invalidate(id);
+      this.repo.update(id, { enabled: false, status: "completed", next_run: null, schedule_id: null });
+      await this.cancel(schedule_id);
+      return true;
+    }
+    const intent = schedule_id || a.next_run !== next.toISOString() || a.status === "running"
+      ? this.repo.update(id, {
+        status: a.status === "failed" ? "failed" : "scheduled", next_run: next.toISOString(), schedule_id: null,
+      })
+      : a;
+    const [, registration] = await Promise.allSettled([this.cancel(schedule_id), this.register(intent)]);
+    if (registration.status === "rejected") throw registration.reason;
+    return registration.value;
   }
 }

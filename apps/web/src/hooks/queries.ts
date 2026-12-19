@@ -200,6 +200,22 @@ export function useMemoryHistory(id: string | null) {
   });
 }
 
+export function useNotePages(q: string, projectId: string) {
+  const size = 25;
+  return useInfiniteQuery({
+    queryKey: ["notes", "pages", q, projectId],
+    initialPageParam: 0,
+    queryFn: async ({ signal, pageParam }) => {
+      const params = new URLSearchParams({ limit: String(size + 1), offset: String(pageParam) });
+      if (q) params.set("q", q);
+      if (projectId) params.set("project_id", projectId);
+      const { notes } = await api<{ notes: Note[] }>(`/notes?${params}`, { signal });
+      return { items: notes.slice(0, size), next: notes.length > size ? pageParam + size : undefined };
+    },
+    getNextPageParam: (page) => page.next,
+  });
+}
+
 export function useNotes(q?: string, opts: { enabled?: boolean; staleTime?: number } = {}) {
   const normalized = q?.trim() ?? "";
   return useQuery({

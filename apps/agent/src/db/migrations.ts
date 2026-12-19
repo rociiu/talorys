@@ -537,6 +537,45 @@ export const MIGRATIONS: Migration[] = [
       `UPDATE tal_tasks SET completion_version = 1 WHERE status = 'done' AND completion_version = 0`,
     ],
   },
+  {
+    version: 15,
+    name: "optimistic note edits",
+    statements: [
+      `ALTER TABLE tal_notes ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`,
+      `CREATE INDEX IF NOT EXISTS tal_notes_project_updated ON tal_notes(project_id, updated_at DESC, id)`,
+    ],
+  },
+  {
+    version: 16,
+    name: "invalidate active export snapshots on source writes",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS tal_export_snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL)`,
+      // A single shared token, invalidated once per snapshot. No per-row version
+      // writes during normal operation. Ignore session, usage and cache updates.
+      ...["settings", "projects", "conversations", "messages", "memories", "tasks", "notes", "automations",
+        "mcp_servers", "event_sources", "event_rules", "events", "event_action_runs"].flatMap((table) =>
+        ["INSERT", "UPDATE", "DELETE"].map((op) => {
+          const filter = table === "settings" ? `WHEN ${op === "DELETE" ? "OLD" : "NEW"}.key = 'app.settings'` : "";
+          return `CREATE TRIGGER IF NOT EXISTS tal_export_${table}_${op} AFTER ${op} ON tal_${table}
+            ${filter} BEGIN DELETE FROM tal_export_snapshot WHERE id = 1; END`;
+        }),
+      ),
+    ],
+  },
+  {
+    version: 17,
+    name: "monotonic note revision allocator",
+    statements: [
+      // Persisted monotonic counter so deleting and restoring a note from backup
+      // can never reuse a previously issued concurrency revision (ABA).
+      `CREATE TABLE IF NOT EXISTS tal_note_revision_seq (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        next_revision INTEGER NOT NULL CHECK (next_revision >= 1)
+      )`,
+      `INSERT OR IGNORE INTO tal_note_revision_seq (id, next_revision)
+       VALUES (1, max(1, coalesce((SELECT max(revision) + 1 FROM tal_notes), 1)))`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

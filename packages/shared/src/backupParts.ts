@@ -24,39 +24,55 @@ function* successorsFirst(memories: Memories) {
  * empty on import. Return null rather than a partial set if a row cannot fit.
  */
 export function backupParts(backup: Backup, limit = BACKUP_MAX_BYTES): string[] | null {
-  const encoder = new TextEncoder();
-  const size = (json: string) => encoder.encode(json).length;
   const whole = JSON.stringify(backup);
   if (size(whole) <= limit) return [whole];
-
   const { data, ...header } = backup;
-  const parts: string[] = [];
-  let current: Record<string, unknown> = { settings: data.settings };
-  const serialize = () => JSON.stringify({ ...header, data: current });
-  let bytes = size(serialize());
-  if (bytes > limit) return null;
-
-  // Put projects before tasks and notes, conversations before messages, and
-  // sources and events before their rules and action runs.
-  const { settings: _, memories, projects, conversations, event_sources, events, ...rest } = data;
+  const { settings, memories, projects, conversations, event_sources, events, ...rest } = data;
   const collections = { projects, conversations, event_sources, events, memories: successorsFirst(memories), ...rest };
-  for (const [key, rows] of Object.entries(collections)) {
-    // A new field adds its JSON key, colon and brackets. Subsequent rows add a comma.
-    const fieldBytes = size(JSON.stringify(key)) + 3;
-    const overhead = () => key in current ? 1 : fieldBytes + Number(Object.keys(current).length > 0);
-    for (const row of rows) {
-      const rowBytes = size(JSON.stringify(row));
-      if (bytes + overhead() + rowBytes > limit) {
-        parts.push(serialize());
-        current = {};
-        bytes = size(serialize());
+  const lines = [...backupFragments(header, settings, collections, limit)].join("").trimEnd().split("\n");
+  return lines.pop() === "true" ? lines : null;
+}
+
+const encoder = new TextEncoder();
+const size = (value: string) => encoder.encode(value).byteLength;
+
+// Stream fragments, reserving space for the closing array and object delimiters.
+// In multipart mode each line is independently importable. A final marker lets
+// the client discard all provisional files if the connection ends prematurely.
+export function* backupFragments(
+  header: Omit<Backup, "data">,
+  settings: unknown,
+  collections: Record<Exclude<keyof Backup["data"], "settings">, Iterable<unknown>>,
+  limit?: number,
+) {
+  const parts = limit !== undefined;
+  const start = JSON.stringify(header).slice(0, -1) + ',"data":{';
+  const first = start + '"settings":' + JSON.stringify(settings);
+  let bytes = size(first);
+  if (parts && bytes + 2 > limit) { yield "null\n"; return; }
+  yield first;
+  for (const [name, records] of Object.entries(collections)) {
+    const field = JSON.stringify(name) + ":[";
+    let open = false;
+    for (const record of records) {
+      const json = JSON.stringify(record);
+      const length = parts ? size(json) : 0;
+      let prefix = open ? "," : "," + field;
+      if (parts && bytes + prefix.length + length + 3 > limit) {
+        yield (open ? "]" : "") + "}}\n";
+        prefix = field;
+        bytes = size(start);
+        if (bytes + prefix.length + length + 3 > limit) { yield "null\n"; return; }
+        yield start;
       }
-      bytes += overhead() + rowBytes;
-      if (bytes > limit) return null;
-      const list = (current[key] ??= []) as unknown[];
-      list.push(row);
+      yield prefix + json;
+      bytes += prefix.length + length;
+      open = true;
     }
+    if (open) {
+      yield "]";
+      bytes++;
+    } else if (!parts) yield "," + field + "]";
   }
-  parts.push(serialize());
-  return parts;
+  yield parts ? "}}\ntrue\n" : "}}";
 }

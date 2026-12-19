@@ -115,3 +115,27 @@ describe("portable backup settings", () => {
     },
   );
 });
+
+it("importing a pause leaves other pending SDK schedules in place", async () => {
+  const c = await loggedIn();
+  const create = async (name: string) => (await c.json("/api/automations", {
+    method: "POST", body: { name, message: "Stretch", kind: "reminder", schedule: { type: "interval", minutes: 15 } },
+  })).automation;
+  const paused = await create("Paused by import");
+  const retained = await create("Keep this slot");
+  try {
+    const response = await c.call("/api/import", { method: "POST", body: {
+      format: BACKUP_FORMAT, version: 1, exported_at: new Date().toISOString(),
+      data: { automations: [{ ...paused, enabled: false }] },
+    } });
+    expect(response.status).toBe(200);
+    await inAgent(async (agent) => {
+      expect(agent.services.automations.get(paused.id)).toMatchObject({ enabled: false, schedule_id: null, next_run: null });
+      expect(await agent.getScheduleById(paused.schedule_id)).toBeUndefined();
+      expect(agent.services.automations.get(retained.id)).toEqual(retained);
+      expect(await agent.getScheduleById(retained.schedule_id)).toBeDefined();
+    });
+  } finally {
+    for (const a of [paused, retained]) await c.call(`/api/automations/${a.id}`, { method: "DELETE" });
+  }
+});

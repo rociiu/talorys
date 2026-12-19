@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autosaveDelay } from "../src/pages/NotesPage";
+import { autosaveDelay } from "../src/components/NoteEditor";
 
 describe("note autosave delay", () => {
   it("saves a second after typing stops when saves are working", () => {

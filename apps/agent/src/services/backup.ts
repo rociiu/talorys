@@ -1,7 +1,5 @@
 import {
-  BACKUP_FORMAT,
   BACKUP_VERSION,
-  type Backup,
   EVENT_ACTION_RUN_STATUSES,
   EVENT_ACTION_TYPES,
   EVENT_AUTH_TYPES,
@@ -10,7 +8,6 @@ import {
   EVENT_STATUSES,
   MEMORY_CATEGORIES,
   MEMORY_STATUSES,
-  TALORYS_VERSION,
   backupSchema,
   eventRuleActionSchema,
   languagePreferenceSchema,
@@ -22,6 +19,7 @@ import {
 import type { Services } from "./container";
 import { ValidationError } from "../api/errors";
 import { decodeTools } from "../db/repositories/conversations";
+import { allocateNoteRevision } from "../db/repositories/notes";
 import { validateEndpoint } from "../mcp/url";
 
 /**
@@ -31,75 +29,7 @@ import { validateEndpoint } from "../mcp/url";
  */
 export const IMPORT_IGNORED_SETTINGS = ["model", "limits", "demoMode", "autoMemory", "memoryHistory", "agentName", "webSearch"] as const;
 
-/** Builds a portable backup. Sessions, login attempts and credentials are never exported. */
-export function exportData(s: Services): Backup {
-  const db = s.db;
-  return {
-    format: BACKUP_FORMAT,
-    version: BACKUP_VERSION,
-    exported_at: new Date().toISOString(),
-    app_version: TALORYS_VERSION,
-    data: {
-      settings: s.settings.get(),
-      conversations: db.all(`SELECT id, title, summary, summary_upto, created_at, updated_at FROM tal_conversations ORDER BY created_at`),
-      messages: db.all(`SELECT id, conversation_id, role, content, tools, status, error, created_at FROM tal_messages ORDER BY created_at`),
-      // Lifecycle fields travel with each memory; embeddings are derived data and are rebuilt after import.
-      memories: db.all(
-        `SELECT id, content, category, source, status, superseded_by, valid_from, valid_until, created_at, updated_at FROM tal_memories ORDER BY created_at`,
-      ),
-      tasks: db.all(`SELECT * FROM tal_tasks ORDER BY created_at`),
-      notes: db.all(`SELECT * FROM tal_notes ORDER BY created_at`),
-      projects: db.all(`SELECT * FROM tal_projects ORDER BY created_at`),
-      automations: db
-        .all<Record<string, unknown>>(`SELECT id, name, kind, message, schedule, enabled, created_at, updated_at FROM tal_automations`)
-        .map((a) => ({ ...a, schedule: JSON.parse(String(a.schedule)), enabled: a.enabled === 1 })),
-      // Where each server is and how it authenticates; never the credential, a session or tool choices.
-      mcp_servers: db.all(`SELECT id, name, url, auth_type, created_at FROM tal_mcp_servers ORDER BY created_at`),
-      // Event source metadata without any credentials, hashes, hints, or secrets.
-      event_sources: db
-        .all<Record<string, unknown>>(
-          `SELECT id, name, source_type, description, auth_type, allowed_event_types, rate_limit_per_min, retention_days, created_at, updated_at
-           FROM tal_event_sources ORDER BY created_at`,
-        )
-        .map((row) => ({ ...row, allowed_event_types: parseJsonSafe(row.allowed_event_types, []) })),
-      // Event rules without active enablement or AI opt-in flags.
-      event_rules: db
-        .all<Record<string, unknown>>(
-          `SELECT id, name, description, enabled, source_id, source_type, event_type, conditions, actions, priority, version, created_at, updated_at
-           FROM tal_event_rules ORDER BY priority ASC, created_at ASC`,
-        )
-        .map((row) => ({
-          ...row,
-          enabled: row.enabled === 1,
-          conditions: parseJsonSafe(row.conditions, { logic: "and", conditions: [] }),
-          actions: parseJsonSafe(row.actions, []),
-        })),
-      // Historical events without active leases.
-      events: db
-        .all<Record<string, unknown>>(
-          `SELECT id, source_id, source_name, source_type, event_type, external_id, title, description, payload,
-                  occurred_at, received_at, processed_at, status, attempts, last_error, ai_classification, matched_rule_ids, is_test
-           FROM tal_events ORDER BY received_at DESC LIMIT ?`,
-          EVENT_LIMITS.maxRetainedEvents,
-        )
-        .map((row) => ({
-          ...row,
-          payload: parseJsonSafe(row.payload, {}),
-          ai_classification: parseJsonSafe(row.ai_classification, null),
-          matched_rules: parseJsonSafe(row.matched_rule_ids, []),
-          is_test: row.is_test === 1,
-        })),
-      // Non-sensitive action run metadata.
-      event_action_runs: db
-        .all<Record<string, unknown>>(
-          `SELECT id, event_id, rule_id, rule_name, rule_version, action_id, action_type, status, idempotency_key,
-                  attempts, target_entity_type, target_entity_id, error, created_at, started_at, finished_at
-           FROM tal_event_action_runs ORDER BY created_at DESC LIMIT ?`,
-          EVENT_LIMITS.maxRetainedEvents * 2,
-        ),
-    },
-  } as unknown as Backup;
-}
+export { exportData } from "./backup-export";
 
 export interface ImportSummary {
   conversations: number;
@@ -120,15 +50,6 @@ export interface ImportSummary {
   /** Imported historical events are never replayed. */
   events: number;
   ignored_settings: string[];
-}
-
-function parseJsonSafe<T>(raw: unknown, fallback: T): T {
-  if (typeof raw !== "string") return (raw as T) ?? fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
 }
 
 const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
@@ -215,7 +136,7 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
         `INSERT INTO tal_memories (id, content, category, source, status, superseded_by, valid_from, valid_until, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET content = excluded.content, category = excluded.category, status = excluded.status,
-           valid_from = excluded.valid_from, valid_until = excluded.valid_until, updated_at = excluded.updated_at`,
+           superseded_by = NULL, valid_from = excluded.valid_from, valid_until = excluded.valid_until, updated_at = excluded.updated_at`,
         m.id, m.content, pick(m.category, MEMORY_CATEGORIES, "other"), "import", status,
         statedDate(m.valid_from), statedDate(m.valid_until), m.created_at, updated_at,
       );
@@ -252,12 +173,24 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
       );
     }
     for (const n of d.notes) {
-      db.run(
-        `INSERT INTO tal_notes (id, title, content, project_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET title = excluded.title, content = excluded.content, project_id = excluded.project_id, updated_at = excluded.updated_at
-         WHERE excluded.updated_at > tal_notes.updated_at`,
-        n.id, n.title, n.content, projectExists(n.project_id) ? n.project_id : null, n.created_at, iso(n.updated_at),
-      );
+      const updatedAt = iso(n.updated_at);
+      const existing = db.one<{ updated_at: string }>(`SELECT updated_at FROM tal_notes WHERE id = ?`, n.id);
+      // Never overwrite a newer or identical local note, and never bump its revision on a no-op import.
+      if (existing && existing.updated_at >= updatedAt) continue;
+      const projectId = projectExists(n.project_id) ? n.project_id : null;
+      // Always allocate a fresh server-side monotonic revision, ignoring any revision field in the backup.
+      const revision = allocateNoteRevision(db);
+      if (existing) {
+        db.run(
+          `UPDATE tal_notes SET revision = ?, title = ?, content = ?, project_id = ?, updated_at = ? WHERE id = ?`,
+          revision, n.title, n.content, projectId, updatedAt, n.id,
+        );
+      } else {
+        db.run(
+          `INSERT INTO tal_notes (id, revision, title, content, project_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          n.id, revision, n.title, n.content, projectId, n.created_at, updatedAt,
+        );
+      }
     }
     let automations = 0;
     for (const a of d.automations) {
@@ -496,7 +429,8 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
   });
 
   // Disarm automations the backup paused; a new timezone also moves the owner's existing schedules.
-  if (paused > 0 || s.settings.get().timezone !== previousTimezone) await s.automations.rearmAll();
+  if (s.settings.get().timezone !== previousTimezone) await s.automations.rearmAll();
+  else if (paused > 0) await s.automations.rearmAll({ pausedOnly: true });
   s.activity.record("data.imported", `Imported backup from ${backup.exported_at}`);
   return summary;
 }

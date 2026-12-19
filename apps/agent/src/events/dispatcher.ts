@@ -1,3 +1,4 @@
+import { DispatchSchedule } from "./dispatch-schedule";
 import { EVENT_LIMITS, type EventMatchedRule, type TalorysEvent } from "@talorys/shared";
 import type { Database } from "../db/database";
 import type { NotificationRepository } from "../db/repositories/automations";
@@ -25,18 +26,10 @@ export interface EventScheduler {
   exists(scheduleId: string): Promise<boolean>;
 }
 
-const DISPATCHER_SCHEDULE_KEY = "events.dispatcher_schedule";
 const RETENTION_LAST_RUN_KEY = "events.retention_last_run";
 const RETENTION_INTERVAL_MS = 6 * 3600_000;
 const FAILURE_NOTIFY_COOLDOWN_MS = 15 * 60_000;
 const MAX_FAILURE_NOTIFICATIONS_PER_DAY = 5;
-const MIN_SCHEDULE_DELAY_MS = 200;
-
-interface StoredSchedule {
-  id: string;
-  at: number;
-  generation: number;
-}
 
 export interface DispatcherDeps {
   db: Database;
@@ -87,8 +80,7 @@ export class EventDispatcher {
   private dispatching = false;
   /** Currently executing claim fencing tokens in this DO instance. */
   private readonly activeClaims = new Set<string>();
-  /** Serializes all schedule read/create/replace/cancel operations to avoid races. */
-  private scheduleChain: Promise<void> = Promise.resolve();
+  private readonly schedule: DispatchSchedule;
   /** Per-source timestamp of the last failure notification to prevent alert storms. */
   private readonly lastFailureNotifyAt = new Map<string, number>();
   /** Optional test hook for deterministic failure injection during event processing. */
@@ -96,104 +88,16 @@ export class EventDispatcher {
   /** Optional test hook invoked inside `persistExecutionPlan` right before `markPlanCreated`. */
   onBeforeMarkPlanCreated?: (eventId: string) => void;
 
-  constructor(private readonly deps: DispatcherDeps) {}
-
-  /** Serializes a scheduling operation on the coordinator chain. */
-  private enqueueScheduleOp<T>(op: () => Promise<T>): Promise<T> {
-    const next = this.scheduleChain.then(op, op);
-    this.scheduleChain = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
+  constructor(private readonly deps: DispatcherDeps) {
+    this.schedule = new DispatchSchedule(deps);
   }
 
-  /**
-   * Ensures a single authoritative coalesced SDK schedule is armed for `at` or earlier.
-   * Safe under concurrent calls: creates the replacement schedule BEFORE cancelling the old one,
-   * preserving the earliest needed time and never losing a schedule if creation fails.
-   */
-  ensureScheduled(at = new Date(Date.now() + 500)): Promise<string> {
-    return this.enqueueScheduleOp(async () => {
-      const targetMs = Math.max(Date.now() + MIN_SCHEDULE_DELAY_MS, at.getTime());
-      const stored = this.deps.settings.getJson<StoredSchedule>(DISPATCHER_SCHEDULE_KEY);
-      if (stored) {
-        const alive = await this.deps.scheduler.exists(stored.id).catch(() => false);
-        if (alive && stored.at <= targetMs + 250) {
-          return stored.id;
-        }
-        // Create replacement FIRST so a scheduling failure never drops the existing alarm.
-        const newId = await this.deps.scheduler.schedule(new Date(targetMs));
-        const nextGen = (stored.generation ?? 0) + 1;
-        this.deps.settings.setJson(DISPATCHER_SCHEDULE_KEY, {
-          id: newId,
-          at: targetMs,
-          generation: nextGen,
-        } satisfies StoredSchedule);
-        if (alive && stored.id !== newId) {
-          await this.deps.scheduler.cancel(stored.id).catch(() => undefined);
-        }
-        return newId;
-      }
-      const newId = await this.deps.scheduler.schedule(new Date(targetMs));
-      this.deps.settings.setJson(DISPATCHER_SCHEDULE_KEY, {
-        id: newId,
-        at: targetMs,
-        generation: 1,
-      } satisfies StoredSchedule);
-      return newId;
-    });
+  ensureScheduled(at?: Date): Promise<string> {
+    return this.schedule.ensureScheduled(at);
   }
 
-  /** Reconciles the single coalesced schedule with `nextDueAt()` (cancels orphaned alarm if idle). */
   reconcileScheduling(firedScheduleId?: string): Promise<boolean> {
-    return this.enqueueScheduleOp(async () => {
-      const stored = this.deps.settings.getJson<StoredSchedule>(DISPATCHER_SCHEDULE_KEY);
-      // Clear marker ONLY if it corresponds to the callback that just fired.
-      if (firedScheduleId && stored?.id === firedScheduleId) {
-        this.deps.settings.delete(DISPATCHER_SCHEDULE_KEY);
-      }
-
-      const nextDue = this.deps.events.nextDueAt();
-      const current = this.deps.settings.getJson<StoredSchedule>(DISPATCHER_SCHEDULE_KEY);
-
-      if (!nextDue) {
-        if (current) {
-          await this.deps.scheduler.cancel(current.id).catch(() => undefined);
-          this.deps.settings.delete(DISPATCHER_SCHEDULE_KEY);
-        }
-        return false;
-      }
-
-      const targetMs = Math.max(Date.now() + MIN_SCHEDULE_DELAY_MS, Date.parse(nextDue));
-      if (current) {
-        const alive = await this.deps.scheduler.exists(current.id).catch(() => false);
-        if (alive && current.at <= targetMs + 250) {
-          this.deps.events.markScheduled();
-          return true;
-        }
-        const newId = await this.deps.scheduler.schedule(new Date(targetMs));
-        this.deps.settings.setJson(DISPATCHER_SCHEDULE_KEY, {
-          id: newId,
-          at: targetMs,
-          generation: (current.generation ?? 0) + 1,
-        } satisfies StoredSchedule);
-        if (alive && current.id !== newId) {
-          await this.deps.scheduler.cancel(current.id).catch(() => undefined);
-        }
-        this.deps.events.markScheduled();
-        return true;
-      }
-
-      const newId = await this.deps.scheduler.schedule(new Date(targetMs));
-      this.deps.settings.setJson(DISPATCHER_SCHEDULE_KEY, {
-        id: newId,
-        at: targetMs,
-        generation: 1,
-      } satisfies StoredSchedule);
-      this.deps.events.markScheduled();
-      return true;
-    });
+    return this.schedule.reconcile(firedScheduleId);
   }
 
   /**
@@ -233,13 +137,7 @@ export class EventDispatcher {
     };
 
     // Ignore stale replaced alarm callbacks cleanly without touching the newer schedule marker.
-    if (opts.firedScheduleId) {
-      const stored = this.deps.settings.getJson<StoredSchedule>(DISPATCHER_SCHEDULE_KEY);
-      if (stored && stored.id !== opts.firedScheduleId) {
-        const newerAlive = await this.deps.scheduler.exists(stored.id).catch(() => false);
-        if (newerAlive) return result;
-      }
-    }
+    if (opts.firedScheduleId && await this.schedule.isReplaced(opts.firedScheduleId)) return result;
 
     if (this.dispatching) {
       // Another batch is already active in this DO; ensure follow-up work stays scheduled.

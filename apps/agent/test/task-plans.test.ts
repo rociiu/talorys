@@ -470,3 +470,20 @@ describe("persistence", () => {
     expect(stored[0]!.tools[0]).toEqual({ id: "1", name: "propose_task_plan", label: "Proposing", status: "success" });
   });
 });
+
+it("detects normalized duplicates outside the first 500 open tasks", async () => {
+  await inAgent(async ({ services: s }) => {
+    const title = uniq("Żółty   folder");
+    const duplicate = s.tasks.create({ title, priority: "low" });
+    const ids = [duplicate.id];
+    try {
+      for (let i = 0; i < 500; i++) ids.push(s.tasks.create({ title: "Earlier", priority: "urgent" }).id);
+      expect(s.tasks.list({ status: "open", limit: 500 }).some((task) => task.id === duplicate.id)).toBe(false);
+      const fresh = uniq("Fresh");
+      const draft = await propose(s, { title: "Plan", tasks: [{ title: title.toUpperCase().replace("   ", " ") }, { title: fresh }] });
+      expect(draft.plan.tasks.map((task) => task.title)).toEqual([fresh]);
+    } finally {
+      for (const id of ids) s.tasks.delete(id);
+    }
+  });
+});

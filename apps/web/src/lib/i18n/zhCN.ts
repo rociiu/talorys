@@ -692,6 +692,7 @@ export const zhCN = {
   "notes.wideWidthHint": "切换更宽的编辑栏，方便查看表格和代码",
   "notes.addTodo": "添加待办",
   "notes.addTodoHint": "添加待办（⌘↵ 切换当前行）",
+  "notes.serverCopy": "覆盖前查看已保存的版本",
   "notes.draftKept": "笔记保存失败。草稿会保留在当前标签页中，直到刷新或退出登录。",
   "notes.restoreDraft": "恢复草稿",
   "notes.discardDraft": "丢弃草稿",

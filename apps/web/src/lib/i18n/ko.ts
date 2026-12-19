@@ -693,6 +693,7 @@ export const ko = {
   "notes.wideWidthHint": "표와 코드를 보기 편하도록 편집기 너비 전환",
   "notes.addTodo": "체크박스 추가",
   "notes.addTodoHint": "체크박스 추가 (⌘↵로 현재 줄 전환)",
+  "notes.serverCopy": "덮어쓰기 전에 저장된 버전 보기",
   "notes.draftKept": "노트를 저장하지 못했습니다. 새로고침하거나 로그아웃할 때까지 이 탭에 초안이 보관됩니다.",
   "notes.restoreDraft": "초안 복원",
   "notes.discardDraft": "초안 삭제",

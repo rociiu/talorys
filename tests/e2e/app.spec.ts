@@ -212,6 +212,153 @@ test.describe("Talorys owner experience", () => {
     await expect(page.getByRole("button", { name: /e2e Quick switch/ })).toBeVisible();
   });
 
+  test("a stale note rename preserves the draft and shows the saved version", async ({ page }) => {
+    await login(page);
+    await page.goto("/notes");
+    await page.getByRole("button", { name: "New note" }).click();
+    await expect(page.getByLabel("Note title")).toHaveValue("Untitled");
+    const path = `/api${new URL(page.url()).pathname}`;
+    const other = await page.request.patch(path, {
+      headers: { "x-talorys-request": "1" }, data: { content: "Newer server content" },
+    });
+    expect(other.ok()).toBe(true);
+    await page.getByLabel("Note title").fill("My unsaved title");
+    await page.getByText("View saved version", { exact: false }).click();
+    await expect(page.getByText("Newer server content", { exact: true })).toBeVisible();
+    await expect(page.getByText("My unsaved title", { exact: true })).toBeVisible();
+    expect(await warnsBeforeUnload(page)).toBe(true);
+    await page.getByRole("button", { name: "Discard draft" }).click();
+    await expect(page.getByLabel("Note title")).toHaveValue("Untitled");
+    expect(await warnsBeforeUnload(page)).toBe(false);
+    expect((await (await page.request.get(path)).json()).note.content).toBe("Newer server content");
+  });
+
+  test("a deleted project and a second conflicting edit keep the latest draft protected", async ({ page }) => {
+    await login(page);
+    const headers = { "x-talorys-request": "1" };
+    const { project } = await (await page.request.post("/api/projects", { headers, data: { name: "Temporary" } })).json();
+    const { note } = await (await page.request.post("/api/notes", {
+      headers, data: { title: "Conflict project", project_id: project.id },
+    })).json();
+    const path = `/api/notes/${note.id}`;
+    await page.goto(`/notes/${note.id}?edit=1`);
+    const title = page.getByLabel("Note title");
+    await expect(title).toHaveValue(note.title);
+    expect((await page.request.delete(`/api/projects/${project.id}`, { headers })).ok()).toBe(true);
+    const afterProjectDelete = (await (await page.request.get(path)).json()).note;
+    expect(afterProjectDelete.revision).toBeGreaterThan(note.revision);
+    const revisions: number[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "PATCH" && r.url().endsWith(path)) revisions.push(r.postDataJSON().expected_revision);
+    });
+    await title.fill("First draft");
+    expect(await warnsBeforeUnload(page)).toBe(true);
+    const restore = page.getByRole("button", { name: "Restore draft" });
+    await expect(restore).toBeEnabled();
+    expect(await warnsBeforeUnload(page)).toBe(true);
+    await page.getByRole("link", { name: "Tasks", exact: true }).first().click();
+    await expect(restore).toHaveCount(0);
+    expect(await warnsBeforeUnload(page)).toBe(true);
+    await page.goBack();
+    await expect(restore).toBeEnabled();
+    await expect(page.getByText("First draft", { exact: true })).toBeVisible();
+    const concurrent = await page.request.patch(path, { headers, data: { content: "Concurrent text" } });
+    expect(concurrent.ok()).toBe(true);
+    const afterConcurrent = (await concurrent.json()).note;
+    expect(afterConcurrent.revision).toBeGreaterThan(afterProjectDelete.revision);
+    await page.keyboard.press("Control+s");
+    expect(revisions).toEqual([note.revision]);
+    await restore.click();
+    await title.fill("Latest draft");
+    await expect(restore).toBeEnabled();
+    await expect(page.getByText("Latest draft", { exact: true })).toBeVisible();
+    expect(await warnsBeforeUnload(page)).toBe(true);
+    expect(revisions).toEqual([note.revision, afterProjectDelete.revision]);
+    await restore.click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    expect(revisions).toEqual([note.revision, afterProjectDelete.revision, afterConcurrent.revision]);
+    expect(await warnsBeforeUnload(page)).toBe(false);
+    expect((await (await page.request.get(path)).json()).note).toMatchObject({ title: "Latest draft", project_id: null });
+  });
+
+  test("deleting and restoring a note from backup triggers conflict recovery instead of overwriting", async ({ page }) => {
+    await login(page);
+    const headers = { "x-talorys-request": "1" };
+    const { note } = await (await page.request.post("/api/notes", {
+      headers, data: { title: "Backup ABA note", content: "Original v1" },
+    })).json();
+    const path = `/api/notes/${note.id}`;
+
+    // Open the note in the editor while it is at its original revision.
+    await page.goto(`/notes/${note.id}?edit=1`);
+    const content = page.getByLabel("Note content");
+    await expect(content).toHaveValue("Original v1");
+
+    // Another session updates the note, exports a backup, deletes the note, and restores it.
+    expect((await page.request.patch(path, { headers, data: { content: "Restored server v2" } })).ok()).toBe(true);
+    const backup = await (await page.request.get("/api/export")).json();
+    expect((await page.request.delete(path, { headers })).ok()).toBe(true);
+    expect((await page.request.post("/api/import", { headers, data: backup })).ok()).toBe(true);
+
+    // Stale editor edits the note; server must reject with 409 and preserve both copies.
+    await content.fill("Local stale edit");
+    const restore = page.getByRole("button", { name: "Restore draft" });
+    await expect(restore).toBeEnabled();
+    await expect(content).toHaveValue("Local stale edit");
+    await page.getByText("View saved version", { exact: false }).click();
+    await expect(page.getByText("Restored server v2", { exact: true })).toBeVisible();
+    expect(await warnsBeforeUnload(page)).toBe(true);
+
+    // Restoring saves cleanly on top of the restored revision.
+    await restore.click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    expect(await warnsBeforeUnload(page)).toBe(false);
+    expect((await (await page.request.get(path)).json()).note.content).toBe("Local stale edit");
+  });
+
+  test("rapid return during a conflicting navigation save keeps the latest draft", async ({ page }) => {
+    await login(page);
+    await page.goto("/notes");
+    await page.getByRole("button", { name: "New note" }).click();
+    const title = page.getByLabel("Note title");
+    await expect(title).toHaveValue("Untitled");
+    const path = `/api${new URL(page.url()).pathname}`;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const writes: string[] = [];
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() === "PATCH") {
+        writes.push(route.request().postDataJSON().title);
+        if (writes.length === 1) await gate;
+      }
+      await route.continue();
+    });
+    await title.fill("First queued title");
+    await expect.poll(() => writes.length).toBe(1);
+    try {
+      await title.fill("Latest queued title");
+      const other = await page.request.patch(path, {
+        headers: { "x-talorys-request": "1" }, data: { content: "Another device" },
+      });
+      expect(other.ok()).toBe(true);
+      await page.getByRole("link", { name: "Tasks", exact: true }).first().click();
+      await expect(title).toHaveCount(0);
+      expect(await warnsBeforeUnload(page)).toBe(true);
+      await page.goBack();
+    } finally {
+      release();
+    }
+    await expect(page.getByRole("button", { name: "Restore draft" })).toBeEnabled();
+    await expect(page.getByText("Latest queued title", { exact: true })).toBeVisible();
+    expect(await warnsBeforeUnload(page)).toBe(true);
+    await page.clock.install();
+    await page.clock.fastForward(65_000);
+    expect(writes).toEqual(["First queued title", "Latest queued title"]);
+    expect((await (await page.request.get(path)).json()).note.content).toBe("Another device");
+    await page.getByRole("button", { name: "Discard draft" }).click();
+    expect(await warnsBeforeUnload(page)).toBe(false);
+  });
+
   test("reverting a note during a save survives switching notes", async ({ page }) => {
     await login(page);
     await page.getByRole("link", { name: "Notes" }).first().click();
