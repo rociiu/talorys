@@ -163,6 +163,7 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
       setSaving(null);
       const current = conflictingNote(error, id);
       if (current) {
+        saveFailures.current = 0;
         setRecovery(conflictDraft(pending.current.body, pending.current.project, current));
         void qc.invalidateQueries({ queryKey: keys.projects });
         setNote(current);
@@ -251,8 +252,9 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   }, [canAutosave, save]);
 
   useEffect(() => {
+    if (!hasUnsavedChanges) return;
     const warn = (e: BeforeUnloadEvent) => {
-      if (hasUnsavedChanges) e.preventDefault();
+      e.preventDefault();
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
@@ -262,6 +264,7 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   if (recovery) {
     const finish = (restore: boolean) => {
       if (note) revision.current = note.revision;
+      saveFailures.current = 0;
       if (restore) {
         setTitle(recovery.title);
         setContent(recovery.content);
