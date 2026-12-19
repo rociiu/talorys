@@ -32,6 +32,18 @@ function writeStoredFlag(key: string, value: boolean): void {
   } catch {}
 }
 
+function conflictingNote(error: unknown, id: string): Note | undefined {
+  if (!(error instanceof ApiError) || error.status !== 409) return;
+  const current = (error.details as { note?: Note } | undefined)?.note;
+  return current?.id === id ? current : undefined;
+}
+
+// An unchanged project assignment follows a concurrent move or deletion.
+// Restoring the text must not also restore the deleted project ID.
+function conflictDraft(local: NoteDraft, project: Note["project_id"] | undefined, current: Note): NoteDraft {
+  return local.project_id === project ? { ...local, project_id: current.project_id } : local;
+}
+
 export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   const { t } = useI18n();
   const projects = useProjects();
@@ -149,20 +161,15 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
     quiet: true,
     onError: (error) => {
       setSaving(null);
-      if (error instanceof ApiError && error.status === 409) {
-        const current = (error.details as { note?: Note } | undefined)?.note;
-        if (current && current.id === id) {
-          const local = pending.current.body;
-          // An unchanged project assignment should follow a concurrent move
-          // or deletion. Never restore a stale association over that change.
-          setRecovery(local.project_id === note?.project_id ? { ...local, project_id: current.project_id } : local);
-          void qc.invalidateQueries({ queryKey: keys.projects });
-          setNote(current);
-          setTitle(current.title);
-          setContent(current.content);
-          setProjectId(current.project_id ?? "");
-          return;
-        }
+      const current = conflictingNote(error, id);
+      if (current) {
+        setRecovery(conflictDraft(pending.current.body, pending.current.project, current));
+        void qc.invalidateQueries({ queryKey: keys.projects });
+        setNote(current);
+        setTitle(current.title);
+        setContent(current.content);
+        setProjectId(current.project_id ?? "");
+        return;
       }
       saveFailures.current++;
     },
@@ -174,14 +181,15 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   });
 
   // Flush pending edits when leaving the note (switching notes or pages) before autosave fires.
-  const pending = useRef<{ dirty: boolean; body: typeof body }>({ dirty: canAutosave, body });
-  pending.current = { dirty: canAutosave, body };
+  const latest = { canAutosave, body, project: note?.project_id };
+  const pending = useRef(latest);
+  pending.current = latest;
   const deleted = useRef(false);
   const qc = useQueryClient();
   useEffect(
     () => () => {
-      if (!pending.current.dirty || deleted.current) return;
-      const snapshot = pending.current.body;
+      if (!pending.current.canAutosave || deleted.current) return;
+      const { body: snapshot, project } = pending.current;
       const flush: Promise<NoteDraft | null> = queueSave(snapshot).then(
         () => {
           if (drafts.get(id) !== flush) return null;
@@ -190,10 +198,12 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
           void qc.invalidateQueries({ queryKey: keys.today });
           return null;
         },
-        () => {
+        (error: unknown) => {
           if (drafts.get(id) !== flush) return null;
           toast(i18nNow().t("notes.draftKept"), "error");
-          return snapshot;
+          const current = conflictingNote(error, id);
+          if (current) void qc.invalidateQueries({ queryKey: keys.projects });
+          return current ? conflictDraft(snapshot, project, current) : snapshot;
         },
       );
       drafts.set(id, flush);

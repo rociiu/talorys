@@ -276,6 +276,49 @@ test.describe("Talorys owner experience", () => {
     expect((await (await page.request.get(path)).json()).note).toMatchObject({ title: "Latest draft", project_id: null });
   });
 
+  test("rapid return during a conflicting navigation save keeps the latest draft", async ({ page }) => {
+    await login(page);
+    await page.goto("/notes");
+    await page.getByRole("button", { name: "New note" }).click();
+    const title = page.getByLabel("Note title");
+    await expect(title).toHaveValue("Untitled");
+    const path = `/api${new URL(page.url()).pathname}`;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const writes: string[] = [];
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() === "PATCH") {
+        writes.push(route.request().postDataJSON().title);
+        if (writes.length === 1) await gate;
+      }
+      await route.continue();
+    });
+    await title.fill("First queued title");
+    await expect.poll(() => writes.length).toBe(1);
+    try {
+      await title.fill("Latest queued title");
+      const other = await page.request.patch(path, {
+        headers: { "x-talorys-request": "1" }, data: { content: "Another device" },
+      });
+      expect(other.ok()).toBe(true);
+      await page.getByRole("link", { name: "Tasks", exact: true }).first().click();
+      await expect(title).toHaveCount(0);
+      expect(await warnsBeforeUnload(page)).toBe(true);
+      await page.goBack();
+    } finally {
+      release();
+    }
+    await expect(page.getByRole("button", { name: "Restore draft" })).toBeEnabled();
+    await expect(page.getByText("Latest queued title", { exact: true })).toBeVisible();
+    expect(await warnsBeforeUnload(page)).toBe(true);
+    await page.clock.install();
+    await page.clock.fastForward(65_000);
+    expect(writes).toEqual(["First queued title", "Latest queued title"]);
+    expect((await (await page.request.get(path)).json()).note.content).toBe("Another device");
+    await page.getByRole("button", { name: "Discard draft" }).click();
+    expect(await warnsBeforeUnload(page)).toBe(false);
+  });
+
   test("reverting a note during a save survives switching notes", async ({ page }) => {
     await login(page);
     await page.getByRole("link", { name: "Notes" }).first().click();
