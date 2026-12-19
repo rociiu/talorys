@@ -416,7 +416,8 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
   });
 
   // Disarm automations the backup paused; a new timezone also moves the owner's existing schedules.
-  if (paused > 0 || s.settings.get().timezone !== previousTimezone) await s.automations.rearmAll();
+  if (s.settings.get().timezone !== previousTimezone) await s.automations.rearmAll();
+  else if (paused > 0) await s.automations.rearmAll({ pausedOnly: true });
   s.activity.record("data.imported", `Imported backup from ${backup.exported_at}`);
   return summary;
 }
