@@ -562,6 +562,20 @@ export const MIGRATIONS: Migration[] = [
       ),
     ],
   },
+  {
+    version: 17,
+    name: "monotonic note revision allocator",
+    statements: [
+      // Persisted monotonic counter so deleting and restoring a note from backup
+      // can never reuse a previously issued concurrency revision (ABA).
+      `CREATE TABLE IF NOT EXISTS tal_note_revision_seq (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        next_revision INTEGER NOT NULL CHECK (next_revision >= 1)
+      )`,
+      `INSERT OR IGNORE INTO tal_note_revision_seq (id, next_revision)
+       VALUES (1, max(1, coalesce((SELECT max(revision) + 1 FROM tal_notes), 1)))`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

@@ -91,9 +91,13 @@ alarm timing or availability during a Cloudflare outage.
 ## Notes and backups
 
 The editor sends the last acknowledged `revision` as `expected_revision` on
-each queued PATCH. The repository checks the revision before checking the
+each queued PATCH. Note revisions come from a persisted monotonic SQLite
+allocator (`tal_note_revision_seq`, migration 17) rather than per-row counters,
+so deleting and restoring a note from a backup never reuses a previous revision.
+The repository checks the revision before checking the
 project association. A stale write returns HTTP 409 and the current note,
-even after another session deletes its project. Unresolved drafts suspend
+even after another session deletes its project or restores a deleted note from backup.
+Unresolved drafts suspend
 autosave and remain protected by the unload warning across internal navigation.
 Restore uses the revision shown during recovery. A second change prompts a
 new conflict. Drafts remain in tab memory and sign-out clears them. Older
@@ -282,7 +286,10 @@ feature has never been enabled. Migrations 8–10 add remote access tokens and
 their counters; migration 11 adds `tal_task_plan_drafts` for proposed task plans;
 migration 12 adds remote MCP server and tool tables; migration 13 adds the Event Ingestion Pipeline tables (`tal_event_sources`,
 `tal_events`, `tal_event_rules`, `tal_event_action_runs`, `tal_event_dedup`,
-`tal_event_daily_counts`).
+`tal_event_daily_counts`). Migration 14 adds `tal_tasks.completion_version`;
+migration 15 adds `tal_notes.revision` and project-ordered note indexing;
+migration 16 adds `tal_export_snapshot` and source-write invalidation triggers;
+migration 17 adds `tal_note_revision_seq` for globally monotonic note revisions.
 
 ## Event Ingestion Pipeline
 

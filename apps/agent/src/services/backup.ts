@@ -19,6 +19,7 @@ import {
 import type { Services } from "./container";
 import { ValidationError } from "../api/errors";
 import { decodeTools } from "../db/repositories/conversations";
+import { allocateNoteRevision } from "../db/repositories/notes";
 import { validateEndpoint } from "../mcp/url";
 
 /**
@@ -172,12 +173,24 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
       );
     }
     for (const n of d.notes) {
-      db.run(
-        `INSERT INTO tal_notes (id, title, content, project_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET revision = tal_notes.revision + 1, title = excluded.title, content = excluded.content, project_id = excluded.project_id, updated_at = excluded.updated_at
-         WHERE excluded.updated_at > tal_notes.updated_at`,
-        n.id, n.title, n.content, projectExists(n.project_id) ? n.project_id : null, n.created_at, iso(n.updated_at),
-      );
+      const updatedAt = iso(n.updated_at);
+      const existing = db.one<{ updated_at: string }>(`SELECT updated_at FROM tal_notes WHERE id = ?`, n.id);
+      // Never overwrite a newer or identical local note, and never bump its revision on a no-op import.
+      if (existing && existing.updated_at >= updatedAt) continue;
+      const projectId = projectExists(n.project_id) ? n.project_id : null;
+      // Always allocate a fresh server-side monotonic revision, ignoring any revision field in the backup.
+      const revision = allocateNoteRevision(db);
+      if (existing) {
+        db.run(
+          `UPDATE tal_notes SET revision = ?, title = ?, content = ?, project_id = ?, updated_at = ? WHERE id = ?`,
+          revision, n.title, n.content, projectId, updatedAt, n.id,
+        );
+      } else {
+        db.run(
+          `INSERT INTO tal_notes (id, revision, title, content, project_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          n.id, revision, n.title, n.content, projectId, n.created_at, updatedAt,
+        );
+      }
     }
     let automations = 0;
     for (const a of d.automations) {

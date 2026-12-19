@@ -245,6 +245,8 @@ test.describe("Talorys owner experience", () => {
     const title = page.getByLabel("Note title");
     await expect(title).toHaveValue(note.title);
     expect((await page.request.delete(`/api/projects/${project.id}`, { headers })).ok()).toBe(true);
+    const afterProjectDelete = (await (await page.request.get(path)).json()).note;
+    expect(afterProjectDelete.revision).toBeGreaterThan(note.revision);
     const revisions: number[] = [];
     page.on("request", (r) => {
       if (r.method() === "PATCH" && r.url().endsWith(path)) revisions.push(r.postDataJSON().expected_revision);
@@ -260,20 +262,58 @@ test.describe("Talorys owner experience", () => {
     await page.goBack();
     await expect(restore).toBeEnabled();
     await expect(page.getByText("First draft", { exact: true })).toBeVisible();
-    expect((await page.request.patch(path, { headers, data: { content: "Concurrent text" } })).ok()).toBe(true);
+    const concurrent = await page.request.patch(path, { headers, data: { content: "Concurrent text" } });
+    expect(concurrent.ok()).toBe(true);
+    const afterConcurrent = (await concurrent.json()).note;
+    expect(afterConcurrent.revision).toBeGreaterThan(afterProjectDelete.revision);
     await page.keyboard.press("Control+s");
-    expect(revisions).toEqual([0]);
+    expect(revisions).toEqual([note.revision]);
     await restore.click();
     await title.fill("Latest draft");
     await expect(restore).toBeEnabled();
     await expect(page.getByText("Latest draft", { exact: true })).toBeVisible();
     expect(await warnsBeforeUnload(page)).toBe(true);
-    expect(revisions).toEqual([0, 1]);
+    expect(revisions).toEqual([note.revision, afterProjectDelete.revision]);
     await restore.click();
     await expect(page.getByText("Saved", { exact: true })).toBeVisible();
-    expect(revisions).toEqual([0, 1, 2]);
+    expect(revisions).toEqual([note.revision, afterProjectDelete.revision, afterConcurrent.revision]);
     expect(await warnsBeforeUnload(page)).toBe(false);
     expect((await (await page.request.get(path)).json()).note).toMatchObject({ title: "Latest draft", project_id: null });
+  });
+
+  test("deleting and restoring a note from backup triggers conflict recovery instead of overwriting", async ({ page }) => {
+    await login(page);
+    const headers = { "x-talorys-request": "1" };
+    const { note } = await (await page.request.post("/api/notes", {
+      headers, data: { title: "Backup ABA note", content: "Original v1" },
+    })).json();
+    const path = `/api/notes/${note.id}`;
+
+    // Open the note in the editor while it is at its original revision.
+    await page.goto(`/notes/${note.id}?edit=1`);
+    const content = page.getByLabel("Note content");
+    await expect(content).toHaveValue("Original v1");
+
+    // Another session updates the note, exports a backup, deletes the note, and restores it.
+    expect((await page.request.patch(path, { headers, data: { content: "Restored server v2" } })).ok()).toBe(true);
+    const backup = await (await page.request.get("/api/export")).json();
+    expect((await page.request.delete(path, { headers })).ok()).toBe(true);
+    expect((await page.request.post("/api/import", { headers, data: backup })).ok()).toBe(true);
+
+    // Stale editor edits the note; server must reject with 409 and preserve both copies.
+    await content.fill("Local stale edit");
+    const restore = page.getByRole("button", { name: "Restore draft" });
+    await expect(restore).toBeEnabled();
+    await expect(content).toHaveValue("Local stale edit");
+    await page.getByText("View saved version", { exact: false }).click();
+    await expect(page.getByText("Restored server v2", { exact: true })).toBeVisible();
+    expect(await warnsBeforeUnload(page)).toBe(true);
+
+    // Restoring saves cleanly on top of the restored revision.
+    await restore.click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    expect(await warnsBeforeUnload(page)).toBe(false);
+    expect((await (await page.request.get(path)).json()).note.content).toBe("Local stale edit");
   });
 
   test("rapid return during a conflicting navigation save keeps the latest draft", async ({ page }) => {

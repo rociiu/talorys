@@ -61,9 +61,9 @@ async function enableThenDisable(s: Services) {
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const LOCAL_TIME = /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/g;
 
-/** Replaces ids by first-seen order and every timestamp by a marker, so two runs compare by content. */
-function normalize(value: unknown, ids = new Map<string, string>()): unknown {
-  if (Array.isArray(value)) return value.map((v) => normalize(v, ids));
+/** Replaces ids and monotonic revisions by first-seen order and timestamps by a marker, so two runs compare by content. */
+function normalize(value: unknown, ids = new Map<string, string>(), revisions = new Map<number, string>()): unknown {
+  if (Array.isArray(value)) return value.map((v) => normalize(v, ids, revisions));
   if (value && typeof value === "object") {
     return Object.fromEntries(
       Object.entries(value).map(([k, v]) => {
@@ -71,7 +71,11 @@ function normalize(value: unknown, ids = new Map<string, string>()): unknown {
           if (!ids.has(v)) ids.set(v, `id${ids.size}`);
           return [k, ids.get(v)];
         }
-        return [k, normalize(v, ids)];
+        if (k === "revision" && typeof v === "number") {
+          if (!revisions.has(v)) revisions.set(v, `rev${revisions.size}`);
+          return [k, revisions.get(v)];
+        }
+        return [k, normalize(v, ids, revisions)];
       }),
     );
   }
