@@ -1,6 +1,6 @@
 import type { Note, Project } from "@talorys/shared";
 import { type Database, ftsQuery, likePattern, newId, now } from "../database";
-import { AppError, NotFoundError } from "../../api/errors";
+import { AppError, NotFoundError, ValidationError } from "../../api/errors";
 import { DUE, stripUndefined } from "./tasks";
 
 export class NoteRepository {
@@ -46,7 +46,14 @@ export class NoteRepository {
     return n;
   }
 
+  private assertProject(projectId?: string | null): void {
+    if (projectId && !this.db.one("SELECT 1 FROM tal_projects WHERE id = ?", projectId)) {
+      throw new ValidationError("Project does not exist.");
+    }
+  }
+
   create(input: { title: string; content?: string; project_id?: string | null }): Note {
+    this.assertProject(input.project_id);
     const ts = now();
     const note: Note = {
       revision: 0,
@@ -70,6 +77,9 @@ export class NoteRepository {
     if (expectedRevision !== undefined && existing.revision !== expectedRevision) {
       throw new AppError("CONFLICT", "This note changed elsewhere.", { note: existing });
     }
+    // A concurrent project deletion detaches the note and bumps its revision.
+    // Return that version before validating the stale editor's old project.
+    this.assertProject(patch.project_id);
     const next = { ...existing, ...stripUndefined(patch), updated_at: now(), revision: existing.revision + 1 };
     this.db.run(
       `UPDATE tal_notes SET revision = revision + 1, title = ?, content = ?, project_id = ?, updated_at = ? WHERE id = ?`,

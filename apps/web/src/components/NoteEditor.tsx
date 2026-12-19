@@ -118,7 +118,9 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   // Reverting to the acknowledged note still needs a write if a different edit is in flight.
   const [saving, setSaving] = useState<Pick<Note, "title" | "content" | "project_id"> | null>(null);
   const draft = { title, content, projectId };
-  const dirty = !recovery && (isNoteDirty(note, draft) || isNoteDirty(saving, draft));
+  const dirty = isNoteDirty(note, draft) || isNoteDirty(saving, draft);
+  const canAutosave = !recovery && dirty;
+  const hasUnsavedChanges = !!recovery || dirty;
   const body = { title: savedTitle, content, project_id: projectId || null };
 
   const saveFailures = useRef(0);
@@ -150,7 +152,11 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
       if (error instanceof ApiError && error.status === 409) {
         const current = (error.details as { note?: Note } | undefined)?.note;
         if (current && current.id === id) {
-          setRecovery(pending.current.body);
+          const local = pending.current.body;
+          // An unchanged project assignment should follow a concurrent move
+          // or deletion. Never restore a stale association over that change.
+          setRecovery(local.project_id === note?.project_id ? { ...local, project_id: current.project_id } : local);
+          void qc.invalidateQueries({ queryKey: keys.projects });
           setNote(current);
           setTitle(current.title);
           setContent(current.content);
@@ -168,8 +174,8 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   });
 
   // Flush pending edits when leaving the note (switching notes or pages) before autosave fires.
-  const pending = useRef<{ dirty: boolean; body: typeof body }>({ dirty, body });
-  pending.current = { dirty, body };
+  const pending = useRef<{ dirty: boolean; body: typeof body }>({ dirty: canAutosave, body });
+  pending.current = { dirty: canAutosave, body };
   const deleted = useRef(false);
   const qc = useQueryClient();
   useEffect(
@@ -205,10 +211,10 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   const saveRef = useRef(save);
   saveRef.current = save;
   useEffect(() => {
-    if (!dirty || save.isPending) return;
+    if (!canAutosave || save.isPending) return;
     const t = setTimeout(() => saveRef.current.mutate(undefined), autosaveDelay(saveFailures.current));
     return () => clearTimeout(t);
-  }, [dirty, title, content, projectId, save.isPending]);
+  }, [canAutosave, title, content, projectId, save.isPending]);
 
   const toggleTask = useCallback((line: number) => setContent((c) => toggleTaskLine(c, line)), []);
   const remove = useApiMutation(
@@ -227,20 +233,20 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "s") {
         e.preventDefault();
-        if (dirty && !save.isPending) save.mutate(undefined);
+        if (canAutosave && !save.isPending) save.mutate(undefined);
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [dirty, save]);
+  }, [canAutosave, save]);
 
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
-      if (dirty) e.preventDefault();
+      if (hasUnsavedChanges) e.preventDefault();
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  }, [hasUnsavedChanges]);
 
   // Ask before resuming autosave: another device may have changed the server copy.
   if (recovery) {

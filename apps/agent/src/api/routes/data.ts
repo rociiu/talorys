@@ -172,7 +172,6 @@ dataRoutes.get("/notes", (c) => {
 
 dataRoutes.post("/notes", async (c) => {
   const input = await body(c, noteCreateSchema, NOTE_BODY_BYTES);
-  assertProject(c, input.project_id);
   return c.json({ note: c.env.agent.services.notes.create(input) }, 201);
 });
 
@@ -180,7 +179,6 @@ dataRoutes.get("/notes/:id", (c) => c.json({ note: c.env.agent.services.notes.re
 
 dataRoutes.patch("/notes/:id", async (c) => {
   const { expected_revision, ...patch } = await body(c, noteUpdateSchema, NOTE_BODY_BYTES);
-  assertProject(c, patch.project_id);
   return c.json({ note: c.env.agent.services.notes.update(c.req.param("id"), patch, expected_revision) });
 });
 

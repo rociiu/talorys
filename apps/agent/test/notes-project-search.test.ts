@@ -60,3 +60,28 @@ it("pages within the selected project for lists and both search modes", async ()
     expect([...first, ...second].map((n) => n.title).sort()).toEqual(["Alpha 1%", "Alpha 2%", "Alpha 3%"]);
   }
 });
+
+it("checks a stale note revision before validating the deleted project, without mutating on errors", async () => {
+  const owner = await loggedIn();
+  const editor = await loggedIn();
+  const { project } = await owner.json("/api/projects", { method: "POST", body: { name: "Temporary" } });
+  const { note } = await owner.json("/api/notes", { method: "POST", body: { title: "Original", project_id: project.id } });
+  const path = `/api/notes/${note.id}`;
+  const original = (await editor.json(path)).note;
+  expect((await owner.call(`/api/projects/${project.id}`, { method: "DELETE" })).ok).toBe(true);
+  const current = (await editor.json(path)).note;
+  expect(current).toMatchObject({ project_id: null, revision: original.revision + 1 });
+  const patch = (body: unknown) => editor.call(path, { method: "PATCH", body });
+  const stale = await patch({ title: "Stale", project_id: original.project_id, expected_revision: original.revision });
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ error: { code: "CONFLICT", details: { note: current } } });
+  for (const revision of [current.revision, undefined]) {
+    const invalid = await patch({ content: "Rejected", project_id: project.id, expected_revision: revision });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toMatchObject({ error: { code: "VALIDATION_ERROR" } });
+    expect((await editor.json(path)).note).toEqual(current);
+  }
+  expect((await patch({ project_id: null, expected_revision: current.revision })).ok).toBe(true);
+  expect((await patch({ content: "Legacy" })).ok).toBe(true);
+  expect((await editor.json(path)).note).toMatchObject({ revision: current.revision + 2, content: "Legacy", project_id: null });
+});

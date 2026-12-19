@@ -226,9 +226,54 @@ test.describe("Talorys owner experience", () => {
     await page.getByText("View saved version", { exact: false }).click();
     await expect(page.getByText("Newer server content", { exact: true })).toBeVisible();
     await expect(page.getByText("My unsaved title", { exact: true })).toBeVisible();
+    expect(await warnsBeforeUnload(page)).toBe(true);
     await page.getByRole("button", { name: "Discard draft" }).click();
     await expect(page.getByLabel("Note title")).toHaveValue("Untitled");
+    expect(await warnsBeforeUnload(page)).toBe(false);
     expect((await (await page.request.get(path)).json()).note.content).toBe("Newer server content");
+  });
+
+  test("a deleted project and a second conflicting edit keep the latest draft protected", async ({ page }) => {
+    await login(page);
+    const headers = { "x-talorys-request": "1" };
+    const { project } = await (await page.request.post("/api/projects", { headers, data: { name: "Temporary" } })).json();
+    const { note } = await (await page.request.post("/api/notes", {
+      headers, data: { title: "Conflict project", project_id: project.id },
+    })).json();
+    const path = `/api/notes/${note.id}`;
+    await page.goto(`/notes/${note.id}?edit=1`);
+    const title = page.getByLabel("Note title");
+    await expect(title).toHaveValue(note.title);
+    expect((await page.request.delete(`/api/projects/${project.id}`, { headers })).ok()).toBe(true);
+    const revisions: number[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "PATCH" && r.url().endsWith(path)) revisions.push(r.postDataJSON().expected_revision);
+    });
+    await title.fill("First draft");
+    expect(await warnsBeforeUnload(page)).toBe(true);
+    const restore = page.getByRole("button", { name: "Restore draft" });
+    await expect(restore).toBeEnabled();
+    expect(await warnsBeforeUnload(page)).toBe(true);
+    await page.getByRole("link", { name: "Tasks", exact: true }).first().click();
+    await expect(restore).toHaveCount(0);
+    expect(await warnsBeforeUnload(page)).toBe(true);
+    await page.goBack();
+    await expect(restore).toBeEnabled();
+    await expect(page.getByText("First draft", { exact: true })).toBeVisible();
+    expect((await page.request.patch(path, { headers, data: { content: "Concurrent text" } })).ok()).toBe(true);
+    await page.keyboard.press("Control+s");
+    expect(revisions).toEqual([0]);
+    await restore.click();
+    await title.fill("Latest draft");
+    await expect(restore).toBeEnabled();
+    await expect(page.getByText("Latest draft", { exact: true })).toBeVisible();
+    expect(await warnsBeforeUnload(page)).toBe(true);
+    expect(revisions).toEqual([0, 1]);
+    await restore.click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    expect(revisions).toEqual([0, 1, 2]);
+    expect(await warnsBeforeUnload(page)).toBe(false);
+    expect((await (await page.request.get(path)).json()).note).toMatchObject({ title: "Latest draft", project_id: null });
   });
 
   test("reverting a note during a save survives switching notes", async ({ page }) => {
