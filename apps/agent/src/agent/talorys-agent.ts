@@ -46,6 +46,7 @@ export class TalorysAgent extends Agent<Env, AgentState> {
   get services(): Services {
     if (!this._services) {
       const scheduler: Scheduler = {
+        watch: async (seconds) => (await this.scheduleEvery(seconds, "recoverAutomations")).id,
         schedule: async (at, automationId) => {
           const s = await this.schedule<AutomationPayload>(at, "runAutomation", { automationId });
           return s.id;
@@ -89,7 +90,7 @@ export class TalorysAgent extends Agent<Env, AgentState> {
   override async onStart(): Promise<void> {
     const services = this.services;
     try {
-      const { repaired } = await services.automations.reconcile();
+      const { repaired } = await services.automations.reconcile({ automatic: true });
       if (repaired > 0) services.activity.record("automation.reconciled", `Recovered ${repaired} schedule(s) after restart`);
     } catch (error) {
       console.error("Schedule reconciliation failed", error);
@@ -142,6 +143,11 @@ export class TalorysAgent extends Agent<Env, AgentState> {
   refreshUnread(): void {
     const unread = this.services.notifications.unreadCount();
     if (unread !== this.state.unread) this.setState({ unread });
+  }
+
+  /** One SDK interval shared by all automations, separate from their one-shot jobs. */
+  async recoverAutomations(_payload: unknown, schedule: { id: string }): Promise<void> {
+    await this.services.automations.recover(schedule.id);
   }
 
   /** Scheduled callback invoked by the Agents SDK (Durable Object alarm). */
