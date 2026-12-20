@@ -1,8 +1,23 @@
-import { generateText, streamText, type ToolSet } from "ai";
+import { generateText, streamText, type ModelMessage, type ToolSet } from "ai";
+import { z } from "zod";
 import { createWorkersAI } from "workers-ai-provider";
 import type { AgentEvent, AIProvider, GenerateRequest, ToolRequest } from "./provider";
-import { classifyAiError, withUsage } from "./provider";
+import { classifyAiError, estimateContextTokens, withUsage } from "./provider";
 import { meteredBinding, stepUsage, type StepMeter } from "./workers-ai-usage";
+
+/** Only remove whole historical exchanges. Preserve the current user message and all tool call/result pairs. */
+function fitStepMessages(messages: ModelMessage[], inputBudget: number): ModelMessage[] {
+  let recent = messages;
+  const latestUser = messages.findLastIndex(message => message.role === "user");
+  let start = 0;
+  while (start < latestUser && estimateContextTokens(JSON.stringify(recent)) > inputBudget) {
+    const next = messages.findIndex((message, index) => index > start && message.role === "user");
+    if (next < 0 || next > latestUser) break;
+    start = next;
+    recent = messages.slice(start);
+  }
+  return recent;
+}
 
 /**
  * Cloudflare Workers AI through the AI SDK's official Workers AI provider.
@@ -17,8 +32,8 @@ export class CloudflareWorkersAIProvider implements AIProvider {
     readonly model: string,
   ) {}
 
-  private createModel(steps: StepMeter[]) {
-    const workersai = createWorkersAI({ binding: meteredBinding(this.binding, steps) });
+  private createModel(steps: StepMeter[], maxContextTokens?: number) {
+    const workersai = createWorkersAI({ binding: meteredBinding(this.binding, steps, maxContextTokens) });
     return workersai(this.model as Parameters<typeof workersai>[0], {
       chat_template_kwargs: { enable_thinking: false },
     });
@@ -28,7 +43,7 @@ export class CloudflareWorkersAIProvider implements AIProvider {
     const steps: StepMeter[] = [];
     try {
       const result = await generateText({
-        model: this.createModel(steps),
+        model: this.createModel(steps, req.maxContextTokens),
         instructions: req.system,
         messages: req.messages,
         maxOutputTokens: req.maxOutputTokens,
@@ -61,12 +76,13 @@ export class CloudflareWorkersAIProvider implements AIProvider {
       } as ToolSet[string];
     }
     const hasTools = req.tools.length > 0;
+    const schemaTokens = req.maxContextTokens === undefined ? 0 : estimateContextTokens(JSON.stringify(req.tools.map(t => ({ type: "function", function: { name: t.name, description: t.description, parameters: z.toJSONSchema(t.inputSchema, { unrepresentable: "any" }) } }))));
     let streamError: unknown = null;
     const steps: StepMeter[] = [];
     let stepIndex = 0;
     let stepOutputChars = 0;
     const result = streamText({
-      model: this.createModel(steps),
+      model: this.createModel(steps, req.maxContextTokens),
       instructions: req.system,
       messages: req.messages,
       maxOutputTokens: req.maxOutputTokens,
@@ -81,8 +97,16 @@ export class CloudflareWorkersAIProvider implements AIProvider {
             stopWhen: ({ steps }: { steps: unknown[] }) =>
               steps.length >= req.maxIterations || (req.reserveNextStep ? !req.reserveNextStep() : false),
             // On the last allowed step, or once the tool budget is spent, force a plain-text answer.
-            prepareStep: ({ stepNumber }: { stepNumber: number }) =>
-              stepNumber >= req.maxIterations - 1 || req.toolBudgetExhausted() ? { toolChoice: "none" as const } : {},
+            prepareStep: ({ stepNumber, messages }: { stepNumber: number; messages: ModelMessage[] }) => {
+              const final = stepNumber >= req.maxIterations - 1 || req.toolBudgetExhausted();
+              if (req.maxContextTokens === undefined) return final ? { toolChoice: "none" as const } : {};
+              const available = req.maxContextTokens - estimateContextTokens(JSON.stringify(req.system)) - 48;
+              const withTools = fitStepMessages(messages, available - schemaTokens);
+              if (!final && estimateContextTokens(JSON.stringify(withTools)) <= available - schemaTokens) return { messages: withTools };
+              // Tool results can consume the remaining input budget. Use that room for a final
+              // response instead of resending schemas. The binding still checks the actual input.
+              return { toolChoice: "none" as const, activeTools: [], messages: fitStepMessages(messages, available) };
+            },
           }
         : {}),
       onError: ({ error }: { error: unknown }) => {

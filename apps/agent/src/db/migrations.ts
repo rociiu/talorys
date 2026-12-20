@@ -576,6 +576,28 @@ export const MIGRATIONS: Migration[] = [
        VALUES (1, max(1, coalesce((SELECT max(revision) + 1 FROM tal_notes), 1)))`,
     ],
   },
+  {
+    version: 18,
+    name: "durable chat tool execution and approval claims",
+    statements: [
+      `ALTER TABLE tal_pending_actions ADD COLUMN claimed_at TEXT`,
+      `ALTER TABLE tal_conversations ADD COLUMN summary_upto_id TEXT`,
+      `CREATE TABLE IF NOT EXISTS tal_chat_tool_runs (
+        user_message_id TEXT NOT NULL REFERENCES tal_messages(id) ON DELETE CASCADE,
+        signature TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        label TEXT NOT NULL,
+        outcome TEXT,
+        PRIMARY KEY (user_message_id, signature)
+      )`,
+      `CREATE TABLE IF NOT EXISTS tal_chat_turns (
+        user_message_id TEXT PRIMARY KEY REFERENCES tal_messages(id) ON DELETE CASCADE,
+        assistant_message_id TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        partial_text TEXT NOT NULL DEFAULT ''
+      )`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

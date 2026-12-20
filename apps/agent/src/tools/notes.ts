@@ -4,12 +4,13 @@ import { defineTool, quoteTitle, type ToolContext, ToolError } from "./registry"
 
 function noteSnapshot(id: string, ctx: ToolContext) {
   const n = ctx.services.notes.get(id);
-  return n && [n.title, n.content, n.project_id];
+  return n && [n.title, n.content, n.project_id, n.revision];
 }
 
 export const noteTools = [
   defineTool({
     name: "create_note",
+    atomic: true,
     description: "Save a Markdown note for the owner (ideas, meeting notes, reference information).",
     permission: "write",
     maxCallsPerTurn: 3,
@@ -57,6 +58,7 @@ export const noteTools = [
   }),
   defineTool({
     name: "update_note",
+    atomic: true,
     description:
       "Rename a note and/or append text to the end of it. To replace or remove existing text, use replace_note_content, which the owner must approve.",
     permission: "write",
@@ -77,6 +79,7 @@ export const noteTools = [
   }),
   defineTool({
     name: "replace_note_content",
+    atomic: true,
     description:
       "Propose replacing the whole text of a note (to edit or remove existing text). The owner must approve it in the app before anything changes.",
     permission: "destructive",
@@ -98,6 +101,7 @@ export const noteTools = [
   }),
   defineTool({
     name: "delete_note",
+    atomic: true,
     description: "Propose permanently deleting a note. The owner must approve it in the app before anything is deleted.",
     permission: "destructive",
     maxCallsPerTurn: 2,
@@ -132,6 +136,7 @@ export const projectTools = [
   }),
   defineTool({
     name: "create_project",
+    atomic: true,
     description: "Create a lightweight project to group tasks and notes.",
     permission: "write",
     maxCallsPerTurn: 2,

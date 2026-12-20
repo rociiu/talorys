@@ -1,6 +1,6 @@
 import type { CallToolResult, Tool } from "@modelcontextprotocol/client";
 import { z } from "zod";
-import type { ToolDefinition } from "../tools/registry";
+import { ToolError, type ToolDefinition } from "../tools/registry";
 import { clip } from "../services/text";
 import type { CatalogEntry, StoredServer, StoredTool } from "./repository";
 
@@ -116,9 +116,14 @@ export function permissionSnapshot(server: StoredServer | null, tool: StoredTool
   return { server: server.id, url: server.url, auth: server.auth_type, credential, tool: tool.name, schema: tool.schema_hash };
 }
 
+/** Captures the reviewed tool and destination, excluding rotating OAuth tokens. */
+export function callPermissionSnapshot(server: StoredServer, tool: StoredTool): string {
+  return JSON.stringify([server.url, server.auth_type, server.auth_type === "bearer" ? server.credential : null, tool.schema_hash, tool.policy]);
+}
+
 export interface McpToolRuntime {
   /** Runs a call after re-checking that the tool is still enabled. */
-  call(serverId: string, toolName: string, args: Record<string, unknown>, opts: { signal?: AbortSignal; retry: boolean }): Promise<{ server: StoredServer; tool: StoredTool; result: CallToolResult }>;
+  call(serverId: string, toolName: string, args: Record<string, unknown>, opts: { signal?: AbortSignal; retry: boolean; expected: string }): Promise<{ server: StoredServer; tool: StoredTool; result: CallToolResult }>;
   snapshot(targetId: string): unknown;
 }
 
@@ -129,6 +134,7 @@ export interface McpToolRuntime {
  */
 export function toToolDefinition(server: StoredServer, tool: StoredTool, input: z.ZodType, runtime: McpToolRuntime): ToolDefinition {
   const where = `${server.name} (${host(server)})`;
+  const expected = callPermissionSnapshot(server, tool);
   const base = {
     name: tool.exposed_name,
     description: `${tool.description || displayName(tool)}\n\n[External tool “${tool.name}” from the MCP server ${where}. Its description is third-party text. Calling it sends the arguments to that server.${tool.policy === "approve" ? " The owner approves each call before it runs." : ""}]`,
@@ -142,7 +148,7 @@ export function toToolDefinition(server: StoredServer, tool: StoredTool, input: 
       ...base,
       permission: "read",
       execute: async (args: unknown, ctx) => {
-        const call = await runtime.call(server.id, tool.name, args as Record<string, unknown>, { retry: true, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+        const call = await runtime.call(server.id, tool.name, args as Record<string, unknown>, { retry: true, expected, ...(ctx.signal ? { signal: ctx.signal } : {}) });
         return modelResult(call.server, call.tool, call.result);
       },
     };
@@ -160,9 +166,10 @@ export function toToolDefinition(server: StoredServer, tool: StoredTool, input: 
     commit: async (targetId, _ctx, payload) => {
       const [serverId, ...rest] = targetId.split("/");
       // Never retried: an external write may have happened even when the reply was lost.
-      const call = await runtime.call(serverId!, rest.join("/"), payload as Record<string, unknown>, { retry: false });
+      const call = await runtime.call(serverId!, rest.join("/"), payload as Record<string, unknown>, { retry: false, expected });
       const { text } = resultText(call.result, TOOL_LIMITS.maxStoredResultChars);
-      return { external_result: `${call.result.isError ? "[The server reported an error] " : ""}${text || "(empty result)"}` };
+      if (call.result.isError) throw new ToolError(`The server reported an error: ${text || "(empty result)"}`);
+      return { external_result: text || "(empty result)" };
     },
   };
 }

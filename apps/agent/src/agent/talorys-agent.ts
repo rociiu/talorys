@@ -5,7 +5,7 @@ import type { Env } from "../env";
 import { migrate } from "../db/migrations";
 import { createServices, type Services } from "../services/container";
 import type { Scheduler } from "./scheduling";
-import { AgentRunner } from "./runner";
+import { AgentRunner, recoverInterruptedTurns } from "./runner";
 import { createApi } from "../api/app";
 import { CloudflareWorkersAIProvider } from "../ai/workers-ai";
 import { MockAIProvider } from "../ai/mock";
@@ -89,6 +89,8 @@ export class TalorysAgent extends Agent<Env, AgentState> {
 
   override async onStart(): Promise<void> {
     const services = this.services;
+    services.pendingActions.recoverInterrupted();
+    recoverInterruptedTurns(services);
     try {
       const { repaired } = await services.automations.reconcile({ automatic: true });
       if (repaired > 0) services.activity.record("automation.reconciled", `Recovered ${repaired} schedule(s) after restart`);
@@ -101,6 +103,10 @@ export class TalorysAgent extends Agent<Env, AgentState> {
     } catch (error) {
       console.error("Event dispatcher reconciliation failed", error);
     }
+  }
+
+  keepChatAlive(work: Promise<void>): void {
+    this.ctx.waitUntil(work);
   }
 
   override async onRequest(request: Request): Promise<Response> {

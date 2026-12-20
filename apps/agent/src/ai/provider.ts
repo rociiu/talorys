@@ -10,6 +10,8 @@ export interface GenerateRequest {
   system: string;
   messages: ModelMessage[];
   maxOutputTokens: number;
+  /** Estimated maximum model input, including system, messages and tool schemas. */
+  maxContextTokens?: number;
   temperature?: number;
   signal?: AbortSignal;
 }
@@ -74,6 +76,16 @@ export function estimateTokens(text: string | number): number {
   return Math.ceil((typeof text === "number" ? text : text.length) / 4);
 }
 
+/** Input-budget estimate with a more conservative allowance for non-ASCII text. */
+export function estimateContextTokens(text: string): number {
+  const nonAscii = text.match(/\P{ASCII}/gu)?.length ?? 0;
+  return Math.ceil((text.length - nonAscii) / 4) + nonAscii;
+}
+
+export function contextLimitError(): AppError {
+  return new AppError("AI_UNAVAILABLE", "This request exceeds the AI context limit. Use a shorter message or raise Max context tokens in Settings → AI.");
+}
+
 /** A provider-reported token count, or undefined unless it is a non-negative safe integer. */
 export function tokenCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -112,6 +124,7 @@ export function classifyAiError(error: unknown): AppError {
   if (error instanceof AppError) return error;
   const message = errorMessage(error);
   const lower = message.toLowerCase();
+  if (lower.includes("exceeds the ai context limit")) return contextLimitError();
   if (lower.includes("4006") || lower.includes("free allocation") || lower.includes("neurons")) {
     return new AppError(
       "AI_QUOTA_EXHAUSTED",

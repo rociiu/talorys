@@ -16,7 +16,7 @@ export const memoryTools = [
     }),
     label: () => `Saving to memory`,
     execute: async (i, ctx) => {
-      const { memory, superseded, reviews } = await ctx.services.memoryHistory.create({ content: i.content, category: i.category ?? "other", source: "agent" });
+      const { memory, superseded, reviews } = await ctx.services.memoryHistory.create({ content: i.content, category: i.category ?? "other", source: "agent" }, { signal: ctx.signal });
       ctx.services.activity.record("memory.created", `Agent remembered: ${memory.content}`);
       return {
         remembered: { id: memory.id, content: memory.content, category: memory.category },
@@ -52,13 +52,14 @@ export const memoryTools = [
       // A new wording supersedes the old memory instead of overwriting it, so the agent can never erase a fact.
       const { memory: m } =
         i.content.trim() === before.content.trim()
-          ? await ctx.services.memoryHistory.update(i.id, { category: i.category })
-          : await ctx.services.memoryHistory.correct(i.id, i.content, i.category, { source: "agent" });
+          ? await ctx.services.memoryHistory.update(i.id, { category: i.category }, { signal: ctx.signal })
+          : await ctx.services.memoryHistory.correct(i.id, i.content, i.category, { source: "agent", signal: ctx.signal });
       return { updated: { id: m.id, content: m.content }, ...(m.id !== before.id ? { previous_kept_as_history: before.id } : {}) };
     },
   }),
   defineTool({
     name: "forget_memory",
+    atomic: true,
     description: "Propose deleting a memory by id. The owner must approve it in the app before anything is deleted.",
     permission: "destructive",
     maxCallsPerTurn: 3,

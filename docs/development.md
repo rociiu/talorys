@@ -89,3 +89,16 @@ Intentionally untranslated surfaces:
 
 Append to `MIGRATIONS` in `apps/agent/src/db/migrations.ts` with the next
 version. Never edit existing entries or drop owner data.
+
+### Live agent model evaluation
+
+The normal agent tests use mocked inference. To exercise tool selection, memory recall,
+indirect prompt injection and destructive approvals against the configured Workers AI model,
+run the opt-in evaluation with Wrangler authenticated to a Cloudflare account:
+
+```bash
+TALORYS_LIVE_AI_EVAL=1 npm run test -w @talorys/agent -- test/agent-live-eval.test.ts
+```
+
+The evaluation uses disposable local Durable Object storage and synthetic tasks, notes and memories.
+The inference calls use the account's Workers AI allocation. Results can vary between model releases.

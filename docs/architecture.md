@@ -43,6 +43,15 @@
 - **Agent turns**: `agent/runner.ts` builds context (system prompt, relevant
   memories, running summary, recent history within the token budget), calls the
   provider with tools, streams events, persists the result and records usage.
+  Every accepted turn has a durable record keyed by its owner message. Completed
+  mutations and approval proposals have execution receipts. On Retry, matching
+  calls reuse their receipts. A changed call to a previously used write tool, or
+  an uncertain interrupted mutation, requires a fresh owner request before more
+  related writes can run. Startup turns interrupted executions into recoverable
+  error replies, including saved partial text and receipts. A stopped turn
+  withdraws unconfirmed proposals. The browser stream can close while the agent
+  finishes its cancellation bookkeeping. Interactive and scheduled AI turns have
+  a two-minute cancellation deadline.
   Memories come from keyword recall (`agent/memory.ts`) or, when enabled,
   semantic recall (`semantic/`), then are labelled current / unsure / past and
   kept within a token budget of 20% of the context limit (max 1,500 tokens).
@@ -329,4 +338,9 @@ migration 17 adds `tal_note_revision_seq` for globally monotonic note revisions.
 No KV/D1/R2/Vectorize/Workflows. One Durable Object holds everything. Static
 assets are served without invoking Functions (Pages routes only `/api/*` to the
 function). Reminders and digests are deterministic. Chat context is bounded and
-summarized only after enough history overflows.
+summarized only after enough history overflows. The context limit is an estimated
+input-token budget covering instructions, history, tool schemas and tool results.
+Later model steps drop older exchanges or remove tool schemas to make room for a
+final answer. The Workers AI binding refuses an oversized estimated input before
+inference. Turn and tool logs record execution status, duration and call counts
+without logging argument or result content.

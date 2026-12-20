@@ -135,7 +135,7 @@ export function useConversation(id: string | undefined) {
     queryFn: () => api<{ conversation: Conversation; messages: ChatMessage[]; streaming?: boolean }>(`/conversations/${id}`),
     enabled: !!id,
     // A reply started elsewhere (another tab, or before a reload) is still generating: poll until it lands.
-    refetchInterval: (query) => (query.state.data?.streaming ? 1500 : false),
+    refetchInterval: (query) => (query.state.data?.streaming || query.state.data?.messages.some(m => m.tools.some(t => t.approval?.status === "executing")) ? 1500 : false),
   });
 }
 

@@ -53,7 +53,7 @@ export function webSearchTools(service: WebSearchService): ToolDefinition[] {
         description: `${DESCRIPTION} [Uses ${name}.]`,
         permission: "read",
         execute: async (i, ctx) => {
-          const { provider, results } = await service.search(i.query, ctx.signal);
+          const { provider, results } = await service.search(i.query, ctx.signal, active);
           return modelResult(provider, results);
         },
       }),
@@ -77,7 +77,7 @@ export function webSearchTools(service: WebSearchService): ToolDefinition[] {
       },
       commit: async (_targetId, _ctx, payload) => {
         const { query } = input.parse(payload);
-        const { results } = await service.search(query);
+        const { results } = await service.search(query, undefined, active);
         return { external_result: storedResult(results) };
       },
     }),

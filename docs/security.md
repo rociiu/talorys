@@ -68,10 +68,15 @@ leaves out the exact version and schema. The agent instance name is fixed server
   `cancel_automation`, `replace_note_content`) never run during the agent's turn.
   They only create a proposal; the owner approves or declines it with a button
   (an authenticated, CSRF-protected request), and each proposal runs at most once.
-  A proposed note rewrite shows the new text in full on its card.
+  Approval claims are recorded before execution and become successful only after
+  the action completes. The local target check and mutation are synchronous, and
+  synchronous local SQLite writes commit with their approval status. An interrupted external
+  approval has an uncertain outcome and requires checking the service before a
+  new attempt. A proposed note rewrite shows the new text in full on its card.
 - A proposal is bound to the item as it was shown: if the item changes before the
   owner approves (an edit, another tab, a backup import), approval fails and
-  nothing is done.
+  nothing is done. External calls recheck the current reviewed schema, destination
+  and approval policy immediately before dispatch, including when reusing a session.
 - Task plans (`propose_task_plan`) only store a draft. Tasks are created by the
   owner's authenticated confirm request, which is bound to the draft's
   conversation and revision, re-validates the final plan on the server, and
@@ -81,6 +86,9 @@ leaves out the exact version and schema. The agent instance name is fixed server
   appends to it, and `update_memory` saves the new wording as a new memory while
   the old one is kept as a past fact.
 - Scheduled AI runs get read-only tools plus `notify_owner`.
+- Chat retries reuse durable results of completed mutations and never repeat an
+  uncertain write automatically. Imported messages carry their provenance as
+  historical data when supplied to the model.
 - Per-request limits: tool calls, per-tool caps, duplicate-call detection,
   reasoning steps, output and context tokens; daily caps on AI requests and
   scheduled AI runs. Every model call (each tool-loop step and each history

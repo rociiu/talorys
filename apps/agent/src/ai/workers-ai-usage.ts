@@ -1,5 +1,5 @@
 import { createParser } from "eventsource-parser";
-import { estimateTokens, modelUsage, tokenCount, tokens, type Usage } from "./provider";
+import { contextLimitError, estimateContextTokens, estimateTokens, modelUsage, tokenCount, tokens, type Usage } from "./provider";
 
 export interface StepMeter {
   inputEstimate: number;
@@ -30,7 +30,7 @@ function capture(meter: StepMeter, response: unknown): void {
 }
 
 /** Observe before workers-ai-provider turns missing usage fields into reported zeroes. */
-export function meteredBinding(binding: Ai, steps: StepMeter[]): Ai {
+export function meteredBinding(binding: Ai, steps: StepMeter[], maxContextTokens?: number): Ai {
   return new Proxy(binding, {
     get(target, key) {
       if (key !== "run") {
@@ -39,9 +39,11 @@ export function meteredBinding(binding: Ai, steps: StepMeter[]): Ai {
       }
       return async (...args: Parameters<Ai["run"]>) => {
         const inputs = args[1] as { messages?: unknown; tools?: unknown };
+        const serialized = JSON.stringify({ messages: inputs.messages, tools: inputs.tools });
+        if (maxContextTokens !== undefined && estimateContextTokens(serialized) > maxContextTokens) throw contextLimitError();
         const meter: StepMeter = {
           // The actual SDK-built prompt includes previous tool calls/results and tool schemas.
-          inputEstimate: estimateTokens(JSON.stringify({ messages: inputs.messages, tools: inputs.tools })),
+          inputEstimate: estimateTokens(serialized),
         };
         steps.push(meter);
         const response = await target.run(...args);

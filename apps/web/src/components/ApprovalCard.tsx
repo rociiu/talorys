@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { PendingAction } from "@talorys/shared";
-import { CheckCircle2, ShieldAlert, XCircle } from "lucide-react";
+import { CheckCircle2, LoaderCircle, ShieldAlert, XCircle } from "lucide-react";
 import { Button } from "./ui";
 import { keys, taskDataKeys, useApiMutation } from "../hooks/queries";
 import { api } from "../lib/api";
@@ -9,6 +9,7 @@ import { cn } from "../lib/utils";
 import { type PlainMessageKey, useI18n } from "../lib/i18n";
 
 const APPROVAL_DONE: Record<Exclude<PendingAction["status"], "pending">, PlainMessageKey> = {
+  executing: "approval.executing",
   approved: "approval.approved",
   cancelled: "approval.cancelled",
   expired: "approval.expired",
@@ -41,6 +42,8 @@ export function ApprovalCard({ action: initial }: { action: PendingAction }) {
       <div className="flex items-start gap-2 rounded-lg border border-border bg-subtle px-3 py-2 text-sm text-fg-muted">
         {status === "approved" ? (
           <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+        ) : status === "executing" ? (
+          <LoaderCircle className="mt-0.5 h-4 w-4 shrink-0 animate-spin" />
         ) : (
           <XCircle className={cn("mt-0.5 h-4 w-4 shrink-0", status === "failed" && "text-danger")} />
         )}

@@ -775,6 +775,7 @@ export const en = {
   "chat.sendMessage": "Send message",
   "chat.disclaimer": "Runs on your Cloudflare account. Talorys can make mistakes — check important details.",
 
+  "approval.executing": "Approved, executing…",
   "approval.approved": "Approved and done",
   "approval.cancelled": "Declined — nothing was changed",
   "approval.expired": "Expired — ask again if you still want this",

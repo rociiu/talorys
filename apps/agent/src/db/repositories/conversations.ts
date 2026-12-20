@@ -17,6 +17,7 @@ interface MessageRow {
 export interface ConversationRecord extends Conversation {
   summary: string | null;
   summary_upto: string | null;
+  summary_upto_id: string | null;
 }
 
 /** Decodes stored tool activity, dropping malformed entries (e.g. from an imported backup). */
@@ -76,7 +77,7 @@ export class ConversationRepository {
 
   create(title = "New conversation"): ConversationRecord {
     const ts = now();
-    const c: ConversationRecord = { id: newId(), title, created_at: ts, updated_at: ts, summary: null, summary_upto: null };
+    const c: ConversationRecord = { id: newId(), title, created_at: ts, updated_at: ts, summary: null, summary_upto: null, summary_upto_id: null };
     this.db.run(
       `INSERT INTO tal_conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)`,
       c.id, c.title, c.created_at, c.updated_at,
@@ -94,8 +95,8 @@ export class ConversationRepository {
     this.db.run(`UPDATE tal_conversations SET updated_at = ? WHERE id = ?`, now(), id);
   }
 
-  setSummary(id: string, summary: string, upto: string): void {
-    this.db.run(`UPDATE tal_conversations SET summary = ?, summary_upto = ? WHERE id = ?`, summary, upto, id);
+  setSummary(id: string, summary: string, upto: string, uptoId: string): void {
+    this.db.run(`UPDATE tal_conversations SET summary = ?, summary_upto = ?, summary_upto_id = ? WHERE id = ?`, summary, upto, uptoId, id);
   }
 
   delete(id: string): void {

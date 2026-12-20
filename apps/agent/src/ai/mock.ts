@@ -32,7 +32,7 @@ export class MockAIProvider implements AIProvider {
     for (const step of plan) {
       const tool = req.tools.find((t) => t.name === step.name);
       if (!tool) continue;
-      if (calls >= req.maxIterations * 4 || req.toolBudgetExhausted()) break;
+      if (req.signal?.aborted || calls >= req.maxIterations * 4 || req.toolBudgetExhausted()) break;
       calls++;
       const id = `mock_${calls}`;
       yield { type: "tool-start", id, name: tool.name, input: step.input };

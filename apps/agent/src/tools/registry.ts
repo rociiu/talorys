@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { ToolJournal } from "../agent/tool-journal";
 import type { PendingAction } from "@talorys/shared";
 import { AppError, NotFoundError } from "../api/errors";
 import type { z } from "zod";
@@ -14,6 +16,10 @@ export interface ToolContext {
   conversationId?: string;
   /** Aborts when the owner stops the turn; tools that wait on the network should honour it. */
   signal?: AbortSignal;
+  journal?: ToolJournal;
+  /** Tools that already produced side effects in a previous attempt of this turn. */
+  retryWrites?: ReadonlySet<string>;
+  retryUncertain?: boolean;
 }
 
 /** The exact target of a destructive call, resolved before anything changes. */
@@ -33,6 +39,8 @@ interface BaseTool<S extends z.ZodType> {
   input: S;
   /** Max invocations of this tool in a single turn (in addition to the global budget). */
   maxCallsPerTurn?: number;
+  /** Purely synchronous SQLite mutation, safe to commit with its execution receipt. */
+  atomic?: true;
   /** Short human-readable label for the UI, e.g. "Adding task “Buy milk”". */
   label: (input: z.infer<S>) => string;
   /**
@@ -55,7 +63,7 @@ export interface ImmediateTool<S extends z.ZodType = z.ZodType, R = unknown> ext
  */
 export interface DestructiveTool<S extends z.ZodType = z.ZodType> extends BaseTool<S> {
   permission: "destructive";
-  prepare: (input: z.infer<S>, ctx: ToolContext) => PreparedAction | Promise<PreparedAction>;
+  prepare: (input: z.infer<S>, ctx: ToolContext) => PreparedAction;
   snapshot: (targetId: string, ctx: ToolContext) => unknown;
   commit: (targetId: string, ctx: ToolContext, payload: unknown) => unknown;
 }
@@ -95,6 +103,7 @@ export class ToolExecutor {
   private readonly approvals = new Map<string, PendingAction>();
   /** Task plan drafts proposed this turn, by provider tool-call id. */
   private readonly plans = new Map<string, string>();
+  private readonly receipts = new Map<string, string>();
 
   constructor(
     private readonly tools: ToolDefinition[],
@@ -129,12 +138,12 @@ export class ToolExecutor {
     return this.plans.get(callId);
   }
 
-  /** Every task plan draft proposed this turn. */
-  proposedPlans(): string[] {
-    return [...this.plans.values()];
+  receiptFor(callId: string): string | undefined {
+    return this.receipts.get(callId);
   }
 
   async execute(name: string, rawInput: unknown, callId?: string): Promise<unknown> {
+    this.ctx.signal?.throwIfAborted();
     const tool = this.find(name);
     if (!tool) throw new ToolError(`Tool "${name}" is not available.`);
     if (this.calls >= this.limits.maxToolCalls) {
@@ -149,7 +158,7 @@ export class ToolExecutor {
       const issue = parsed.error.issues[0];
       throw new ToolError(`Invalid input${issue ? ` at "${issue.path.join(".")}": ${issue.message}` : ""}.`);
     }
-    const signature = `${name}:${stableStringify(parsed.data)}`;
+    const signature = createHash("sha256").update(`${name}:${stableStringify(parsed.data)}`).digest("hex");
     const repeats = this.signatures.get(signature) ?? 0;
     if (repeats >= 1) {
       throw new ToolError("This exact call was already made in this request. Use the earlier result instead of repeating it.");
@@ -157,38 +166,87 @@ export class ToolExecutor {
     this.calls++;
     this.perTool.set(name, used + 1);
     this.signatures.set(signature, repeats + 1);
+    // Persist mutating calls before dispatch. A failed/restarted attempt can replay a completed
+    // receipt, and an interrupted call with no receipt must never be dispatched again blindly.
+    const journal = tool.permission === "read" ? undefined : this.ctx.journal;
+    const receipt = journal?.get(signature);
+    if (receipt && callId) this.receipts.set(callId, `receipt-${signature}`);
+    if (receipt === "uncertain") throw new ToolError("This action may already have run. Check your data before trying again.");
+    if (receipt) {
+      if (receipt.approvalId) {
+        const approval = this.ctx.services.pendingActions.view(receipt.approvalId);
+        if (callId && approval) this.approvals.set(callId, approval);
+        return { status: approval?.status ?? "expired", action: approval?.summary, result: approval?.result, note: "This proposal already exists. Use its current status." };
+      }
+      if (receipt.planId) {
+        const plan = this.ctx.services.taskPlans.get(receipt.planId);
+        if (callId && plan) this.plans.set(callId, receipt.planId);
+        return { status: plan?.status ?? "expired", plan_id: receipt.planId, note: "This plan was already proposed. Use its current status." };
+      }
+      return receipt.output;
+    }
+    // A regenerated model can vary the arguments of a write it previously made. An
+    // unmatched repeat of that tool is ambiguous; a fresh owner message can authorize it.
+    if (journal && (this.ctx.retryUncertain || this.ctx.retryWrites?.has(name))) {
+      throw new ToolError("This retry cannot safely run a new version of an earlier action. Check the previous results and ask again in a new message if more changes are needed.");
+    }
     if (tool.permission !== "destructive") {
-      let result: unknown;
+      const invoke = () => {
+        if (journal) {
+          journal.claim(signature, name, tool.label(parsed.data));
+          if (callId) this.receipts.set(callId, `receipt-${signature}`);
+        }
+        return tool.execute(parsed.data, this.ctx);
+      };
+      const complete = (result: unknown) => {
+        const planId = name === "propose_task_plan" && result && typeof result === "object" && "plan_id" in result && typeof result.plan_id === "string" ? result.plan_id : undefined;
+        if (callId && planId) this.plans.set(callId, planId);
+        journal?.complete(signature, { output: result ?? null, planId });
+        return result;
+      };
       try {
-        result = await tool.execute(parsed.data, this.ctx);
+        if (journal && tool.atomic) {
+          return this.ctx.services.db.transaction(() => {
+            const result = invoke();
+            if (result instanceof Promise) throw new Error("Atomic tools must be synchronous.");
+            return complete(result);
+          });
+        }
+        const result = invoke();
+        return complete(result instanceof Promise ? await result : result);
       } catch (error) {
-        // A rejected call doesn't use up the tool's per-turn allowance, so the model can correct its input.
-        if (error instanceof ToolError) this.perTool.set(name, used);
+        // Only release this call's slot, without erasing concurrently reserved slots.
+        if (error instanceof ToolError) this.perTool.set(name, Math.max(0, (this.perTool.get(name) ?? 1) - 1));
         throw error;
       }
-      if (callId && result && typeof result === "object" && "plan_id" in result && typeof result.plan_id === "string") {
-        this.plans.set(callId, result.plan_id);
-      }
-      return result;
     }
 
-    if (!this.ctx.conversationId) throw new ToolError(`"${name}" needs the owner's approval and can only be used in chat.`);
-    const prepared = await tool.prepare(parsed.data, this.ctx);
-    const action = this.ctx.services.pendingActions.create({
-      conversation_id: this.ctx.conversationId,
-      tool: tool.name,
-      target_id: prepared.targetId,
-      target_version: await targetVersion(tool, prepared.targetId, this.ctx),
-      summary: prepared.summary,
-      payload: prepared.payload === undefined ? null : JSON.stringify(prepared.payload),
-      preview: prepared.preview ?? null,
+    const conversationId = this.ctx.conversationId;
+    if (!conversationId) throw new ToolError(`"${name}" needs the owner's approval and can only be used in chat.`);
+    const prepared = tool.prepare(parsed.data, this.ctx);
+    const version = targetVersion(tool, prepared.targetId, this.ctx);
+    if (version === null) throw new ToolError("This item is no longer available.");
+    return this.ctx.services.db.transaction(() => {
+      journal?.claim(signature, name, tool.label(parsed.data));
+      if (journal && callId) this.receipts.set(callId, `receipt-${signature}`);
+      const action = this.ctx.services.pendingActions.create({
+        conversation_id: conversationId,
+        tool: tool.name,
+        target_id: prepared.targetId,
+        target_version: version,
+        summary: prepared.summary,
+        payload: prepared.payload === undefined ? null : JSON.stringify(prepared.payload),
+        preview: prepared.preview ?? null,
+      });
+      if (callId) this.approvals.set(callId, action);
+      const output = {
+        status: "awaiting_owner_approval",
+        action: prepared.summary,
+        note: "Nothing has changed yet. The owner now sees an Approve button for exactly this action. Briefly tell them what you proposed. Do not call this tool again for the same item and do not claim it is done.",
+      };
+      journal?.complete(signature, { output, approvalId: action.id });
+      return output;
     });
-    if (callId) this.approvals.set(callId, action);
-    return {
-      status: "awaiting_owner_approval",
-      action: prepared.summary,
-      note: "Nothing has changed yet. The owner now sees an Approve button for exactly this action. Briefly tell them what you proposed. Do not call this tool again for the same item and do not claim it is done.",
-    };
   }
 }
 
@@ -200,11 +258,10 @@ function stableStringify(value: unknown): string {
 }
 
 /** SHA-256 of the target's snapshot, or null if the target no longer exists. */
-async function targetVersion(tool: DestructiveTool, targetId: string, ctx: ToolContext): Promise<string | null> {
+function targetVersion(tool: DestructiveTool, targetId: string, ctx: ToolContext): string | null {
   const snapshot = tool.snapshot(targetId, ctx);
   if (snapshot === null || snapshot === undefined) return null;
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stableStringify(snapshot)));
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  return createHash("sha256").update(stableStringify(snapshot)).digest("hex");
 }
 
 /**
@@ -218,7 +275,7 @@ export async function runApprovedAction(tools: ToolDefinition[], ctx: ToolContex
   if (!stored) throw new NotFoundError("This action no longer exists.");
   const tool = tools.find((t) => t.name === stored.tool);
   if (tool?.permission !== "destructive") throw new NotFoundError("This action no longer exists.");
-  if (!pending.resolve(actionId, "approved")) {
+  if (!pending.claim(actionId)) {
     const status = pending.view(actionId)?.status;
     throw new AppError(
       "CONFLICT",
@@ -229,23 +286,37 @@ export async function runApprovedAction(tools: ToolDefinition[], ctx: ToolContex
     );
   }
   try {
-    const version = await targetVersion(tool, stored.target_id, ctx);
-    if (version === null) throw new ToolError("This item no longer exists.");
-    if (!stored.target_version || version !== stored.target_version) {
-      throw new ToolError("This item changed after it was proposed, so nothing was done. Ask again to get a new approval.");
-    }
-    const payload = stored.payload === null ? undefined : JSON.parse(stored.payload);
-    // Re-validated against the tool's current schema: the arguments must still be what the tool accepts.
-    if (payload !== undefined && tool.external && !tool.input.safeParse(payload).success) {
-      throw new ToolError("This tool's inputs changed after it was proposed, so nothing was sent. Ask again to get a new approval.");
-    }
-    const outcome = await tool.commit(stored.target_id, ctx, payload);
-    if (tool.external && outcome && typeof outcome === "object" && "external_result" in outcome && typeof outcome.external_result === "string") {
-      pending.setResult(actionId, outcome.external_result);
+    const commit = () => {
+      const version = targetVersion(tool, stored.target_id, ctx);
+      if (version === null) throw new ToolError("This item no longer exists.");
+      if (!stored.target_version || version !== stored.target_version) {
+        throw new ToolError("This item changed after it was proposed, so nothing was done. Ask again to get a new approval.");
+      }
+      const payload = stored.payload === null ? undefined : JSON.parse(stored.payload);
+      if (payload !== undefined && tool.external && !tool.input.safeParse(payload).success) {
+        throw new ToolError("This tool's inputs changed after it was proposed, so nothing was sent. Ask again to get a new approval.");
+      }
+      return tool.commit(stored.target_id, ctx, payload);
+    };
+    if (tool.atomic) {
+      ctx.services.db.transaction(() => {
+        const result = commit();
+        if (result instanceof Promise) throw new Error("Atomic approval commits must be synchronous.");
+        pending.markApproved(actionId);
+      });
+    } else {
+      // No await between snapshot verification and invoking the mutation. Network tools
+      // additionally recheck their destination and permission at the point of dispatch.
+      const execution = commit();
+      const outcome = execution instanceof Promise ? await execution : execution;
+      const result = tool.external && outcome && typeof outcome === "object" && "external_result" in outcome && typeof outcome.external_result === "string" ? outcome.external_result : undefined;
+      pending.markApproved(actionId, result);
     }
   } catch (error) {
     pending.markFailed(actionId, error instanceof ToolError ? error.message : "The action failed.");
     if (!(error instanceof ToolError)) console.error("Approved action failed", error);
   }
-  return pending.view(actionId)!;
+  const action = pending.view(actionId);
+  if (!action) throw new NotFoundError("This action no longer exists.");
+  return action;
 }
