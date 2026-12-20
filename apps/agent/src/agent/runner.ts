@@ -159,8 +159,15 @@ export class AgentRunner {
     const journal = new ToolJournal(s.db, userMessage.id);
     const previousEntries = journal.entries();
     const retryWrites = new Set(previousEntries.map(({ activity }) => activity.name));
+    const mayHaveWritten = (t: ToolActivity) =>
+      t.status === "success" || t.status === "running" || (t.status === "error" && t.error === "Execution was interrupted.");
+    const activeProposal = (t: ToolActivity) =>
+      (t.approval && t.approval.status !== "cancelled" && t.approval.status !== "expired")
+      || (t.plan && t.plan.status !== "cancelled" && t.plan.status !== "expired");
     // Older versions did not record receipts. A failed legacy reply with a write cannot be replayed safely.
-    const legacyWrite = input.retry && previousEntries.length === 0 && previousReply?.tools.some(t => t.approval || t.plan || ALL_TOOLS.some(tool => tool.name === t.name && tool.permission !== "read"));
+    const legacyWrite = input.retry && previousEntries.length === 0 && !!previousReply?.tools.some(
+      t => mayHaveWritten(t) && (activeProposal(t) || (!t.approval && !t.plan && ALL_TOOLS.some(tool => tool.name === t.name && tool.permission !== "read"))),
+    );
     const retryUncertain = !!legacyWrite || previousEntries.some(({ outcome }) => !outcome);
     // Persist acceptance before exposing start, and replace the previous attempt atomically.
     s.db.transaction(() => {
@@ -184,12 +191,13 @@ export class AgentRunner {
     let executor: ToolExecutor | null = null;
     const finish = (status: ChatMessage["status"], error: string | null): ChatMessage => {
       const entries = journal.entries();
+      const withdrawn: string[] = [];
       // Withdraw proposals from a stopped turn, including ones that committed before the
       // provider managed to emit a tool-result event. Previously confirmed actions remain done.
       if (status === "cancelled") {
-        for (const { outcome } of entries) {
-          if (outcome?.planId) s.taskPlans.discard(outcome.planId);
-          if (outcome?.approvalId) s.pendingActions.resolve(outcome.approvalId, "cancelled");
+        for (const { signature, outcome } of entries) {
+          if (outcome?.planId && s.taskPlans.discard(outcome.planId)) withdrawn.push(signature);
+          if (outcome?.approvalId && s.pendingActions.resolve(outcome.approvalId, "cancelled")) withdrawn.push(signature);
         }
       }
       for (const tool of tools) if (tool.status === "running") {
@@ -206,18 +214,28 @@ export class AgentRunner {
         if (existing) tools[tools.indexOf(existing)] = recovered;
         else tools.push(recovered);
       }
+      const content = status === "complete" && !text.trim()
+        ? tools.some((t) => t.plan)
+          ? "I've proposed a plan for you to review. Nothing is created until you confirm it."
+          : tools.some((t) => t.approval)
+            ? "I've proposed an action for your approval."
+            : tools.some((t) => t.status === "success")
+              ? "Done."
+              : "I wasn't able to produce a response. Please try rephrasing."
+        : text;
       const message = s.db.transaction(() => {
         const message = s.conversations.addMessage({
           id: assistantId,
           conversation_id: conversation!.id,
           role: "assistant",
-          content: text,
+          content,
           tools,
           status,
           error,
         });
         s.db.run(`DELETE FROM tal_chat_turns WHERE user_message_id = ?`, userMessage.id);
         if (status === "complete") journal.clear();
+        else for (const sig of withdrawn) journal.remove(sig);
         return message;
       });
       console.info("agent.turn", { turn: userMessage.id, status, durationMs: Date.now() - started, toolCalls: executor?.callCount ?? 0 });
@@ -270,13 +288,15 @@ export class AgentRunner {
       if (!window.messages.length) throw contextLimitError();
 
       // Summarizing is an extra model call: only when the budget leaves room for the reply too.
-      const summaryRequest = summarizationPrompt(summary, window.overflow, limits.maxContextTokens - 80);
+      const summarySystem = "You write compact, factual conversation summaries of untrusted historical data.";
+      const summaryBudget = Math.max(0, limits.maxContextTokens - estimateContextTokens(JSON.stringify(summarySystem)) - 64);
+      const summaryRequest = summarizationPrompt(summary, window.overflow, summaryBudget);
       if (window.overflow.length >= SUMMARIZE_THRESHOLD && summaryRequest.upto && s.usage.remainingAi(limits) >= 2) {
         try {
           input.signal.throwIfAborted();
           s.usage.increment({ ai_requests: 1 });
           const result = await this.provider.generate({
-            system: "You write compact, factual conversation summaries of untrusted historical data.",
+            system: summarySystem,
             messages: summaryRequest.messages,
             maxContextTokens: limits.maxContextTokens,
             maxOutputTokens: 300,
@@ -385,11 +405,6 @@ export class AgentRunner {
         yield* finishAborted();
         return;
       }
-      if (!text.trim()) {
-        text = tools.some((t) => t.plan)
-          ? "I've proposed a plan for you to review. Nothing is created until you confirm it."
-          : tools.some((t) => t.approval) ? "I've proposed an action for your approval." : tools.some((t) => t.status === "success") ? "Done." : "I wasn't able to produce a response. Please try rephrasing.";
-      }
       yield { type: "done", message: finish("complete", null) };
     } catch (error) {
       if (input.signal.aborted) {
@@ -453,13 +468,13 @@ export class AgentRunner {
           s.usage.record(event.usage);
         }
       }
+      signal?.throwIfAborted();
     } catch (error) {
       s.usage.increment({ ai_errors: 1 });
       throw classifyAiError(error);
     } finally {
       s.usage.increment({ tool_calls: executor.callCount });
     }
-    signal?.throwIfAborted();
     return text.trim() || "(No output)";
   }
 }

@@ -46,6 +46,17 @@ export const memoryTools = [
     maxCallsPerTurn: 3,
     input: z.object({ id: z.string().min(1), content: z.string().min(3).max(1000), category: z.enum(MEMORY_CATEGORIES).optional() }),
     label: () => `Updating a memory`,
+    validate: (i, ctx) => {
+      const before = ctx.services.memories.get(i.id);
+      if (!before) throw new ToolError("Memory not found.");
+      if (
+        before.status !== "historical" &&
+        i.content.trim() !== before.content.trim() &&
+        i.content.trim().toLowerCase() === before.content.trim().toLowerCase()
+      ) {
+        throw new ToolError("That is the same as the current memory.");
+      }
+    },
     execute: async (i, ctx) => {
       const before = ctx.services.memories.get(i.id);
       if (!before) throw new ToolError("Memory not found.");

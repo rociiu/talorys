@@ -215,8 +215,8 @@ export class TaskPlanService {
   }
 
   /** Cancels a draft whose chat turn was stopped before it finished. */
-  discard(id: string): void {
-    this.db.run(`UPDATE tal_task_plan_drafts SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'pending'`, now(), id);
+  discard(id: string): boolean {
+    return this.db.run(`UPDATE tal_task_plan_drafts SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'pending'`, now(), id).changes === 1;
   }
 
   /** Refreshes plan cards stored on messages with each draft's current state. */

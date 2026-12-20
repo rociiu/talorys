@@ -137,6 +137,9 @@ export function classifyAiError(error: unknown): AppError {
   if (lower.includes("5007") || lower.includes("no such model") || lower.includes("model not found")) {
     return new AppError("AI_UNAVAILABLE", "The configured AI model is not available. Choose another model in Settings.");
   }
+  if (error instanceof DOMException && error.name === "TimeoutError") {
+    return new AppError("AI_UNAVAILABLE", "The AI response timed out.");
+  }
   if (lower.includes("abort")) {
     return new AppError("AI_UNAVAILABLE", "The response was cancelled.");
   }

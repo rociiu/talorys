@@ -52,6 +52,8 @@ interface BaseTool<S extends z.ZodType> {
 
 export interface ImmediateTool<S extends z.ZodType = z.ZodType, R = unknown> extends BaseTool<S> {
   permission: "read" | "write";
+  /** Optional synchronous precondition check that runs before any durable write claim is recorded. */
+  validate?: (input: z.infer<S>, ctx: ToolContext) => void;
   execute: (input: z.infer<S>, ctx: ToolContext) => R | Promise<R>;
 }
 
@@ -192,6 +194,7 @@ export class ToolExecutor {
     }
     if (tool.permission !== "destructive") {
       const invoke = () => {
+        tool.validate?.(parsed.data, this.ctx);
         if (journal) {
           journal.claim(signature, name, tool.label(parsed.data));
           if (callId) this.receipts.set(callId, `receipt-${signature}`);

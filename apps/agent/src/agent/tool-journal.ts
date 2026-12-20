@@ -32,9 +32,10 @@ export class ToolJournal {
   }
 
   /** Receipts surviving a provider failure or runtime restart. */
-  entries(): { activity: ToolActivity; outcome: Outcome | null }[] {
-    const rows = this.db.all<ToolRun & {signature: string}>(`SELECT * FROM tal_chat_tool_runs WHERE user_message_id = ? ORDER BY rowid`, this.userMessageId);
+  entries(): { signature: string; activity: ToolActivity; outcome: Outcome | null }[] {
+    const rows = this.db.all<ToolRun & { signature: string }>(`SELECT * FROM tal_chat_tool_runs WHERE user_message_id = ? ORDER BY rowid`, this.userMessageId);
     return rows.map((row) => ({
+      signature: row.signature,
       activity: {
         id: `receipt-${row.signature}`, name: row.tool, label: row.label,
         status: row.outcome === null ? "error" : "success",
@@ -42,6 +43,10 @@ export class ToolJournal {
       },
       outcome: row.outcome === null ? null : JSON.parse(row.outcome) as Outcome,
     }));
+  }
+
+  remove(signature: string): void {
+    this.db.run(`DELETE FROM tal_chat_tool_runs WHERE user_message_id = ? AND signature = ?`, this.userMessageId, signature);
   }
 
   clear(): void {

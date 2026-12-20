@@ -1,8 +1,15 @@
 import { scheduleSpecSchema } from "@talorys/shared";
 import { z } from "zod";
+import { AppError } from "../api/errors";
 import { defineTool, quoteTitle, ToolError } from "./registry";
 import { clip } from "../services/text";
 import { formatLocal, toLocalMinute } from "../services/time";
+
+function resolveReminderAt(i: { at?: string; in_minutes?: number }, timezone: string): string {
+  const at = i.at ?? (i.in_minutes ? toLocalMinute(new Date(Date.now() + i.in_minutes * 60_000 + 59_000), timezone) : undefined);
+  if (!at) throw new ToolError("Provide 'at' or 'in_minutes'.");
+  return at;
+}
 
 export const reminderTools = [
   defineTool({
@@ -17,10 +24,17 @@ export const reminderTools = [
       in_minutes: z.number().int().min(1).max(60 * 24 * 365).optional(),
     }),
     label: (i) => `Setting reminder “${i.message}”`,
+    validate: (i, ctx) => {
+      const at = resolveReminderAt(i, ctx.timezone);
+      try {
+        ctx.services.automations.validateCreate({ kind: "reminder", message: i.message, schedule: { type: "once", at } });
+      } catch (error) {
+        if (error instanceof AppError) throw new ToolError(error.message);
+        throw error;
+      }
+    },
     execute: async (i, ctx) => {
-      let at = i.at;
-      if (!at && i.in_minutes) at = toLocalMinute(new Date(Date.now() + i.in_minutes * 60_000 + 59_000), ctx.timezone);
-      if (!at) throw new ToolError("Provide 'at' or 'in_minutes'.");
+      const at = resolveReminderAt(i, ctx.timezone);
       const a = await ctx.services.automations.create({
         name: clip(i.message, 120),
         kind: "reminder",
@@ -48,6 +62,14 @@ export const reminderTools = [
       schedule: scheduleSpecSchema,
     }),
     label: (i) => `Scheduling “${i.name}”`,
+    validate: (i, ctx) => {
+      try {
+        ctx.services.automations.validateCreate({ kind: i.kind, message: i.message ?? "", schedule: i.schedule });
+      } catch (error) {
+        if (error instanceof AppError) throw new ToolError(error.message);
+        throw error;
+      }
+    },
     execute: async (i, ctx) => {
       const a = await ctx.services.automations.create({
         name: i.name,

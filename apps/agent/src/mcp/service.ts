@@ -434,8 +434,9 @@ export class McpService {
         checkPermission();
         result = await this.sessions.callTool(session.client, tool.name, args, opts.signal);
       } catch (error) {
+        if (error instanceof ToolError || !opts.retry || !session.reused || opts.signal?.aborted) throw error;
         const kind = classifyMcpError(error).kind;
-        if (error instanceof ToolError || !opts.retry || !session.reused || kind === "auth" || kind === "timeout" || opts.signal?.aborted) throw error;
+        if (kind === "auth" || kind === "timeout") throw error;
         await this.sessions.close(server.id);
         session = await this.sessions.get(server.id, endpoint.url, auth, endpoint.verify);
         checkPermission();
@@ -444,6 +445,7 @@ export class McpService {
       log(result.isError ? "tool error" : "ok");
       return { server, tool, result };
     } catch (error) {
+      if (opts.signal?.aborted) throw error;
       if (error instanceof ToolError) throw error;
       if (error instanceof AppError) throw new ToolError(error.message);
       const safe = classifyMcpError(error);

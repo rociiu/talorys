@@ -4,7 +4,7 @@ import { z } from "zod";
 import { AgentRunner, recoverInterruptedTurns } from "../src/agent/runner";
 import { ToolJournal } from "../src/agent/tool-journal";
 import { buildContextWindow, summarizationPrompt } from "../src/agent/memory";
-import type { AgentEvent, ToolRequest } from "../src/ai/provider";
+import { estimateContextTokens, type AgentEvent, type ToolRequest } from "../src/ai/provider";
 import { MockAIProvider } from "../src/ai/mock";
 import { meteredBinding } from "../src/ai/workers-ai-usage";
 import { ALL_TOOLS, runApprovedAction, ToolError, ToolExecutor, type ToolDefinition } from "../src/tools";
@@ -96,6 +96,116 @@ describe("durable turn execution", () => {
       expect(s.tasks.list({q:title})).toHaveLength(1);
     });
   });
+
+  it("does not leave uncertain receipts when non-atomic write tools fail pre-mutation validation", async () => {
+    await inAgent(async a => {
+      const s = a.services;
+      const conversation = s.conversations.create();
+      const firstProvider = new MockAIProvider(0);
+      firstProvider.generateWithTools = async function* (req: ToolRequest): AsyncIterable<AgentEvent> {
+        yield { type: "tool-start", id: "m1", name: "update_memory", input: { id: "missing-id", content: "Updated fact" } };
+        try {
+          await req.tools.find(t => t.name === "update_memory")!.execute({ id: "missing-id", content: "Updated fact" }, "m1");
+        } catch (error) {
+          yield { type: "tool-end", id: "m1", name: "update_memory", output: null, error: (error as Error).message };
+        }
+        yield { type: "tool-start", id: "r1", name: "create_reminder", input: { message: "Check oven" } };
+        try {
+          await req.tools.find(t => t.name === "create_reminder")!.execute({ message: "Check oven" }, "r1");
+        } catch (error) {
+          yield { type: "tool-end", id: "r1", name: "create_reminder", output: null, error: (error as Error).message };
+        }
+        throw new Error("Provider failed after validation errors");
+      };
+      const first = await turn(new AgentRunner(s, firstProvider), conversation.id);
+      const firstMsg = (first.at(-1) as Extract<typeof first[number], { type: "done" }>).message;
+      expect(firstMsg.status).toBe("error");
+      expect(firstMsg.tools[0]?.error).toBe("Memory not found.");
+      expect(firstMsg.tools[1]?.error).toContain("Provide 'at' or 'in_minutes'");
+
+      // Retry must not be blocked by retryUncertain or legacyWrite.
+      const next = await turn(new AgentRunner(s, writingProvider({ title: "Allowed after validation error" }, false, "t1")), conversation.id, true);
+      expect(next.at(-1)).toMatchObject({ type: "done", message: { status: "complete" } });
+      expect(s.tasks.list({ q: "Allowed after validation error" })).toHaveLength(1);
+    });
+  });
+
+  it("retries cleanly after an atomic write tool fails validation before a provider error", async () => {
+    await inAgent(async a => {
+      const s = a.services;
+      const conversation = s.conversations.create();
+      const failProvider = new MockAIProvider(0);
+      failProvider.generateWithTools = async function* (req: ToolRequest): AsyncIterable<AgentEvent> {
+        const input = { title: "Bad project task", project: "NoSuchProject" };
+        yield { type: "tool-start", id: "t1", name: "create_task", input };
+        try {
+          await req.tools.find(t => t.name === "create_task")!.execute(input, "t1");
+        } catch (error) {
+          yield { type: "tool-end", id: "t1", name: "create_task", output: null, error: (error as Error).message };
+        }
+        throw new Error("Transient provider failure");
+      };
+      const first = await turn(new AgentRunner(s, failProvider), conversation.id);
+      expect(first.at(-1)).toMatchObject({ type: "done", message: { status: "error", tools: [{ name: "create_task", status: "error" }] } });
+
+      const next = await turn(new AgentRunner(s, writingProvider({ title: "Recovered task" }, false, "t2")), conversation.id, true);
+      expect(next.at(-1)).toMatchObject({ type: "done", message: { status: "complete" } });
+      expect(s.tasks.list({ q: "Recovered task" })).toHaveLength(1);
+    });
+  });
+
+  it("allows re-proposing a destructive action when retrying a cancelled turn whose proposal was withdrawn", async () => {
+    await inAgent(async a => {
+      const s = a.services;
+      const conversation = s.conversations.create();
+      const task = s.tasks.create({ title: "Cancelled proposal target" });
+      const controller = new AbortController();
+      const cancelProvider = new MockAIProvider(0);
+      cancelProvider.generateWithTools = async function* (req: ToolRequest): AsyncIterable<AgentEvent> {
+        yield { type: "tool-start", id: "d1", name: "delete_task", input: { task: task.id } };
+        const output = await req.tools.find(t => t.name === "delete_task")!.execute({ task: task.id }, "d1");
+        yield { type: "tool-end", id: "d1", name: "delete_task", output };
+        controller.abort();
+      };
+      const stopped = [];
+      for await (const event of new AgentRunner(s, cancelProvider).chat({ conversationId: conversation.id, message: "delete it", signal: controller.signal })) stopped.push(event);
+      expect(stopped.at(-1)).toMatchObject({ type: "done", message: { status: "cancelled", tools: [{ approval: { status: "cancelled" } }] } });
+
+      const retryProvider = new MockAIProvider(0);
+      retryProvider.generateWithTools = async function* (req: ToolRequest): AsyncIterable<AgentEvent> {
+        yield { type: "tool-start", id: "d2", name: "delete_task", input: { task: task.id } };
+        const output = await req.tools.find(t => t.name === "delete_task")!.execute({ task: task.id }, "d2");
+        yield { type: "tool-end", id: "d2", name: "delete_task", output };
+        yield { type: "text", delta: "Proposed deletion." };
+      };
+      const retried = await turn(new AgentRunner(s, retryProvider), conversation.id, true);
+      expect(retried.at(-1)).toMatchObject({ type: "done", message: { status: "complete", tools: [{ approval: { status: "pending" } }] } });
+    });
+  });
+
+  it("uses reconciled receipt approvals for empty-text fallback on retry", async () => {
+    await inAgent(async a => {
+      const s = a.services;
+      const conversation = s.conversations.create();
+      const task = s.tasks.create({ title: "Empty text approval target" });
+      const firstProvider = new MockAIProvider(0);
+      firstProvider.generateWithTools = async function* (req: ToolRequest): AsyncIterable<AgentEvent> {
+        yield { type: "tool-start", id: "d1", name: "delete_task", input: { task: task.id } };
+        const output = await req.tools.find(t => t.name === "delete_task")!.execute({ task: task.id }, "d1");
+        yield { type: "tool-end", id: "d1", name: "delete_task", output };
+        throw new Error("Provider failed after proposing");
+      };
+      await turn(new AgentRunner(s, firstProvider), conversation.id);
+
+      const silentRetry = new MockAIProvider(0);
+      silentRetry.generateWithTools = async function* (): AsyncIterable<AgentEvent> {};
+      const retried = await turn(new AgentRunner(s, silentRetry), conversation.id, true);
+      expect(retried.at(-1)).toMatchObject({
+        type: "done",
+        message: { status: "complete", content: "I've proposed an action for your approval.", tools: [{ approval: { status: "pending" } }] },
+      });
+    });
+  });
 });
 
 describe("approval boundaries", () => {
@@ -130,6 +240,27 @@ describe("approval boundaries", () => {
       const call = concurrent.execute(tool.exposed_name, {query:"concurrent hardening"});
       s.mcp.repo.updateTool(server.id, tool.name, {policy:"approve"});
       await expect(call).rejects.toThrow(/permissions or configuration changed/);
+    });
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it("rethrows aborts in MCP calls without logging a spurious tool failure", async () => {
+    const fixture = mcpFixture({ tools: [searchTool] });
+    await inAgent(a => { a.services.mcp.network = fixture.network; });
+    const c = await loggedIn();
+    const { server } = await c.json("/api/mcp/servers", { method: "POST", body: { name: "Abort MCP", url: "https://mcp-abort.example.com/mcp" } });
+    await inAgent(async a => {
+      const s = a.services;
+      const tool = s.mcp.repo.tools(server.id)[0]!;
+      s.mcp.repo.updateTool(server.id, tool.name, { enabled: true, policy: "auto" });
+      const beforeLogs = s.activity.list(50).filter(e => e.type === "mcp.tool_call").length;
+      const controller = new AbortController();
+      const executor = new ToolExecutor(s.mcp.chatTools(), { services: s, mode: "chat", timezone: "UTC", signal: controller.signal }, { maxToolCalls: 4 });
+      const call = executor.execute(tool.exposed_name, { query: "abort-me" });
+      controller.abort();
+      await expect(call).rejects.toThrow();
+      const afterLogs = s.activity.list(50).filter(e => e.type === "mcp.tool_call").length;
+      expect(afterLogs).toBe(beforeLogs);
     });
     expect(fixture.calls).toEqual([]);
   });
@@ -281,5 +412,34 @@ describe("execution limits", () => {
     await expect(metered.run("@cf/zai-org/glm-4.7-flash", { ...small, tools:[{name:"test", description:"x".repeat(800)}] } as never)).rejects.toThrow(/context limit/);
     await expect(metered.run("@cf/zai-org/glm-4.7-flash", { messages:[...small.messages, {role:"tool",content:"x".repeat(800)}] } as never)).rejects.toThrow(/context limit/);
     expect(calls).toBe(1);
+  });
+
+  it("accounts for JSON escaping when budgeting summarization prompts", () => {
+    const now = new Date().toISOString();
+    const escaped = '"\n'.repeat(600);
+    const messages = [{ id: "0", conversation_id: "c", role: "user" as const, content: escaped, tools: [], status: "complete" as const, error: null, created_at: now }];
+    const budget = 300;
+    const request = summarizationPrompt(null, messages, budget);
+    expect(request.upto?.id).toBe("0");
+    expect(estimateContextTokens(JSON.stringify(request.messages[0]))).toBeLessThanOrEqual(budget);
+  });
+
+  it("classifies a quiet timeout abort in runScheduledPrompt and records ai_errors", async () => {
+    await inAgent(async a => {
+      const s = a.services;
+      const controller = new AbortController();
+      const provider = new MockAIProvider(0);
+      provider.generateWithTools = (): AsyncIterable<AgentEvent> => ({
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
+            controller.abort(new DOMException("deadline", "TimeoutError"));
+            return { value: undefined, done: true };
+          },
+        }),
+      });
+      const before = s.usage.today().ai_errors;
+      await expect(new AgentRunner(s, provider).runScheduledPrompt("Daily check", controller.signal)).rejects.toThrow(/timed out/);
+      expect(s.usage.today().ai_errors).toBe(before + 1);
+    });
   });
 });
