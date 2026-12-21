@@ -198,12 +198,16 @@ export interface ChatContextInput {
   history: ChatMessage[];
   cursor: SummaryCursor;
   tools: readonly ProviderTool[];
+  /** True when `history` was already filtered by `(created_at, rowid)` against `cursor` in SQLite. */
+  prefiltered?: boolean;
 }
 
 export interface ChatContextAllocation {
   messages: ModelMessage[];
   overflow: ChatMessage[];
   overflowStartOffset: number;
+  /** ID of the oldest chat message included in `messages`. */
+  oldestKeptMessageId: string | null;
   tools: ProviderTool[];
   serializedTools: SerializedProviderTool[];
   estimatedInputTokens: number;
@@ -222,7 +226,8 @@ export interface ChatContextAllocation {
  *  5. Validates the final estimated provider input against `maxContextTokens` before dispatch.
  */
 export function allocateChatContext(input: ChatContextInput): ChatContextAllocation {
-  const { maxContextTokens, system, history, cursor, tools } = input;
+  const { maxContextTokens, system, history, cursor, tools, prefiltered } = input;
+  const windowOpts = prefiltered ? { prefiltered: true } : undefined;
   if (history.length === 0) throw contextLimitError();
 
   const latestChat = history[history.length - 1]!;
@@ -236,7 +241,7 @@ export function allocateChatContext(input: ChatContextInput): ChatContextAllocat
 
   // Measure eligible prior history (everything unsummarized before the latest message) so we only
   // protect as much history floor as actually exists.
-  const maxPriorWindow = buildContextWindow(history, maxContextTokens, cursor.createdAt, cursor.messageId, cursor.offset);
+  const maxPriorWindow = buildContextWindow(history, maxContextTokens, cursor.createdAt, cursor.messageId, cursor.offset, windowOpts);
   const priorMessages = maxPriorWindow.messages.slice(0, -1);
   const priorHistoryTokens = priorMessages.length > 0 ? estimateContextTokens(JSON.stringify(priorMessages)) + 4 : 0;
   const historyFloor = Math.min(priorHistoryTokens, Math.floor(distributable * HISTORY_PROTECTION_SHARE));
@@ -251,7 +256,7 @@ export function allocateChatContext(input: ChatContextInput): ChatContextAllocat
   const baseWithTools = estimateProviderInputTokens(system, [], selectedSchemas);
   let historyBudget = Math.max(latestMessageCost, maxContextTokens - baseWithTools - actualReserve - FRAMING_MARGIN);
 
-  let window = buildContextWindow(history, historyBudget, cursor.createdAt, cursor.messageId, cursor.offset);
+  let window = buildContextWindow(history, historyBudget, cursor.createdAt, cursor.messageId, cursor.offset, windowOpts);
   if (!window.messages.length) throw contextLimitError();
 
   // Final exact validation: tighten history first (moving dropped messages accurately into overflow),
@@ -264,11 +269,11 @@ export function allocateChatContext(input: ChatContextInput): ChatContextAllocat
     const nextBudget = Math.max(latestMessageCost, historyBudget - Math.max(excess, 16));
     if (nextBudget === historyBudget) {
       // Latest message + 1 historical message still barely over: fall back to latest message only.
-      window = buildContextWindow(history, latestMessageCost, cursor.createdAt, cursor.messageId, cursor.offset);
+      window = buildContextWindow(history, latestMessageCost, cursor.createdAt, cursor.messageId, cursor.offset, windowOpts);
       break;
     }
     historyBudget = nextBudget;
-    window = buildContextWindow(history, historyBudget, cursor.createdAt, cursor.messageId, cursor.offset);
+    window = buildContextWindow(history, historyBudget, cursor.createdAt, cursor.messageId, cursor.offset, windowOpts);
   }
 
   while (
@@ -288,6 +293,7 @@ export function allocateChatContext(input: ChatContextInput): ChatContextAllocat
     messages: window.messages,
     overflow: window.overflow,
     overflowStartOffset: window.overflowStartOffset,
+    oldestKeptMessageId: window.oldestKeptMessageId,
     tools: selectedTools,
     serializedTools: selectedSchemas,
     estimatedInputTokens,

@@ -105,8 +105,10 @@ Key execution-hardening modules live in `apps/agent/src/agent/`:
 
 Deterministic regression tests for these modules and OAuth authorization binding
 live in `apps/agent/test/agent-hardening.test.ts`,
-`apps/agent/test/agent-hardening-followup.test.ts`, and
-`apps/agent/test/mcp-oauth.test.ts`.
+`apps/agent/test/agent-hardening-followup.test.ts`,
+`apps/agent/test/agent-hardening-blockers.test.ts`,
+`apps/agent/test/mcp-oauth.test.ts`, and
+`apps/agent/test/mcp-oauth-concurrency.test.ts`.
 
 ### Live agent model evaluation
 

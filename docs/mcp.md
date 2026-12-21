@@ -204,10 +204,12 @@ How it is kept safe:
   redirects.
 - Changing the server's URL to another origin, switching it to another
   authentication method, clearing credentials, or completing a new OAuth sign-in
-  increments the server's non-secret `auth_generation` marker and closes cached
-  sessions, invalidating any previously proposed approvals or captured tool
-  permissions from the old authorization. Ordinary access-token refresh and
-  refresh-token rotation within the same grant do not change `auth_generation`.
+  increments the server's non-secret `auth_generation` marker atomically via
+  SQLite compare-and-swap and detaches older cached sessions without blocking
+  new connections, invalidating any previously proposed approvals, captured tool
+  permissions, stale OAuth providers, or superseded callbacks from the old
+  authorization. Ordinary access-token refresh and refresh-token rotation within
+  the same grant do not change `auth_generation`.
 
 The callback works the same for the Pages deployment and the one-Worker
 deployment: it is an ordinary page of the app, and its request goes through the

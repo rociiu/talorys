@@ -40,8 +40,15 @@ export class ToolJournal {
     this.db.run(`INSERT INTO tal_chat_tool_runs (user_message_id, signature, tool, label) VALUES (?, ?, ?, ?)`, this.userMessageId, signature, tool, label);
   }
 
-  complete(signature: string, outcome: ToolOutcome): void {
-    this.db.run(`UPDATE tal_chat_tool_runs SET outcome = ? WHERE user_message_id = ? AND signature = ?`, JSON.stringify(outcome), this.userMessageId, signature);
+  complete(signature: string, outcome: ToolOutcome): boolean {
+    return (
+      this.db.run(
+        `UPDATE tal_chat_tool_runs SET outcome = ? WHERE user_message_id = ? AND signature = ? AND outcome IS NULL`,
+        JSON.stringify(outcome),
+        this.userMessageId,
+        signature,
+      ).changes === 1
+    );
   }
 
   /** Durable turn-level uncertainty (for example, a legacy interrupted write without receipts). */

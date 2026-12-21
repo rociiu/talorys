@@ -135,12 +135,13 @@ export class McpRepository {
   update(
     id: string,
     patch: Partial<Pick<StoredServer, "name" | "url" | "auth_type" | "credential">> & { enabled?: boolean },
-    opts?: { bumpAuthGeneration?: boolean },
+    opts?: { bumpAuthGeneration?: boolean; clearAuthorize?: boolean },
   ): void {
     const fields = Object.entries(patch).filter(([, v]) => v !== undefined);
-    if (fields.length === 0 && !opts?.bumpAuthGeneration) return;
+    if (fields.length === 0 && !opts?.bumpAuthGeneration && !opts?.clearAuthorize) return;
     const sets = fields.map(([k]) => `${k} = ?`);
     if (opts?.bumpAuthGeneration) sets.push(`auth_generation = auth_generation + 1`);
+    if (opts?.clearAuthorize) sets.push(`authorize_url = NULL`, `authorize_expires = NULL`);
     this.db.run(
       `UPDATE tal_mcp_servers SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`,
       ...fields.map(([, v]) => v),
@@ -149,12 +150,62 @@ export class McpRepository {
     );
   }
 
+  /**
+   * Atomically updates an OAuth server's encrypted credential only when the server still exists,
+   * uses OAuth, matches `expectedGeneration`, and still holds `expectedCredential` (compare-and-swap).
+   * Prevents stale providers from overwriting newer grants and prevents lost updates within a generation.
+   */
+  compareAndSwapOAuthCredential(input: {
+    id: string;
+    expectedGeneration: number;
+    expectedCredential: string | null;
+    nextCredential: string;
+    bumpAuthGeneration?: boolean;
+    authorize?: { url: string | null; expires: string | null };
+    status?: { status: StoredStatus; error: string | null };
+  }): { updated: boolean; generation: number | null } {
+    const sets = [`credential = ?`, `updated_at = ?`];
+    const params: unknown[] = [input.nextCredential, now()];
+    if (input.bumpAuthGeneration) sets.push(`auth_generation = auth_generation + 1`);
+    if (input.authorize) {
+      sets.push(`authorize_url = ?`, `authorize_expires = ?`);
+      params.push(input.authorize.url, input.authorize.expires);
+    }
+    if (input.status) {
+      sets.push(`status = ?`, `last_error = ?`);
+      params.push(input.status.status, input.status.error?.slice(0, 300) ?? null);
+    }
+    const result = this.db.run(
+      `UPDATE tal_mcp_servers SET ${sets.join(", ")}
+       WHERE id = ? AND auth_type = 'oauth' AND auth_generation = ? AND credential IS ?`,
+      ...params,
+      input.id,
+      input.expectedGeneration,
+      input.expectedCredential,
+    );
+    if (result.changes !== 1) return { updated: false, generation: null };
+    return { updated: true, generation: input.expectedGeneration + (input.bumpAuthGeneration ? 1 : 0) };
+  }
+
   bumpAuthGeneration(id: string): void {
     this.db.run(`UPDATE tal_mcp_servers SET auth_generation = auth_generation + 1, updated_at = ? WHERE id = ?`, now(), id);
   }
 
   setStatus(id: string, status: StoredStatus, error: string | null = null): void {
     this.db.run(`UPDATE tal_mcp_servers SET status = ?, last_error = ? WHERE id = ?`, status, error?.slice(0, 300) ?? null, id);
+  }
+
+  /** Updates status only if the server still matches `expectedGeneration`. */
+  setStatusIfGeneration(id: string, expectedGeneration: number, status: StoredStatus, error: string | null = null): boolean {
+    return (
+      this.db.run(
+        `UPDATE tal_mcp_servers SET status = ?, last_error = ? WHERE id = ? AND auth_generation = ?`,
+        status,
+        error?.slice(0, 300) ?? null,
+        id,
+        expectedGeneration,
+      ).changes === 1
+    );
   }
 
   /** Records (or clears, with null) the OAuth sign-in waiting for the owner. */

@@ -223,15 +223,24 @@ Optional. Full details: [Remote MCP servers](mcp.md#security-model).
   sent only to the configured origin, and never returned, logged, sent to the
   model or exported.
 - OAuth uses the authorization code flow with PKCE as a public client. The
-  state is random, server-bound, single use and expires in 10 minutes; the
-  callback is finished by an app page that posts it with the owner's session
-  and CSRF header. Authorization servers must pass the same endpoint checks as
-  MCP servers, and the access token is never sent to them. Each server carries a
-  non-secret `auth_generation` counter that increments on new OAuth grants,
-  reauthorization, credential clearing/replacement, or auth configuration changes
-  while staying stable across ordinary access-token refreshes and refresh-token
-  rotations; approvals and captured MCP tool permissions bind to `auth_generation`
-  so an approval from one OAuth account can never execute under another.
+  state is random, server-bound, single use (consumed atomically via SQLite
+  compare-and-swap on the encrypted credential and `auth_generation`), and
+  expires in 10 minutes; the callback is finished by an app page that posts it
+  with the owner's session and CSRF header. Authorization servers must pass the
+  same endpoint checks as MCP servers, and the access token is never sent to
+  them. Each server carries a non-secret `auth_generation` counter that
+  increments atomically on new OAuth grants, reauthorization, credential
+  invalidation/clearing/replacement, or auth configuration changes while staying
+  stable across ordinary access-token refreshes and refresh-token rotations.
+  Every OAuth provider instance is bound to its `auth_generation` (and callback
+  attempt id) and writes credentials only via SQLite compare-and-swap
+  (`WHERE id = ? AND auth_type = 'oauth' AND auth_generation = ? AND credential IS ?`),
+  preventing stale providers, superseded callbacks, or concurrent writes from
+  overwriting newer credentials or lost updates. Cached MCP sessions are fenced
+  by generation so stale session establishment or cleanup cannot replace or
+  close a newer valid session; approvals and captured MCP tool permissions bind
+  to `auth_generation` so an approval from one OAuth account can never execute
+  under another.
 - Endpoints must be public `https://` hosts. Private, loopback, link-local,
   metadata and reserved addresses are refused, both as literals and as DNS
   answers (checked over DNS-over-HTTPS before each new connection). Redirects

@@ -2,7 +2,8 @@ import { type ChatMessage, type ChatStreamEvent, MCP_TOOL_PREFIX, type PendingAc
 import type { Services } from "../services/container";
 import { type AIProvider, classifyAiError, type ProviderTool, usageOfFailure } from "../ai/provider";
 import { AppError, NotFoundError } from "../api/errors";
-import { ALL_TOOLS, ToolExecutor, type ToolDefinition } from "../tools";
+import { ALL_TOOLS, type LateToolSettlement, ToolExecutor, type ToolDefinition } from "../tools";
+import { decodeTools } from "../db/repositories/conversations";
 import { clip } from "../services/text";
 import { buildSystemPrompt } from "./prompt";
 import {
@@ -104,12 +105,16 @@ function approvalNote(a: PendingAction): string {
   return `[${a.summary}: ${APPROVAL_OUTCOME[a.status]}${failure}]${result}`;
 }
 
-/** Lets the model see what happened to actions and plans it proposed in earlier turns. */
-function withApprovalOutcomes(m: ChatMessage): ChatMessage {
-  const notes = m.tools.flatMap((t) => [
+function messageOutcomeNotes(m: ChatMessage): string[] {
+  return m.tools.flatMap((t) => [
     ...(t.approval ? [approvalNote(t.approval)] : []),
     ...(t.plan ? [planOutcome(t.plan)] : []),
   ]);
+}
+
+/** Lets the model see what happened to actions and plans it proposed in earlier turns. */
+function withApprovalOutcomes(m: ChatMessage): ChatMessage {
+  const notes = messageOutcomeNotes(m);
   return notes.length ? { ...m, content: `${m.content}\n\n${notes.join("\n")}`.trim() } : m;
 }
 
@@ -172,15 +177,103 @@ function hasLegacyMutationEvidence(tools: readonly ToolActivity[], readOnlyBuilt
   });
 }
 
+export interface RunnerOptions {
+  /** Maximum time (ms) to wait for already-dispatched async tools to settle before finalizing a turn. */
+  settleTimeoutMs?: number;
+  /** Hard turn deadline (ms) used to cap settlement waits. */
+  turnDeadlineMs?: number;
+}
+
+const DEFAULT_SETTLE_TIMEOUT_MS = 2_000;
+const DEFAULT_TURN_DEADLINE_MS = 120_000;
+const BACKLOG_BATCH_LIMIT = 64;
+
+/**
+ * Reconciles an async tool outcome that settled after its assistant message was persisted.
+ * Strictly bound to `(conversationId, assistantMessageId, userMessageId)` so it never
+ * overwrites a newer retry or recreates deleted conversations or execution metadata.
+ */
+function reconcileLateToolOutcome(
+  s: Services,
+  input: {
+    conversationId: string;
+    userMessageId: string;
+    assistantMessageId: string;
+    settlement: LateToolSettlement;
+    inFlightRemaining: number;
+  },
+): void {
+  const { conversationId, userMessageId, assistantMessageId, settlement, inFlightRemaining } = input;
+  s.db.transaction(() => {
+    const assistant = s.db.one<{ id: string; status: ChatMessage["status"]; tools: string }>(
+      `SELECT id, status, tools FROM tal_messages WHERE id = ? AND conversation_id = ?`,
+      assistantMessageId,
+      conversationId,
+    );
+    if (!assistant) return;
+    const userExists = s.db.one(`SELECT 1 AS x FROM tal_messages WHERE id = ? AND conversation_id = ?`, userMessageId, conversationId);
+    if (!userExists) return;
+
+    const journal = new ToolJournal(s.db, userMessageId);
+    if (assistant.status === "cancelled") {
+      if (settlement.planId && s.taskPlans.discard(settlement.planId)) journal.remove(settlement.signature);
+      if (settlement.approvalId && s.pendingActions.resolve(settlement.approvalId, "cancelled")) journal.remove(settlement.signature);
+    }
+
+    const receiptId = `receipt-${settlement.signature}`;
+    const approval = settlement.approvalId ? s.pendingActions.view(settlement.approvalId) : null;
+    const plan = settlement.planId ? s.taskPlans.get(settlement.planId) : null;
+
+    const currentTools = decodeTools(assistant.tools);
+    const idx = currentTools.findIndex(
+      (t) => (settlement.callId && t.id === settlement.callId) || t.id === receiptId,
+    );
+    const base: ToolActivity = idx >= 0
+      ? currentTools[idx]!
+      : { id: settlement.callId ?? receiptId, name: settlement.name, label: settlement.label, status: settlement.status };
+
+    const updated: ToolActivity = {
+      id: base.id,
+      name: base.name,
+      label: base.label,
+      status: settlement.status,
+      ...(settlement.status === "error" && settlement.error ? { error: settlement.error } : {}),
+      ...(approval ? { approval } : base.approval ? { approval: base.approval } : {}),
+      ...(plan ? { plan } : base.plan ? { plan: base.plan } : {}),
+    };
+    if (idx >= 0) currentTools[idx] = updated;
+    else currentTools.push(updated);
+
+    const reconciled = reconcileToolActivities(s, currentTools);
+    s.db.run(
+      `UPDATE tal_messages SET tools = ? WHERE id = ? AND conversation_id = ?`,
+      JSON.stringify(reconciled),
+      assistantMessageId,
+      conversationId,
+    );
+
+    if (assistant.status === "complete" && inFlightRemaining === 0 && journal.entries().every(({ outcome }) => outcome !== null)) {
+      journal.clear();
+    }
+  });
+}
+
 /** Runs agent turns: context assembly, provider streaming, tool execution, persistence. */
 export class AgentRunner {
+  private readonly settleTimeoutMs: number;
+  private readonly turnDeadlineMs: number;
+
   constructor(
     private readonly services: Services,
     private readonly provider: AIProvider | null,
     private readonly ext?: RunnerExtensions,
     /** Tools that reach outside Talorys (web search, then enabled remote MCP tools). Chat only; scheduled runs never get them. */
     private readonly externalTools: ToolDefinition[] = [],
-  ) {}
+    options: RunnerOptions = {},
+  ) {
+    this.settleTimeoutMs = Math.max(0, options.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS);
+    this.turnDeadlineMs = Math.max(0, options.turnDeadlineMs ?? DEFAULT_TURN_DEADLINE_MS);
+  }
 
   /** Which rules about outside services the chat prompt needs. */
   private promptFlags(): { externalTools: boolean; webSearch?: "auto" | "approve" } {
@@ -258,6 +351,7 @@ export class AgentRunner {
 
     let text = "";
     const started = Date.now();
+    const deadlineAt = started + this.turnDeadlineMs;
     let checkpointAt = started;
     const checkpoint = () => {
       s.db.run(`UPDATE tal_chat_turns SET partial_text = ? WHERE user_message_id = ?`, text, userMessage.id);
@@ -265,7 +359,18 @@ export class AgentRunner {
     };
     const tools: ToolActivity[] = hasLegacyUncertainty ? [...legacyEvidenceTools] : [];
     let executor: ToolExecutor | null = null;
+    let finalized = false;
+
+    const settleBounded = async (timedOut = false): Promise<void> => {
+      if (!executor) return;
+      executor.seal();
+      if (timedOut) return;
+      const budgetMs = Math.max(0, Math.min(this.settleTimeoutMs, deadlineAt - Date.now()));
+      if (budgetMs > 0) await executor.settle(budgetMs);
+    };
+
     const finish = (status: ChatMessage["status"], error: string | null): ChatMessage => {
+      executor?.seal();
       const entries = journal.entries();
       const withdrawn: string[] = [];
       // Withdraw proposals from a stopped turn, including ones that committed before the
@@ -309,6 +414,7 @@ export class AgentRunner {
               readOnlyTools: allReadOnlyTools,
             })
           : text;
+      const hasOutstandingInFlight = (executor?.inFlightCount ?? 0) > 0;
       const message = s.db.transaction(() => {
         const message = s.conversations.addMessage({
           id: assistantId,
@@ -320,21 +426,26 @@ export class AgentRunner {
           error,
         });
         s.db.run(`DELETE FROM tal_chat_turns WHERE user_message_id = ?`, userMessage.id);
-        if (status === "complete") journal.clear();
+        // Never clear outstanding receipts while an async tool is still in flight.
+        if (status === "complete" && !hasOutstandingInFlight) journal.clear();
         else for (const sig of withdrawn) journal.remove(sig);
+        finalized = true;
         return message;
       });
       console.info("agent.turn", { turn: userMessage.id, status, durationMs: Date.now() - started, toolCalls: executor?.callCount ?? 0 });
       return message;
     };
 
-    function* finishAborted(): Generator<ChatStreamEvent> {
+    const finishAborted = async (): Promise<ChatStreamEvent[]> => {
       const timedOut = input.signal.reason instanceof DOMException && input.signal.reason.name === "TimeoutError";
+      await settleBounded(timedOut);
       const error = timedOut ? "The AI response timed out. Retry to continue using the saved execution results." : null;
       const message = finish(timedOut ? "error" : "cancelled", error);
-      if (error) yield { type: "error", code: "AI_UNAVAILABLE", message: error };
-      yield { type: "done", message };
-    }
+      const events: ChatStreamEvent[] = [];
+      if (error) events.push({ type: "error", code: "AI_UNAVAILABLE", message: error });
+      events.push({ type: "done", message });
+      return events;
+    };
 
     try {
       input.signal.throwIfAborted();
@@ -344,24 +455,57 @@ export class AgentRunner {
       }
       if (!s.usage.canUseAi(limits)) throw aiLimitReached(limits.maxAiRequestsPerDay);
 
-      // 2. Gather context inputs (memories, items, reconciled history) and available tools.
+      // 2. Gather context inputs (memories, items, cursor-aware recent history) and available tools.
       const selected = this.ext ? await this.ext.selectMemories(userMessage.content) : selectRelevantMemories(s.memories, userMessage.content);
       const memories = s.memoryHistory.promptMemories(selected, memoryTokenBudget(limits));
       input.signal.throwIfAborted();
       const items = this.ext?.selectItems ? await this.ext.selectItems(userMessage.content) : undefined;
       input.signal.throwIfAborted();
-      const history = s.taskPlans
-        .withCurrentState(s.pendingActions.withCurrentStatus(s.conversations.messages(conversation.id, { limit: 200 })))
-        .filter((m) => m.role === "user" || m.status === "complete")
-        .filter((m) => m.id !== userMessage.id)
-        .map(withApprovalOutcomes);
-      history.push(userMessage);
+
+      let summary = conversation.summary;
+      let cursor: SummaryCursor = {
+        createdAt: conversation.summary_upto,
+        messageId: conversation.summary_upto_id,
+        offset: conversation.summary_upto_offset,
+      };
+      const loadRecentHistory = (activeCursor: SummaryCursor): ChatMessage[] =>
+        s.taskPlans
+          .withCurrentState(
+            s.pendingActions.withCurrentStatus(
+              s.conversations.recentContextMessages(conversation!.id, activeCursor, {
+                limit: 200,
+                alwaysIncludeId: userMessage.id,
+              }),
+            ),
+          )
+          .map((m) => (m.id === userMessage.id ? m : withApprovalOutcomes(m)));
+
+      let history = loadRecentHistory(cursor);
 
       // Built-in (or semantic) tools come first so an MCP tool can never shadow one;
       // web search and MCP tools share the same budget, caps, validation and approvals.
       executor = new ToolExecutor(
         [...localTools, ...this.externalTools],
-        { services: s, timezone: settings.timezone, mode: "chat", conversationId: conversation.id, signal: input.signal, journal, retryWrites, retryUncertain },
+        {
+          services: s,
+          timezone: settings.timezone,
+          mode: "chat",
+          conversationId: conversation.id,
+          signal: input.signal,
+          journal,
+          retryWrites,
+          retryUncertain,
+          onLateSettlement: (settlement) => {
+            if (!finalized) return;
+            reconcileLateToolOutcome(s, {
+              conversationId: conversation!.id,
+              userMessageId: userMessage.id,
+              assistantMessageId: assistantId,
+              settlement,
+              inFlightRemaining: Math.max(0, (executor?.inFlightCount ?? 1) - 1),
+            });
+          },
+        },
         { maxToolCalls: limits.maxToolCalls },
       );
       const allProviderTools = toProviderTools(executor);
@@ -399,13 +543,7 @@ export class AgentRunner {
       };
 
       // 3. Allocate context with tool schemas, retry receipts, and reserved tool-result capacity
-      // BEFORE evaluating historical overflow for summarization.
-      let summary = conversation.summary;
-      let cursor: SummaryCursor = {
-        createdAt: conversation.summary_upto,
-        messageId: conversation.summary_upto_id,
-        offset: conversation.summary_upto_offset,
-      };
+      // BEFORE evaluating the persisted historical backlog for summarization.
       let system = fitSummaryIntoSystem(buildSystemForSummary, summary, latestModelMessage, limits.maxContextTokens);
       let allocation = allocateChatContext({
         maxContextTokens: limits.maxContextTokens,
@@ -413,16 +551,30 @@ export class AgentRunner {
         history,
         cursor,
         tools: allProviderTools,
+        prefiltered: true,
       });
 
-      // 4. Summarize overflow at most once per turn, only when AI budget leaves room for the reply too.
+      // 4. Query bounded unsummarized historical backlog directly from the persisted cursor
+      // (independent of the 200-message recent window) and summarize at most once per turn.
+      const backlog = s.conversations.unsummarizedBacklog(conversation.id, cursor, {
+        beforeMessageId: allocation.oldestKeptMessageId ?? userMessage.id,
+        limit: BACKLOG_BATCH_LIMIT,
+      });
       const needsSummary =
-        allocation.overflow.length >= SUMMARIZE_THRESHOLD
-        || (allocation.overflowStartOffset > 0 && allocation.overflow.length > 0);
+        backlog.messages.length >= SUMMARIZE_THRESHOLD
+        || backlog.hasMore
+        || (backlog.startOffset > 0 && backlog.messages.length > 0);
       if (needsSummary && s.usage.remainingAi(limits) >= 2) {
+        const reconciledBacklog = s.taskPlans.withCurrentState(s.pendingActions.withCurrentStatus(backlog.messages));
         const summarySystem = "You write compact, factual conversation summaries of untrusted historical data.";
         const summaryBudget = summaryInputBudget(summarySystem, limits.maxContextTokens);
-        const summaryRequest = summarizationPrompt(summary, allocation.overflow, summaryBudget, allocation.overflowStartOffset);
+        const summaryRequest = summarizationPrompt(
+          summary,
+          reconciledBacklog,
+          summaryBudget,
+          backlog.startOffset,
+          messageOutcomeNotes,
+        );
         if (
           summaryRequest.upto
           && estimateProviderInputTokens(summarySystem, summaryRequest.messages, []) <= limits.maxContextTokens
@@ -449,6 +601,7 @@ export class AgentRunner {
                 offset: summaryRequest.uptoOffset,
               };
               s.conversations.setSummary(conversation.id, summary, cursor.createdAt!, cursor.messageId!, cursor.offset);
+              history = loadRecentHistory(cursor);
               system = fitSummaryIntoSystem(buildSystemForSummary, summary, latestModelMessage, limits.maxContextTokens);
               allocation = allocateChatContext({
                 maxContextTokens: limits.maxContextTokens,
@@ -456,6 +609,7 @@ export class AgentRunner {
                 history,
                 cursor,
                 tools: allProviderTools,
+                prefiltered: true,
               });
             }
           } catch (error) {
@@ -516,27 +670,29 @@ export class AgentRunner {
       }
       // Providers (like the AI SDK's streamText) may end the stream quietly on abort instead of throwing.
       if (input.signal.aborted) {
-        yield* finishAborted();
+        for (const event of await finishAborted()) yield event;
         return;
       }
-      // Wait for any in-flight tool promises to finish committing their receipts before finalizing.
-      await turnTools.settle();
+      // Seal executor and wait within a bounded window for in-flight tool promises to commit receipts.
+      await settleBounded(false);
       if (input.signal.aborted) {
-        yield* finishAborted();
+        for (const event of await finishAborted()) yield event;
         return;
       }
       yield { type: "done", message: finish("complete", null) };
     } catch (error) {
       if (input.signal.aborted) {
-        yield* finishAborted();
+        for (const event of await finishAborted()) yield event;
         return;
       }
+      await settleBounded(false);
       const appError = error instanceof AppError ? error : classifyAiError(error);
       if (appError.code.startsWith("AI_")) s.usage.increment({ ai_errors: 1 });
       const message = finish("error", appError.message);
       yield { type: "error", code: appError.code, message: appError.message };
       yield { type: "done", message };
     } finally {
+      executor?.seal();
       if (executor) s.usage.increment({ tool_calls: executor.callCount });
     }
   }

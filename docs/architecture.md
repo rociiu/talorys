@@ -49,10 +49,18 @@
   Every accepted turn has a durable record (`tal_chat_turns`) keyed by its owner
   message. Completed local mutations and approval/plan proposals have durable
   execution receipts (`tal_chat_tool_runs`), with synchronous local SQLite writes
-  committing atomically alongside their receipts. On Retry, matching calls reuse
-  their receipts. A changed call to a previously used write tool, or an uncertain
-  interrupted mutation, requires a fresh owner request before more writes can
-  run.
+  committing atomically alongside their receipts. On all terminal paths
+  (completion, cancellation, timeout, or provider error), `ToolExecutor.seal()`
+  blocks any late provider callback from dispatching additional mutations and
+  `ToolExecutor.settle()` waits within a bounded settlement window capped by the
+  turn deadline. Outstanding async tools that do not finish in time preserve
+  their durable unresolved claim (`outcome = NULL`) instead of clearing receipts
+  early, and late settlements reconcile strictly into their matching assistant
+  message id without overwriting newer retries, recreating deleted conversations
+  or metadata, or leaving proposals created during cancellation active. On Retry,
+  matching calls reuse their receipts. A changed call to a previously used write
+  tool, or an uncertain interrupted mutation, requires a fresh owner request
+  before more writes can run.
   When retrying a legacy failed reply that predates execution receipts and shows
   evidence of a completed, active, or ambiguous mutation or external operation,
   Talorys persists a turn-level uncertainty record (`tal_chat_turn_uncertainty`)
@@ -371,12 +379,17 @@ recent conversation history so large MCP tool schemas cannot crowd it out,
 selects tools deterministically within the remaining schema budget, and computes
 historical overflow *after* tool schemas and tool-result headroom are accounted
 for. Summarization runs at most once per turn within its own token and daily AI
-request limits, using a resumable `(summary_upto, summary_upto_id, summary_upto_offset)`
-cursor that processes long messages incrementally across Unicode-safe chunk
-boundaries without skipping unprocessed content or advancing on failed, empty,
-or cancelled runs. After summarization, the final context is recalculated once
-(bounding summary growth if needed while keeping safety rules and the latest
-owner message intact) and validated before dispatch. Later model steps drop
+request limits, reading bounded chronological batches (`limit = 64`) directly
+from SQLite via `(created_at, rowid)` keyset pagination (`ConversationRepository.unsummarizedBacklog`)
+independent of the 200-message recent context window (`recentContextMessages`).
+Its resumable `(summary_upto, summary_upto_id, summary_upto_offset)` cursor
+indexes exclusively into the immutable stored message body (`tal_messages.content`)
+across Unicode-safe chunk boundaries — keeping partial offsets stable when
+approval or task-plan statuses change between calls while attaching reconciled
+outcome notes when each message completes — without skipping unprocessed content
+or advancing on failed, empty, or cancelled runs. After summarization, the final
+context is recalculated once (bounding summary growth if needed while keeping
+safety rules and the latest owner message intact) and validated before dispatch. Later model steps drop
 older exchanges or remove tool schemas to make room for a final answer while
 preserving complete tool call/result pairs. The Workers AI binding refuses an
 oversized estimated input before inference. Turn and tool logs record execution

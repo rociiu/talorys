@@ -7,6 +7,17 @@ import type { Services } from "../services/container";
 
 export type ToolPermission = "read" | "write" | "destructive";
 
+export interface LateToolSettlement {
+  signature: string;
+  callId?: string;
+  name: string;
+  label: string;
+  status: "success" | "error";
+  error?: string;
+  approvalId?: string;
+  planId?: string;
+}
+
 export interface ToolContext {
   services: Services;
   timezone: string;
@@ -20,6 +31,8 @@ export interface ToolContext {
   /** Tools that already produced side effects in a previous attempt of this turn. */
   retryWrites?: ReadonlySet<string>;
   retryUncertain?: boolean;
+  /** Called if an already-dispatched async tool finishes after the executor has been sealed. */
+  onLateSettlement?: (settlement: LateToolSettlement) => void;
 }
 
 /** The exact target of a destructive call, resolved before anything changes. */
@@ -107,6 +120,7 @@ export class ToolExecutor {
   private readonly plans = new Map<string, string>();
   private readonly receipts = new Map<string, string>();
   private readonly inFlight = new Set<Promise<unknown>>();
+  private sealed = false;
 
   constructor(
     private readonly tools: ToolDefinition[],
@@ -145,10 +159,39 @@ export class ToolExecutor {
     return this.receipts.get(callId);
   }
 
-  /** Waits for all in-flight tool executions to settle so no receipts are lost before turn finalization. */
-  async settle(): Promise<void> {
-    while (this.inFlight.size > 0) {
-      await Promise.allSettled([...this.inFlight]);
+  /** Prevents any new tool calls from starting once turn finalization begins. */
+  seal(): void {
+    this.sealed = true;
+  }
+
+  get isSealed(): boolean {
+    return this.sealed;
+  }
+
+  get inFlightCount(): number {
+    return this.inFlight.size;
+  }
+
+  /**
+   * Waits up to `timeoutMs` for in-flight tool executions to settle.
+   * Returns true if all in-flight calls settled within the bound, false if any remain outstanding.
+   */
+  async settle(timeoutMs = 2000): Promise<boolean> {
+    if (this.inFlight.size === 0) return true;
+    if (timeoutMs <= 0) return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), timeoutMs);
+    });
+    try {
+      while (this.inFlight.size > 0) {
+        const batch = Promise.allSettled([...this.inFlight]).then(() => "settled" as const);
+        const winner = await Promise.race([batch, deadline]);
+        if (winner === "timeout") return false;
+      }
+      return true;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 
@@ -163,6 +206,9 @@ export class ToolExecutor {
   }
 
   private async executeInternal(name: string, rawInput: unknown, callId?: string): Promise<unknown> {
+    if (this.sealed) {
+      throw new ToolError("This response has already finished. No additional tools can run.");
+    }
     this.ctx.signal?.throwIfAborted();
     const tool = this.find(name);
     if (!tool) throw new ToolError(`Tool "${name}" is not available.`);
@@ -211,10 +257,13 @@ export class ToolExecutor {
       throw new ToolError("This retry cannot safely run a new version of an earlier action. Check the previous results and ask again in a new message if more changes are needed.");
     }
     if (tool.permission !== "destructive") {
+      const label = tool.label(parsed.data);
+      let claimed = false;
       const invoke = () => {
         tool.validate?.(parsed.data, this.ctx);
         if (journal) {
-          journal.claim(signature, name, tool.label(parsed.data));
+          journal.claim(signature, name, label);
+          claimed = true;
           if (callId) this.receipts.set(callId, `receipt-${signature}`);
         }
         return tool.execute(parsed.data, this.ctx);
@@ -223,6 +272,16 @@ export class ToolExecutor {
         const planId = name === "propose_task_plan" && result && typeof result === "object" && "plan_id" in result && typeof result.plan_id === "string" ? result.plan_id : undefined;
         if (callId && planId) this.plans.set(callId, planId);
         journal?.complete(signature, { output: result ?? null, planId });
+        if (this.sealed) {
+          this.ctx.onLateSettlement?.({
+            signature,
+            callId,
+            name,
+            label,
+            status: "success",
+            planId,
+          });
+        }
         return result;
       };
       try {
@@ -238,6 +297,22 @@ export class ToolExecutor {
       } catch (error) {
         // Only release this call's slot, without erasing concurrently reserved slots.
         if (error instanceof ToolError) this.perTool.set(name, Math.max(0, (this.perTool.get(name) ?? 1) - 1));
+        if (this.sealed && (claimed || tool.permission === "read")) {
+          const message =
+            error instanceof ToolError
+              ? error.message.slice(0, 300)
+              : claimed
+                ? "Execution failed with an uncertain outcome. Check your data before trying again."
+                : "Execution failed.";
+          this.ctx.onLateSettlement?.({
+            signature,
+            callId,
+            name,
+            label,
+            status: "error",
+            error: message,
+          });
+        }
         throw error;
       }
     }
