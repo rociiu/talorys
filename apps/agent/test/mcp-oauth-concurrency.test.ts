@@ -246,7 +246,11 @@ describe("P1: OAuth CAS, callback atomicity, and session lifecycle concurrency",
       const store1 = internals.createOAuthStore(server.id, row.auth_generation, { allowGenerationAdvance: false });
       const store2 = internals.createOAuthStore(server.id, row.auth_generation, { allowGenerationAdvance: false });
       const barrier = createBarrier();
-      const restore = interceptEncrypt(mcp, (plain) => plain.includes("https://redirect-1.example"), barrier);
+      const restore = interceptEncrypt(
+        mcp,
+        (plain) => (JSON.parse(plain) as { redirect_url?: string }).redirect_url === "https://redirect-1.example",
+        barrier,
+      );
 
       const write1 = store1.save({ redirect_url: "https://redirect-1.example" });
       await barrier.entered;

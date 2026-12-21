@@ -178,8 +178,8 @@ export class ConversationRepository {
   ): ChatMessage[] {
     const limit = opts.limit ?? 200;
     const cursorRow = cursor.messageId
-      ? this.db.one<{ created_at: string; rid: number; content_len: number }>(
-          `SELECT created_at, rowid AS rid, length(content) AS content_len FROM tal_messages WHERE conversation_id = ? AND id = ?`,
+      ? this.db.one<{ created_at: string; rid: number; content: string }>(
+          `SELECT created_at, rowid AS rid, content FROM tal_messages WHERE conversation_id = ? AND id = ?`,
           conversationId,
           cursor.messageId,
         )
@@ -189,7 +189,7 @@ export class ConversationRepository {
       && typeof cursor.offset === "number"
       && Number.isInteger(cursor.offset)
       && cursor.offset > 0
-      && cursor.offset < cursorRow.content_len;
+      && cursor.offset < cursorRow.content.length;
 
     const where: string[] = [`conversation_id = ?`, `(role = 'user' OR status = 'complete')`];
     const params: unknown[] = [conversationId];
@@ -244,8 +244,8 @@ export class ConversationRepository {
     if (!beforeRow) return { messages: [], startOffset: 0, hasMore: false };
 
     const cursorRow = cursor.messageId
-      ? this.db.one<{ created_at: string; rid: number; content_len: number }>(
-          `SELECT created_at, rowid AS rid, length(content) AS content_len FROM tal_messages WHERE conversation_id = ? AND id = ?`,
+      ? this.db.one<{ created_at: string; rid: number; content: string }>(
+          `SELECT created_at, rowid AS rid, content FROM tal_messages WHERE conversation_id = ? AND id = ?`,
           conversationId,
           cursor.messageId,
         )
@@ -255,7 +255,7 @@ export class ConversationRepository {
       && typeof cursor.offset === "number"
       && Number.isInteger(cursor.offset)
       && cursor.offset > 0
-      && cursor.offset < cursorRow.content_len;
+      && cursor.offset < cursorRow.content.length;
 
     const where: string[] = [
       `conversation_id = ?`,

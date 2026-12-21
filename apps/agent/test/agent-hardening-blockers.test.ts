@@ -320,6 +320,87 @@ describe("P2: cursor-backed historical summarization beyond 200-message window",
       expect(afterDelete.messages.map((m) => m.id)).toEqual([ids[1], ids[2], ids[3], ids[4]]);
     });
   });
+
+  it("resumes surrogate-pair emoji offsets past SQLite code-point length and keeps cursor intact on failed or cancelled summarization", async () => {
+    await freshDo(async (agent) => {
+      const s = agent.services;
+      s.settings.update({ limits: { maxContextTokens: 1200, maxAiRequestsPerDay: 50 } });
+      const conv = s.conversations.create("Emoji UTF-16 offset & failure safety");
+
+      // 600 astral-plane emoji = 600 SQLite length() code points, but 1,200 UTF-16 JS code units!
+      const emojiTail = "EMOJI_END_MARKER_42";
+      const emojiBody = `${"🚀".repeat(600)}${emojiTail}`;
+      const ids = insertBulkMessages(s.db, conv.id, 220, (i) => ({
+        content: i === 0 ? emojiBody : `Message #${i}`,
+        created_at: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+      }));
+
+      // Offset 900 exceeds SQLite length(emojiBody) (~619), yet 300+ UTF-16 units remain in JS!
+      const partialOffset = 900;
+      const m0Ts = new Date(Date.UTC(2026, 0, 1, 0, 0, 0)).toISOString();
+      s.conversations.setSummary(conv.id, "Prior emoji summary", m0Ts, ids[0]!, partialOffset);
+
+      // Verify both repository methods treat offset 900 as partial (never skipping the tail!).
+      const backlog = s.conversations.unsummarizedBacklog(
+        conv.id,
+        { createdAt: m0Ts, messageId: ids[0]!, offset: partialOffset },
+        { beforeMessageId: ids[219]!, limit: 10 },
+      );
+      expect(backlog.messages[0]?.id).toBe(ids[0]);
+      expect(backlog.startOffset).toBe(partialOffset);
+
+      // 1. Failed summarization must leave summary and cursor untouched.
+      const failProvider = new MockAIProvider(0);
+      failProvider.generate = async () => {
+        throw new Error("Transient summary failure");
+      };
+      failProvider.generateWithTools = async function* (): AsyncIterable<AgentEvent> {
+        yield { type: "text", delta: "ok" };
+      };
+      await runTurn(new AgentRunner(s, failProvider), { conversationId: conv.id, message: "turn fail summary" });
+      expect(s.conversations.get(conv.id)).toMatchObject({
+        summary: "Prior emoji summary",
+        summary_upto_id: ids[0],
+        summary_upto_offset: partialOffset,
+      });
+
+      // 2. Cancelled summarization must leave summary and cursor untouched.
+      const cancelCtrl = new AbortController();
+      const cancelProvider = new MockAIProvider(0);
+      cancelProvider.generate = async () => {
+        cancelCtrl.abort();
+        throw new Error("Aborted");
+      };
+      await runTurn(new AgentRunner(s, cancelProvider), {
+        conversationId: conv.id,
+        message: "turn cancel summary",
+        signal: cancelCtrl.signal,
+      });
+      expect(s.conversations.get(conv.id)).toMatchObject({
+        summary: "Prior emoji summary",
+        summary_upto_id: ids[0],
+        summary_upto_offset: partialOffset,
+      });
+
+      // 3. Subsequent healthy turn resumes at exact UTF-16 offset 900 and submits the emoji tail!
+      const submitted: string[] = [];
+      const okProvider = new MockAIProvider(0);
+      okProvider.generate = async (req) => {
+        submitted.push(req.messages[0]!.content);
+        return {
+          text: "Completed emoji summary",
+          usage: { model: "mock", billable: false, inputTokens: { reported: 0, estimated: 50 }, outputTokens: { reported: 0, estimated: 15 }, cachedInputTokens: 0 },
+        };
+      };
+      okProvider.generateWithTools = async function* (): AsyncIterable<AgentEvent> {
+        yield { type: "text", delta: "ok" };
+      };
+      await runTurn(new AgentRunner(s, okProvider), { conversationId: conv.id, message: "turn ok summary" });
+      expect(submitted).toHaveLength(1);
+      expect(submitted[0]).toContain("Owner (continued):");
+      expect(submitted[0]).toContain(emojiTail);
+    });
+  });
 });
 
 describe("P3: bounded tool settlement, executor sealing, and late-outcome reconciliation", () => {

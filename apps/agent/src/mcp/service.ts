@@ -162,7 +162,7 @@ export class McpService {
     this.repo.update(
       id,
       { name: patch.name, url, auth_type: patch.auth_type, credential, enabled: patch.enabled },
-      { ...(authChanged ? { bumpAuthGeneration: true } : {}), ...(credential === null ? { clearAuthorize: true } : {}) },
+      { ...(authChanged ? { bumpAuthGeneration: true, clearAuthorize: true } : {}), ...(credential === null ? { clearAuthorize: true } : {}) },
     );
     const connectionChanged = url !== undefined || patch.auth_type !== undefined || patch.token !== undefined || patch.enabled !== undefined;
     if (connectionChanged) await this.sessions.close(id, authChanged ? { maxAuthGeneration: server.auth_generation } : undefined);
