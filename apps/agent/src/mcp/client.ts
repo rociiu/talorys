@@ -92,7 +92,7 @@ function limitBody(res: Response, max: number): Response {
 export type SessionAuth =
   | { kind: "none" }
   | { kind: "bearer"; token: string }
-  | { kind: "oauth"; provider: OAuthClientProvider; allowOrigin: (url: URL) => Promise<void> };
+  | { kind: "oauth"; provider: OAuthClientProvider; allowOrigin: (url: URL) => Promise<void>; authGeneration: number };
 
 /**
  * The only way MCP traffic leaves Talorys. Requests go to the configured origin, except OAuth
@@ -129,7 +129,8 @@ export function guardedFetch(endpoint: URL, auth: SessionAuth, base: typeof fetc
   }) as typeof fetch;
 }
 
-const sessionKey = (endpoint: URL, auth: SessionAuth) => `${endpoint.href}\n${auth.kind}\n${auth.kind === "bearer" ? auth.token : ""}`;
+const sessionKey = (endpoint: URL, auth: SessionAuth) =>
+  `${endpoint.href}\n${auth.kind}\n${auth.kind === "bearer" ? auth.token : auth.kind === "oauth" ? String(auth.authGeneration) : ""}`;
 
 function transportFor(endpoint: URL, auth: SessionAuth, base: typeof fetch): StreamableHTTPClientTransport {
   return new StreamableHTTPClientTransport(endpoint, {

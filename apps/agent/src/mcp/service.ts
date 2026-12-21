@@ -16,7 +16,7 @@ import type { Env } from "../env";
 import type { ActivityLog } from "../services/usage";
 import { ToolError, type ToolDefinition } from "../tools/registry";
 import { McpConnectionError, McpSessions, type SessionAuth, classifyMcpError } from "./client";
-import { type OAuthRecord, TalorysOAuthProvider, oauthStateServerId, sameSecret } from "./oauth";
+import { type OAuthRecord, type OAuthSaveOptions, TalorysOAuthProvider, oauthStateServerId, sameSecret } from "./oauth";
 import { McpCredentials } from "./credentials";
 import { McpRepository, type StoredServer, isUsable, presentTool } from "./repository";
 import { TOOL_LIMITS, callPermissionSnapshot, checkTool, permissionSnapshot, toToolDefinition, toZod } from "./tools";
@@ -159,7 +159,12 @@ export class McpService {
     if (authType === "bearer" && (credential === undefined ? server.credential : credential) === null && (patch.url !== undefined || patch.auth_type !== undefined)) {
       throw new ValidationError("Enter the bearer token for this server.");
     }
-    this.repo.update(id, { name: patch.name, url, auth_type: patch.auth_type, credential, enabled: patch.enabled });
+    const authChanged = credential !== undefined || (patch.auth_type !== undefined && patch.auth_type !== server.auth_type);
+    this.repo.update(
+      id,
+      { name: patch.name, url, auth_type: patch.auth_type, credential, enabled: patch.enabled },
+      authChanged ? { bumpAuthGeneration: true } : undefined,
+    );
     const connectionChanged = url !== undefined || patch.auth_type !== undefined || patch.token !== undefined || patch.enabled !== undefined;
     if (connectionChanged) await this.sessions.close(id);
     if (patch.enabled === false) {
@@ -186,9 +191,16 @@ export class McpService {
     return this.present(this.require(server.id));
   }
 
-  private async sessionAuth(server: StoredServer, origin?: string): Promise<SessionAuth> {
+  private async sessionAuth(server: StoredServer, origin?: string, opts?: { establishingGrant?: boolean }): Promise<SessionAuth> {
     if (server.auth_type === "none") return { kind: "none" };
-    if (server.auth_type === "oauth") return { kind: "oauth", provider: await this.oauthProvider(server, origin), allowOrigin: (url) => this.allowAuthOrigin(url) };
+    if (server.auth_type === "oauth") {
+      return {
+        kind: "oauth",
+        provider: await this.oauthProvider(server, origin, opts),
+        allowOrigin: (url) => this.allowAuthOrigin(url),
+        authGeneration: server.auth_generation,
+      };
+    }
     if (!server.credential) throw new McpConnectionError("auth", "This server requires authentication. Add its bearer token.");
     const token = await this.credentials.decrypt(server.id, server.credential);
     if (token === null) throw new McpConnectionError("auth", "The stored credential can't be read (was MCP_CREDENTIAL_KEY changed?). Enter the token again.");
@@ -209,20 +221,37 @@ export class McpService {
     }
   }
 
-  private async saveOAuth(serverId: string, patch: Partial<OAuthRecord>): Promise<void> {
+  private async saveOAuth(serverId: string, patch: Partial<OAuthRecord>, opts?: OAuthSaveOptions): Promise<void> {
     if (!this.repo.get(serverId)) return;
     const record = { ...(await this.loadOAuth(serverId)), ...patch };
-    this.repo.update(serverId, { credential: await this.credentials.encrypt(serverId, JSON.stringify(record)) });
+    this.repo.update(serverId, { credential: await this.credentials.encrypt(serverId, JSON.stringify(record)) }, opts);
     if ("authorize_url" in patch || "state" in patch) {
       this.repo.setAuthorize(serverId, record.state && record.authorize_url ? record.authorize_url : null, record.state ? (record.state_expires ?? null) : null);
     }
   }
 
   /**
+   * Explicitly starts a fresh OAuth authorization for an integration, invalidating the prior
+   * authorization generation and any approvals or captured tool permissions bound to it.
+   */
+  async reauthorize(id: string, origin?: string): Promise<McpServerInfo> {
+    this.assertEnabled();
+    const server = this.require(id);
+    if (server.auth_type !== "oauth") throw new ValidationError("Only OAuth servers can be reauthorized.");
+    await this.sessions.close(id);
+    await this.saveOAuth(
+      id,
+      { tokens: undefined, verifier: undefined, state: undefined, state_expires: undefined, authorize_url: undefined },
+      { bumpAuthGeneration: true },
+    );
+    return this.connect(id, origin);
+  }
+
+  /**
    * The OAuth hooks for a server. Sign-in returns to `origin` (the address the owner is using), or
    * to the address recorded when they last signed in.
    */
-  private async oauthProvider(server: StoredServer, origin?: string): Promise<TalorysOAuthProvider> {
+  private async oauthProvider(server: StoredServer, origin?: string, opts?: { establishingGrant?: boolean }): Promise<TalorysOAuthProvider> {
     this.credentials.assertAvailable();
     const record = await this.loadOAuth(server.id);
     const redirect = origin ? new URL(MCP_OAUTH_CALLBACK_PATH, origin).href : record.redirect_url;
@@ -231,10 +260,11 @@ export class McpService {
     return new TalorysOAuthProvider(
       server.id,
       redirect,
-      { load: () => this.loadOAuth(server.id), save: (patch) => this.saveOAuth(server.id, patch) },
+      { load: () => this.loadOAuth(server.id), save: (patch, saveOpts) => this.saveOAuth(server.id, patch, saveOpts) },
       (url) => {
         validateEndpoint(url.href, { development: this.development });
       },
+      opts?.establishingGrant ?? false,
     );
   }
 
@@ -267,7 +297,8 @@ export class McpService {
     try {
       const endpoint = this.endpoint(server);
       await endpoint.verify();
-      const auth = await this.sessionAuth(server);
+      await this.sessions.close(server.id);
+      const auth = await this.sessionAuth(server, undefined, { establishingGrant: true });
       if (auth.kind !== "oauth") throw expired();
       await this.sessions.finishOAuth(endpoint.url, auth, input.code, input.iss);
     } catch (error) {
@@ -438,7 +469,10 @@ export class McpService {
         const kind = classifyMcpError(error).kind;
         if (kind === "auth" || kind === "timeout") throw error;
         await this.sessions.close(server.id);
-        session = await this.sessions.get(server.id, endpoint.url, auth, endpoint.verify);
+        checkPermission();
+        const latest = this.repo.get(server.id);
+        if (!latest) throw new ToolError("This MCP server was removed.");
+        session = await this.sessions.get(server.id, endpoint.url, await this.sessionAuth(latest), endpoint.verify);
         checkPermission();
         result = await this.sessions.callTool(session.client, tool.name, args, opts.signal);
       }

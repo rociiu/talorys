@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { BASE, bearer, type Client, inAgent, loggedIn, readSse } from "./helpers";
-import { type McpFixture, mcpFixture, searchTool } from "./mcp-fixture";
+import { createIssueTool, type McpFixture, mcpFixture, searchTool } from "./mcp-fixture";
 import { exportData } from "../src/services/backup";
+import { ALL_TOOLS, runApprovedAction, ToolExecutor } from "../src/tools";
 
 const URL_ = "https://mcp.example.com/mcp";
 
@@ -157,5 +158,130 @@ describe("remote MCP servers: OAuth sign-in", () => {
     const second = await signedIn(g);
     const none = (await second.c.json(`/api/mcp/servers/${second.server.id}`, { method: "PATCH", body: { auth_type: "none" } })).server;
     expect(none.has_credential).toBe(false);
+  });
+
+  it("rejects previously proposed OAuth approvals after reauthorizing under a different account", async () => {
+    const f = mcpFixture({ tools: [createIssueTool, searchTool], oauth: true });
+    const { c, server } = await signedIn(f);
+    await c.json(`/api/mcp/servers/${server.id}/tools/mcp_docs_create_issue`, { method: "PATCH", body: { enabled: true, policy: "approve" } });
+
+    // Propose an action while authorized as Account A.
+    const events = await readSse(await c.call("/api/chat", { method: "POST", body: { message: 'call mcp_docs_create_issue {"title":"Account A issue"}' } }));
+    const approval = events.find((e) => e.type === "done").message.tools[0].approval;
+    expect(approval.status).toBe("pending");
+    const genBefore = await inAgent((a) => a.services.mcp.repo.get(server.id)!.auth_generation);
+
+    // Owner explicitly reauthorizes under Account B.
+    const reauthServer = await inAgent((a) => a.services.mcp.reauthorize(server.id, BASE));
+    expect(reauthServer.status).toBe("auth_required");
+    expect(reauthServer.authorize_url).toBeTruthy();
+    const { code, state } = f.oauth!.approve(reauthServer.authorize_url!);
+    const afterReauth = (await (await callback(c, { code, state })).json()) as any;
+    expect(afterReauth.server.status).toBe("connected");
+    const genAfter = await inAgent((a) => a.services.mcp.repo.get(server.id)!.auth_generation);
+    expect(genAfter).toBeGreaterThan(genBefore);
+
+    // Approving the old Account A proposal must fail and never dispatch to Account B.
+    const approveRes = await c.json(`/api/actions/${approval.id}/approve`, { method: "POST", body: {} });
+    expect(approveRes.action.status).toBe("failed");
+    expect(approveRes.action.error).toContain("changed after it was proposed");
+    expect(f.calls).toEqual([]);
+
+    // No tokens or codes leak in the approval payload or API response.
+    const serialized = JSON.stringify([approval, approveRes, afterReauth]);
+    for (const secret of ["at-1", "rt-1", "at-2", "rt-2", code]) expect(serialized).not.toContain(secret);
+  });
+
+  it("preserves OAuth approvals across ordinary token refresh, refresh-token rotation, reconnection, and server rename", async () => {
+    const f = mcpFixture({ tools: [createIssueTool, searchTool], oauth: true });
+    const { c, server } = await signedIn(f);
+    await c.json(`/api/mcp/servers/${server.id}/tools/mcp_docs_create_issue`, { method: "PATCH", body: { enabled: true, policy: "approve" } });
+    await c.json(`/api/mcp/servers/${server.id}/tools/mcp_docs_search_docs`, { method: "PATCH", body: { enabled: true, policy: "auto" } });
+
+    // Propose an action.
+    const events = await readSse(await c.call("/api/chat", { method: "POST", body: { message: 'call mcp_docs_create_issue {"title":"Survives refresh"}' } }));
+    const approval = events.find((e) => e.type === "done").message.tools[0].approval;
+    const genInitial = await inAgent((a) => a.services.mcp.repo.get(server.id)!.auth_generation);
+
+    // Force access-token expiry + refresh-token rotation (fixture issues at-2 / rt-2 on refresh).
+    f.oauth!.validTokens.clear();
+    const readEvents = await readSse(await c.call("/api/chat", { method: "POST", body: { message: 'call mcp_docs_search_docs {"query":"refresh"}' } }));
+    expect(readEvents.find((e) => e.type === "done").message.tools[0].status).toBe("success");
+    expect(f.oauth!.tokenRequests.map((t) => t.get("grant_type"))).toEqual(["authorization_code", "refresh_token"]);
+
+    // Routine reconnection and unrelated server rename also leave auth_generation unchanged.
+    await c.json(`/api/mcp/servers/${server.id}/connect`, { method: "POST", body: {} });
+    await c.json(`/api/mcp/servers/${server.id}`, { method: "PATCH", body: { name: "Docs Renamed" } });
+    const genAfter = await inAgent((a) => a.services.mcp.repo.get(server.id)!.auth_generation);
+    expect(genAfter).toBe(genInitial);
+
+    // Force a second refresh right before approving, then approve — must still succeed!
+    f.oauth!.validTokens.clear();
+    const approved = await c.json(`/api/actions/${approval.id}/approve`, { method: "POST", body: {} });
+    expect(approved.action.status).toBe("approved");
+    expect(f.calls.filter((x) => x.name === "create_issue")).toEqual([{ name: "create_issue", args: { title: "Survives refresh" } }]);
+  });
+
+  it("blocks an automatic OAuth tool captured before reauthorization and when auth changes during session establishment", async () => {
+    const f = mcpFixture({ tools: [searchTool], oauth: true });
+    const { c, server } = await signedIn(f);
+    await c.json(`/api/mcp/servers/${server.id}/tools/mcp_docs_search_docs`, { method: "PATCH", body: { enabled: true, policy: "auto" } });
+
+    // 1. Capture automatic tool before reauthorization, reauthorize, then try executing it in the DO context.
+    await inAgent(async (a) => {
+      const capturedExecutor = new ToolExecutor(a.services.mcp.chatTools(), { services: a.services, mode: "chat", timezone: "UTC" }, { maxToolCalls: 4 });
+      const reauth = await a.services.mcp.reauthorize(server.id, BASE);
+      const { code, state } = f.oauth!.approve(reauth.authorize_url!);
+      const done = await a.services.mcp.finishOAuth({ code, state });
+      expect(done.status).toBe("connected");
+      await expect(capturedExecutor.execute("mcp_docs_search_docs", { query: "after-reauth" })).rejects.toThrow(/permissions or configuration changed/);
+    });
+    expect(f.calls).toEqual([]);
+
+    // 2. Authorization generation changes concurrently while an MCP session is being established.
+    await inAgent(async (a) => {
+      await a.services.mcp.disconnect(server.id);
+      await a.services.mcp.connect(server.id, BASE);
+      const concurrent = new ToolExecutor(a.services.mcp.chatTools(), { services: a.services, mode: "chat", timezone: "UTC" }, { maxToolCalls: 4 });
+      const call = concurrent.execute("mcp_docs_search_docs", { query: "in-flight-reauth" });
+      // Bump authorization generation mid-flight before session establishment completes.
+      a.services.mcp.repo.bumpAuthGeneration(server.id);
+      await expect(call).rejects.toThrow(/permissions or configuration changed/);
+    });
+    expect(f.calls).toEqual([]);
+  });
+
+  it("preserves bearer credential replacement invalidation and MCP schema-change protection", async () => {
+    const f = mcpFixture({ tools: [createIssueTool], token: "secret-a" });
+    await inAgent((a) => {
+      a.services.mcp.network = f.network;
+    });
+    const c = await loggedIn();
+    const { server } = await c.json("/api/mcp/servers", {
+      method: "POST",
+      body: { name: "Bearer Srv", url: URL_, auth_type: "bearer", token: "secret-a" },
+    });
+    await c.json(`/api/mcp/servers/${server.id}/tools/mcp_bearersrv_create_issue`, { method: "PATCH", body: { enabled: true, policy: "approve" } });
+
+    // Propose with token A, then replace with token B.
+    const approvalId = await inAgent(async (a) => {
+      const conv = a.services.conversations.create();
+      const tools = [...ALL_TOOLS, ...a.services.mcp.chatTools()];
+      const ex = new ToolExecutor(tools, { services: a.services, timezone: "UTC", mode: "chat", conversationId: conv.id }, { maxToolCalls: 4 });
+      await ex.execute("mcp_bearersrv_create_issue", { title: "Bearer test" }, "b1");
+      return ex.approvalFor("b1")!.id;
+    });
+    const genBefore = await inAgent((a) => a.services.mcp.repo.get(server.id)!.auth_generation);
+    f.token = "secret-b";
+    await c.json(`/api/mcp/servers/${server.id}`, { method: "PATCH", body: { token: "secret-b" } });
+    const genAfter = await inAgent((a) => a.services.mcp.repo.get(server.id)!.auth_generation);
+    expect(genAfter).toBeGreaterThan(genBefore);
+
+    const rejected = await inAgent(async (a) => {
+      const tools = [...ALL_TOOLS, ...a.services.mcp.chatTools()];
+      return runApprovedAction(tools, { services: a.services, timezone: "UTC", mode: "chat" }, approvalId);
+    });
+    expect(rejected.status).toBe("failed");
+    expect(f.calls).toEqual([]);
   });
 });

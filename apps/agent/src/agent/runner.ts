@@ -1,12 +1,28 @@
-import { z } from "zod";
 import { type ChatMessage, type ChatStreamEvent, MCP_TOOL_PREFIX, type PendingAction, type TaskPlanDraft, type ToolActivity, WEB_SEARCH_TOOL } from "@talorys/shared";
 import type { Services } from "../services/container";
-import { type AIProvider, classifyAiError, contextLimitError, estimateContextTokens, type ProviderTool, usageOfFailure } from "../ai/provider";
+import { type AIProvider, classifyAiError, type ProviderTool, usageOfFailure } from "../ai/provider";
 import { AppError, NotFoundError } from "../api/errors";
 import { ALL_TOOLS, ToolExecutor, type ToolDefinition } from "../tools";
 import { clip } from "../services/text";
 import { buildSystemPrompt } from "./prompt";
-import { SUMMARIZE_THRESHOLD, buildContextWindow, memoryTokenBudget, selectRelevantMemories, summarizationPrompt } from "./memory";
+import {
+  asModelMessage,
+  memoryTokenBudget,
+  safeClip,
+  selectRelevantMemories,
+  SUMMARIZE_THRESHOLD,
+  type SummaryCursor,
+  summarizationPrompt,
+} from "./memory";
+import {
+  allocateChatContext,
+  allocateScheduledContext,
+  buildBoundedRetrySuffix,
+  estimateProviderInputTokens,
+  fitSummaryIntoSystem,
+  summaryInputBudget,
+} from "./context-budget";
+import { buildFallbackResponse, isAmbiguousToolError } from "./fallback";
 import { ToolJournal } from "./tool-journal";
 import type { RunnerExtensions } from "../semantic/hooks";
 
@@ -16,6 +32,9 @@ export interface TurnInput {
   retry?: boolean;
   signal: AbortSignal;
 }
+
+const LEGACY_UNCERTAIN_MESSAGE =
+  "This reply was interrupted before execution receipts were available. Check its tool results and send a new message to continue.";
 
 export function titleFromMessage(message: string): string {
   const clean = message.replace(/\s+/g, " ").trim();
@@ -56,20 +75,6 @@ function toProviderTools(executor: ToolExecutor): ProviderTool[] {
   }));
 }
 
-/** Keep schemas inside the same input budget as system instructions and history. */
-function fitTools(tools: ProviderTool[], budget: number): { tools: ProviderTool[]; used: number } {
-  const selected: ProviderTool[] = [];
-  let used = 0;
-  for (const tool of tools) {
-    const schema = z.toJSONSchema(tool.inputSchema, { unrepresentable: "any" });
-    const cost = estimateContextTokens(JSON.stringify({ type: "function", function: { name: tool.name, description: tool.description, parameters: schema } })) + 8;
-    if (used + cost > budget) continue;
-    selected.push(tool);
-    used += cost;
-  }
-  return { tools: selected, used };
-}
-
 const APPROVAL_OUTCOME: Record<PendingAction["status"], string> = {
   pending: "waiting for the owner's approval",
   executing: "approved by the owner; execution is in progress",
@@ -106,6 +111,65 @@ function withApprovalOutcomes(m: ChatMessage): ChatMessage {
     ...(t.plan ? [planOutcome(t.plan)] : []),
   ]);
   return notes.length ? { ...m, content: `${m.content}\n\n${notes.join("\n")}`.trim() } : m;
+}
+
+/** Refreshes persisted approval and task-plan statuses on a list of tool activities. */
+function reconcileToolActivities(s: Services, tools: readonly ToolActivity[]): ToolActivity[] {
+  if (tools.length === 0) return [];
+  const placeholder: ChatMessage = {
+    id: "",
+    conversation_id: "",
+    role: "assistant",
+    content: "",
+    tools: [...tools],
+    status: "complete",
+    error: null,
+    created_at: "",
+  };
+  return s.taskPlans.withCurrentState(s.pendingActions.withCurrentStatus([placeholder]))[0]!.tools;
+}
+
+function isPreDispatchToolError(error: string): boolean {
+  return (
+    error.startsWith("Invalid input")
+    || error.startsWith("Tool call limit reached")
+    || error.startsWith("This exact call was already made")
+    || error.includes("is not available.")
+    || error.includes("was already used")
+    || error === "This tool is disabled."
+    || error === "This MCP server was removed."
+    || error === "MCP servers are turned off for this deployment."
+    || error.includes("permissions or configuration changed")
+    || error.includes("settings changed")
+  );
+}
+
+/**
+ * Conservatively detects whether a legacy reply (created before durable tool receipts)
+ * contains evidence of a completed, active, or uncertain mutation/proposal.
+ */
+function hasLegacyMutationEvidence(tools: readonly ToolActivity[], readOnlyBuiltIns: ReadonlySet<string>): boolean {
+  return tools.some((t) => {
+    if (t.approval) {
+      return t.approval.status !== "cancelled" && t.approval.status !== "expired";
+    }
+    if (t.plan) {
+      return t.plan.status !== "cancelled" && t.plan.status !== "expired";
+    }
+    if (readOnlyBuiltIns.has(t.name)) return false;
+
+    const isExternalOrUnknown =
+      t.name.startsWith(MCP_TOOL_PREFIX)
+      || t.name === WEB_SEARCH_TOOL
+      || !ALL_TOOLS.some((tool) => tool.name === t.name);
+
+    if (t.status === "success" || t.status === "running") return true;
+    if (t.status === "error") {
+      if (!t.error || isAmbiguousToolError(t.error)) return true;
+      if (isExternalOrUnknown) return !isPreDispatchToolError(t.error);
+    }
+    return false;
+  });
 }
 
 /** Runs agent turns: context assembly, provider streaming, tool execution, persistence. */
@@ -155,26 +219,38 @@ export class AgentRunner {
       }
       userMessage = s.conversations.addMessage({ conversation_id: conversation.id, role: "user", content: input.message });
     }
+
     const assistantId = crypto.randomUUID();
     const journal = new ToolJournal(s.db, userMessage.id);
     const previousEntries = journal.entries();
     const retryWrites = new Set(previousEntries.map(({ activity }) => activity.name));
-    const mayHaveWritten = (t: ToolActivity) =>
-      t.status === "success" || t.status === "running" || (t.status === "error" && t.error === "Execution was interrupted.");
-    const activeProposal = (t: ToolActivity) =>
-      (t.approval && t.approval.status !== "cancelled" && t.approval.status !== "expired")
-      || (t.plan && t.plan.status !== "cancelled" && t.plan.status !== "expired");
-    // Older versions did not record receipts. A failed legacy reply with a write cannot be replayed safely.
-    const legacyWrite = input.retry && previousEntries.length === 0 && !!previousReply?.tools.some(
-      t => mayHaveWritten(t) && (activeProposal(t) || (!t.approval && !t.plan && ALL_TOOLS.some(tool => tool.name === t.name && tool.permission !== "read"))),
-    );
-    const retryUncertain = !!legacyWrite || previousEntries.some(({ outcome }) => !outcome);
-    // Persist acceptance before exposing start, and replace the previous attempt atomically.
+
+    const localTools = this.ext?.tools ?? ALL_TOOLS;
+    const readOnlyBuiltIns = new Set(localTools.filter((t) => t.permission === "read" && !t.external).map((t) => t.name));
+    const allReadOnlyTools = new Set([...localTools, ...this.externalTools].filter((t) => t.permission === "read").map((t) => t.name));
+
+    const storedUncertainty = input.retry ? journal.uncertainty() : null;
+    const reconciledPreviousTools = previousReply ? reconcileToolActivities(s, previousReply.tools) : [];
+    // Older versions did not record receipts. Detect and durably persist legacy uncertainty
+    // BEFORE deleting the previous assistant reply, in the same SQLite transaction.
+    const detectedLegacyTools =
+      input.retry && previousEntries.length === 0 && !storedUncertainty && previousReply && hasLegacyMutationEvidence(reconciledPreviousTools, readOnlyBuiltIns)
+        ? reconciledPreviousTools
+        : null;
+    const hasLegacyUncertainty = Boolean(storedUncertainty || detectedLegacyTools);
+    const legacyEvidenceTools = reconcileToolActivities(s, storedUncertainty?.tools ?? detectedLegacyTools ?? []);
+    const retryUncertain = hasLegacyUncertainty || previousEntries.some(({ outcome }) => !outcome);
+
+    // Persist acceptance, legacy uncertainty marker, and replacement of the previous attempt atomically.
     s.db.transaction(() => {
+      if (detectedLegacyTools) {
+        journal.markUncertain("legacy_write", detectedLegacyTools);
+      }
       if (previousReply) s.conversations.deleteMessage(previousReply.id);
       if (!input.retry) {
-        // Only the most recent owner message can be retried. Discard stale private receipts.
+        // Only the most recent owner message can be retried. Discard stale private receipts and uncertainty markers.
         s.db.run(`DELETE FROM tal_chat_tool_runs WHERE user_message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ? AND id <> ?)`, conversation!.id, userMessage.id);
+        s.db.run(`DELETE FROM tal_chat_turn_uncertainty WHERE user_message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ? AND id <> ?)`, conversation!.id, userMessage.id);
       }
       s.db.run(`INSERT OR REPLACE INTO tal_chat_turns (user_message_id, assistant_message_id, started_at) VALUES (?, ?, ?)`, userMessage.id, assistantId, new Date().toISOString());
     });
@@ -187,7 +263,7 @@ export class AgentRunner {
       s.db.run(`UPDATE tal_chat_turns SET partial_text = ? WHERE user_message_id = ?`, text, userMessage.id);
       checkpointAt = Date.now();
     };
-    const tools: ToolActivity[] = legacyWrite ? [...previousReply!.tools] : [];
+    const tools: ToolActivity[] = hasLegacyUncertainty ? [...legacyEvidenceTools] : [];
     let executor: ToolExecutor | null = null;
     const finish = (status: ChatMessage["status"], error: string | null): ChatMessage => {
       const entries = journal.entries();
@@ -200,36 +276,46 @@ export class AgentRunner {
           if (outcome?.approvalId && s.pendingActions.resolve(outcome.approvalId, "cancelled")) withdrawn.push(signature);
         }
       }
-      for (const tool of tools) if (tool.status === "running") {
-        tool.status = "error";
-        tool.error = "Execution was interrupted.";
+      for (const tool of tools) {
+        if (tool.status === "running") {
+          tool.status = "error";
+          tool.error = "Execution was interrupted.";
+        }
       }
       // Reconcile activity cards with durable receipts, even when a provider failed before
       // delivering tool-end or the retried model answered without reissuing a successful call.
+      const uncertainToolIds = new Set<string>();
       for (const { activity, outcome } of entries) {
-        const existing = tools.find(t => executor?.receiptFor(t.id) === activity.id);
+        const existing = tools.find((t) => executor?.receiptFor(t.id) === activity.id);
         const approval = outcome?.approvalId ? s.pendingActions.view(outcome.approvalId) : null;
         const plan = outcome?.planId ? s.taskPlans.get(outcome.planId) : null;
-        const recovered = { ...activity, id: existing?.id ?? activity.id, ...(approval ? { approval } : {}), ...(plan ? { plan } : {}) };
+        const reconciledId = existing?.id ?? activity.id;
+        if (!outcome) uncertainToolIds.add(reconciledId);
+        const recovered: ToolActivity = {
+          ...activity,
+          id: reconciledId,
+          ...(approval ? { approval } : {}),
+          ...(plan ? { plan } : {}),
+        };
         if (existing) tools[tools.indexOf(existing)] = recovered;
         else tools.push(recovered);
       }
-      const content = status === "complete" && !text.trim()
-        ? tools.some((t) => t.plan)
-          ? "I've proposed a plan for you to review. Nothing is created until you confirm it."
-          : tools.some((t) => t.approval)
-            ? "I've proposed an action for your approval."
-            : tools.some((t) => t.status === "success")
-              ? "Done."
-              : "I wasn't able to produce a response. Please try rephrasing."
-        : text;
+      const reconciledTools = reconcileToolActivities(s, tools);
+      const content =
+        status === "complete" && !text.trim()
+          ? buildFallbackResponse({
+              tools: reconciledTools,
+              uncertainToolIds,
+              readOnlyTools: allReadOnlyTools,
+            })
+          : text;
       const message = s.db.transaction(() => {
         const message = s.conversations.addMessage({
           id: assistantId,
           conversation_id: conversation!.id,
           role: "assistant",
           content,
-          tools,
+          tools: reconciledTools,
           status,
           error,
         });
@@ -252,13 +338,13 @@ export class AgentRunner {
 
     try {
       input.signal.throwIfAborted();
-      if (legacyWrite) throw new AppError("CONFLICT", "This reply was interrupted before execution receipts were available. Check its tool results and send a new message to continue.");
+      if (hasLegacyUncertainty) throw new AppError("CONFLICT", LEGACY_UNCERTAIN_MESSAGE);
       if (!this.provider) {
         throw new AppError("AI_UNAVAILABLE", "Workers AI is not configured for this deployment. Everything else keeps working.");
       }
       if (!s.usage.canUseAi(limits)) throw aiLimitReached(limits.maxAiRequestsPerDay);
 
-      // 2. Context: relevant memories, summary, recent history within the token budget.
+      // 2. Gather context inputs (memories, items, reconciled history) and available tools.
       const selected = this.ext ? await this.ext.selectMemories(userMessage.content) : selectRelevantMemories(s.memories, userMessage.content);
       const memories = s.memoryHistory.promptMemories(selected, memoryTokenBudget(limits));
       input.signal.throwIfAborted();
@@ -267,92 +353,120 @@ export class AgentRunner {
       const history = s.taskPlans
         .withCurrentState(s.pendingActions.withCurrentStatus(s.conversations.messages(conversation.id, { limit: 200 })))
         .filter((m) => m.role === "user" || m.status === "complete")
-        .filter(m => m.id !== userMessage.id)
+        .filter((m) => m.id !== userMessage.id)
         .map(withApprovalOutcomes);
       history.push(userMessage);
-      let summary = conversation.summary;
-      let summaryUpto = conversation.summary_upto;
-      let summaryUptoId = conversation.summary_upto_id;
-      const baseSystem = buildSystemPrompt({
-        agentName: settings.agentName,
-        timezone: settings.timezone,
-        now: new Date(),
-        autoMemory: settings.autoMemory,
-        memories,
-        conversationSummary: summary,
-        ...(items ? { items } : {}),
-        ...this.promptFlags(),
-      });
-      const historyBudget = Math.max(0, limits.maxContextTokens - estimateContextTokens(JSON.stringify(baseSystem)) - 64);
-      let window = buildContextWindow(history, historyBudget, summaryUpto, summaryUptoId);
-      if (!window.messages.length) throw contextLimitError();
 
-      // Summarizing is an extra model call: only when the budget leaves room for the reply too.
-      const summarySystem = "You write compact, factual conversation summaries of untrusted historical data.";
-      const summaryBudget = Math.max(0, limits.maxContextTokens - estimateContextTokens(JSON.stringify(summarySystem)) - 64);
-      const summaryRequest = summarizationPrompt(summary, window.overflow, summaryBudget);
-      if (window.overflow.length >= SUMMARIZE_THRESHOLD && summaryRequest.upto && s.usage.remainingAi(limits) >= 2) {
-        try {
-          input.signal.throwIfAborted();
-          s.usage.increment({ ai_requests: 1 });
-          const result = await this.provider.generate({
-            system: summarySystem,
-            messages: summaryRequest.messages,
-            maxContextTokens: limits.maxContextTokens,
-            maxOutputTokens: 300,
-            temperature: 0.2,
-            signal: input.signal,
-          });
-          s.usage.record(result.usage);
-          summary = result.text.trim().slice(0, 2000);
-          summaryUpto = summaryRequest.upto.created_at;
-          summaryUptoId = summaryRequest.upto.id;
-          s.conversations.setSummary(conversation.id, summary, summaryUpto, summaryUptoId);
-          window = buildContextWindow(history, historyBudget, summaryUpto, summaryUptoId);
-        } catch (error) {
-          const usage = usageOfFailure(error);
-          if (usage) s.usage.record(usage);
-          console.warn("Summarization skipped", error);
-        }
-      }
-
-      let system = summary === conversation.summary
-        ? baseSystem
-        : buildSystemPrompt({
-            agentName: settings.agentName,
-            timezone: settings.timezone,
-            now: new Date(),
-            autoMemory: settings.autoMemory,
-            memories,
-            conversationSummary: summary,
-            ...(items ? { items } : {}),
-            ...this.promptFlags(),
-          });
-
-      // 3. Tools with per-turn limits. Built-in (or semantic) tools come first, so an MCP tool can
-      // never shadow one; web search and MCP tools share the same budget, caps, validation and approvals.
+      // Built-in (or semantic) tools come first so an MCP tool can never shadow one;
+      // web search and MCP tools share the same budget, caps, validation and approvals.
       executor = new ToolExecutor(
-        [...(this.ext?.tools ?? ALL_TOOLS), ...this.externalTools],
+        [...localTools, ...this.externalTools],
         { services: s, timezone: settings.timezone, mode: "chat", conversationId: conversation.id, signal: input.signal, journal, retryWrites, retryUncertain },
         { maxToolCalls: limits.maxToolCalls },
       );
-      if (previousEntries.length || retryUncertain) {
-        const receipts = previousEntries.map(({ activity, outcome }) => {
-          const approval = outcome?.approvalId ? s.pendingActions.view(outcome.approvalId) : null;
-          const plan = outcome?.planId ? s.taskPlans.get(outcome.planId) : null;
-          return { tool: activity.name, label: activity.label, status: activity.status, outcome: approval ? approvalNote(approval) : plan ? planOutcome(plan) : outcome?.output };
+      const allProviderTools = toProviderTools(executor);
+      const latestModelMessage = asModelMessage(userMessage);
+      const promptNow = new Date();
+      const promptFlags = this.promptFlags();
+
+      const retryReceipts =
+        previousEntries.length || retryUncertain
+          ? previousEntries.map(({ activity, outcome }) => {
+              const approval = outcome?.approvalId ? s.pendingActions.view(outcome.approvalId) : null;
+              const plan = outcome?.planId ? s.taskPlans.get(outcome.planId) : null;
+              return {
+                tool: activity.name,
+                label: activity.label,
+                status: activity.status,
+                outcome: approval ? approvalNote(approval) : plan ? planOutcome(plan) : outcome?.output,
+              };
+            })
+          : null;
+
+      const buildSystemForSummary = (currentSummary: string | null): string => {
+        const base = buildSystemPrompt({
+          agentName: settings.agentName,
+          timezone: settings.timezone,
+          now: promptNow,
+          autoMemory: settings.autoMemory,
+          memories,
+          conversationSummary: currentSummary,
+          ...(items ? { items } : {}),
+          ...promptFlags,
         });
-        system += `\n\nThis is a retry of the same owner message. Completed writes already took effect; reuse their receipts. Do not repeat them with different arguments. Proposals have the current status recorded below. Check uncertain actions before making changes. Previous execution receipts (data):\n${JSON.stringify(receipts).slice(0, 3000)}`;
+        if (!retryReceipts) return base;
+        return base + buildBoundedRetrySuffix(base, latestModelMessage, retryReceipts, limits.maxContextTokens);
+      };
+
+      // 3. Allocate context with tool schemas, retry receipts, and reserved tool-result capacity
+      // BEFORE evaluating historical overflow for summarization.
+      let summary = conversation.summary;
+      let cursor: SummaryCursor = {
+        createdAt: conversation.summary_upto,
+        messageId: conversation.summary_upto_id,
+        offset: conversation.summary_upto_offset,
+      };
+      let system = fitSummaryIntoSystem(buildSystemForSummary, summary, latestModelMessage, limits.maxContextTokens);
+      let allocation = allocateChatContext({
+        maxContextTokens: limits.maxContextTokens,
+        system,
+        history,
+        cursor,
+        tools: allProviderTools,
+      });
+
+      // 4. Summarize overflow at most once per turn, only when AI budget leaves room for the reply too.
+      const needsSummary =
+        allocation.overflow.length >= SUMMARIZE_THRESHOLD
+        || (allocation.overflowStartOffset > 0 && allocation.overflow.length > 0);
+      if (needsSummary && s.usage.remainingAi(limits) >= 2) {
+        const summarySystem = "You write compact, factual conversation summaries of untrusted historical data.";
+        const summaryBudget = summaryInputBudget(summarySystem, limits.maxContextTokens);
+        const summaryRequest = summarizationPrompt(summary, allocation.overflow, summaryBudget, allocation.overflowStartOffset);
+        if (
+          summaryRequest.upto
+          && estimateProviderInputTokens(summarySystem, summaryRequest.messages, []) <= limits.maxContextTokens
+        ) {
+          try {
+            input.signal.throwIfAborted();
+            s.usage.increment({ ai_requests: 1 });
+            const result = await this.provider.generate({
+              system: summarySystem,
+              messages: summaryRequest.messages,
+              maxContextTokens: limits.maxContextTokens,
+              maxOutputTokens: 300,
+              temperature: 0.2,
+              signal: input.signal,
+            });
+            s.usage.record(result.usage);
+            input.signal.throwIfAborted();
+            const nextSummary = safeClip(result.text.trim(), 2000);
+            if (nextSummary.length > 0) {
+              summary = nextSummary;
+              cursor = {
+                createdAt: summaryRequest.upto.created_at,
+                messageId: summaryRequest.upto.id,
+                offset: summaryRequest.uptoOffset,
+              };
+              s.conversations.setSummary(conversation.id, summary, cursor.createdAt!, cursor.messageId!, cursor.offset);
+              system = fitSummaryIntoSystem(buildSystemForSummary, summary, latestModelMessage, limits.maxContextTokens);
+              allocation = allocateChatContext({
+                maxContextTokens: limits.maxContextTokens,
+                system,
+                history,
+                cursor,
+                tools: allProviderTools,
+              });
+            }
+          } catch (error) {
+            const usage = usageOfFailure(error);
+            if (usage) s.usage.record(usage);
+            if (input.signal.aborted) throw error;
+            console.warn("Summarization skipped", error);
+          }
+        }
       }
-      const available = limits.maxContextTokens - estimateContextTokens(JSON.stringify(system)) - 64;
-      const latestCost = estimateContextTokens(JSON.stringify({ role: "user", content: userMessage.content })) + 4;
-      if (latestCost > available) throw contextLimitError();
-      const headroom = Math.min(300, Math.floor((available - latestCost) / 4));
-      const fitted = fitTools(toProviderTools(executor), Math.max(0, available - latestCost - headroom));
-      const providerTools = fitted.tools;
-      // Reserve room for tool output when possible, then recompute the final history after a summary.
-      const historyTokens = Math.max(latestCost, available - fitted.used - (providerTools.length ? headroom : 0));
-      window = buildContextWindow(history, historyTokens, summaryUpto, summaryUptoId);
+
       const turnTools = executor;
 
       // Memory selection and summarizing may have spent budget since the first check.
@@ -361,8 +475,8 @@ export class AgentRunner {
       for await (const event of this.provider.generateWithTools({
         system,
         maxContextTokens: limits.maxContextTokens,
-        messages: window.messages,
-        tools: providerTools,
+        messages: allocation.messages,
+        tools: allocation.tools,
         maxIterations: limits.maxAgentIterations,
         maxOutputTokens: limits.maxOutputTokens,
         temperature: settings.temperature,
@@ -405,6 +519,12 @@ export class AgentRunner {
         yield* finishAborted();
         return;
       }
+      // Wait for any in-flight tool promises to finish committing their receipts before finalizing.
+      await turnTools.settle();
+      if (input.signal.aborted) {
+        yield* finishAborted();
+        return;
+      }
       yield { type: "done", message: finish("complete", null) };
     } catch (error) {
       if (input.signal.aborted) {
@@ -443,9 +563,12 @@ export class AgentRunner {
       ),
       scheduled: true,
     });
-    const available = settings.limits.maxContextTokens - estimateContextTokens(JSON.stringify(system)) - estimateContextTokens(JSON.stringify({ role: "user", content: prompt })) - 64;
-    if (available < 0) throw contextLimitError();
-    const providerTools = fitTools(toProviderTools(executor), Math.max(0, available - Math.min(300, Math.floor(available / 4)))).tools;
+    const { tools: providerTools } = allocateScheduledContext(
+      system,
+      prompt,
+      toProviderTools(executor),
+      settings.limits.maxContextTokens,
+    );
     let text = "";
     // Reserved after the awaits above, so a run started just before the budget ran out cannot overrun it.
     signal?.throwIfAborted();
@@ -486,15 +609,31 @@ export function recoverInterruptedTurns(s: Services): number {
   );
   for (const turn of turns) {
     s.db.transaction(() => {
-      const tools = new ToolJournal(s.db, turn.user_message_id).entries().map(({ activity, outcome }) => {
+      const journal = new ToolJournal(s.db, turn.user_message_id);
+      const uncertainty = journal.uncertainty();
+      const receiptTools = journal.entries().map(({ activity, outcome }) => {
         const approval = outcome?.approvalId ? s.pendingActions.view(outcome.approvalId) : null;
         const plan = outcome?.planId ? s.taskPlans.get(outcome.planId) : null;
         return { ...activity, ...(approval ? { approval } : {}), ...(plan ? { plan } : {}) };
       });
-      s.conversations.addMessage({ id: turn.assistant_message_id, conversation_id: turn.conversation_id, role: "assistant", content: turn.partial_text, tools, status: "error", error: "The response was interrupted. Completed actions are saved; retry to continue." });
+      const legacyTools = uncertainty ? reconcileToolActivities(s, uncertainty.tools) : [];
+      const tools = receiptTools.length > 0 ? receiptTools : legacyTools;
+      const error = uncertainty
+        ? LEGACY_UNCERTAIN_MESSAGE
+        : "The response was interrupted. Completed actions are saved; retry to continue.";
+      s.conversations.addMessage({
+        id: turn.assistant_message_id,
+        conversation_id: turn.conversation_id,
+        role: "assistant",
+        content: turn.partial_text,
+        tools,
+        status: "error",
+        error,
+      });
       s.db.run(`DELETE FROM tal_chat_turns WHERE user_message_id = ?`, turn.user_message_id);
     });
   }
+  s.db.run(`DELETE FROM tal_chat_turns WHERE user_message_id NOT IN (SELECT id FROM tal_messages)`);
   return turns.length;
 }
 

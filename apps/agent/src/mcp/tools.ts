@@ -111,14 +111,32 @@ const displayName = (tool: StoredTool) => tool.title || tool.name;
 export function permissionSnapshot(server: StoredServer | null, tool: StoredTool | null) {
   if (!server || !tool || server.enabled !== 1 || server.status !== "connected" || tool.enabled !== 1 || tool.status !== "available") return null;
   if (tool.reviewed_hash !== tool.schema_hash || tool.policy !== "approve") return null;
-  // OAuth tokens refresh on their own, so only a static bearer token's change voids an approval.
+  // OAuth access/refresh tokens rotate on their own, so approvals bind to the durable non-secret
+  // `auth_generation` (which increments on new grants, reauthorization, credential clearing, or
+  // auth config changes) rather than the encrypted OAuth token blob. Static bearer tokens bind to
+  // both `auth_generation` and the stored bearer credential.
   const credential = server.auth_type === "bearer" ? server.credential : null;
-  return { server: server.id, url: server.url, auth: server.auth_type, credential, tool: tool.name, schema: tool.schema_hash };
+  return {
+    server: server.id,
+    url: server.url,
+    auth: server.auth_type,
+    auth_generation: server.auth_generation,
+    credential,
+    tool: tool.name,
+    schema: tool.schema_hash,
+  };
 }
 
-/** Captures the reviewed tool and destination, excluding rotating OAuth tokens. */
+/** Captures the reviewed tool, destination, and authorization identity (excluding rotating OAuth tokens). */
 export function callPermissionSnapshot(server: StoredServer, tool: StoredTool): string {
-  return JSON.stringify([server.url, server.auth_type, server.auth_type === "bearer" ? server.credential : null, tool.schema_hash, tool.policy]);
+  return JSON.stringify([
+    server.url,
+    server.auth_type,
+    server.auth_generation,
+    server.auth_type === "bearer" ? server.credential : null,
+    tool.schema_hash,
+    tool.policy,
+  ]);
 }
 
 export interface McpToolRuntime {

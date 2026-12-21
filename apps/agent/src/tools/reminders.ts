@@ -124,6 +124,7 @@ export const reminderTools = [
   }),
   defineTool({
     name: "notify_owner",
+    atomic: true,
     description: "Post a message to the owner's notification center. Use in scheduled runs to deliver results.",
     permission: "write",
     maxCallsPerTurn: 1,

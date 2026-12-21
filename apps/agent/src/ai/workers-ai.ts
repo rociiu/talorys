@@ -1,22 +1,62 @@
 import { generateText, streamText, type ModelMessage, type ToolSet } from "ai";
-import { z } from "zod";
 import { createWorkersAI } from "workers-ai-provider";
 import type { AgentEvent, AIProvider, GenerateRequest, ToolRequest } from "./provider";
 import { classifyAiError, estimateContextTokens, withUsage } from "./provider";
 import { meteredBinding, stepUsage, type StepMeter } from "./workers-ai-usage";
+import { serializeProviderTool, type SerializedProviderTool } from "../agent/context-budget";
 
 /** Only remove whole historical exchanges. Preserve the current user message and all tool call/result pairs. */
-function fitStepMessages(messages: ModelMessage[], inputBudget: number): ModelMessage[] {
+export function fitStepMessages(
+  system: string,
+  messages: ModelMessage[],
+  maxContextTokens: number,
+  serializedTools: readonly SerializedProviderTool[] = [],
+): ModelMessage[] {
+  const estimate = (candidate: ModelMessage[]) => {
+    const payload =
+      serializedTools.length > 0
+        ? { messages: [{ role: "system", content: system }, ...candidate], tools: serializedTools }
+        : { messages: [{ role: "system", content: system }, ...candidate] };
+    return estimateContextTokens(JSON.stringify(payload));
+  };
   let recent = messages;
-  const latestUser = messages.findLastIndex(message => message.role === "user");
+  const latestUser = messages.findLastIndex((message) => message.role === "user");
   let start = 0;
-  while (start < latestUser && estimateContextTokens(JSON.stringify(recent)) > inputBudget) {
+  while (start < latestUser && estimate(recent) > maxContextTokens) {
     const next = messages.findIndex((message, index) => index > start && message.role === "user");
     if (next < 0 || next > latestUser) break;
     start = next;
     recent = messages.slice(start);
   }
   return recent;
+}
+
+/**
+ * Computes the next model-step message window and tool availability within `maxContextTokens`.
+ * Drops whole older exchanges first, then drops tool schemas to reserve room for a final answer,
+ * while always preserving the latest user message and complete tool call/result pairs.
+ */
+export function prepareStepBudget(
+  system: string,
+  messages: ModelMessage[],
+  serializedTools: readonly SerializedProviderTool[],
+  maxContextTokens: number,
+  finalStep: boolean,
+): { messages: ModelMessage[]; toolChoice?: "none"; activeTools?: [] } {
+  if (!finalStep) {
+    const withTools = fitStepMessages(system, messages, maxContextTokens, serializedTools);
+    const total = estimateContextTokens(
+      JSON.stringify({ messages: [{ role: "system", content: system }, ...withTools], tools: serializedTools }),
+    );
+    if (total <= maxContextTokens) return { messages: withTools };
+  }
+  // Tool results can consume the remaining input budget. Use that room for a final
+  // response instead of resending schemas. The binding still checks the actual input.
+  return {
+    toolChoice: "none",
+    activeTools: [],
+    messages: fitStepMessages(system, messages, maxContextTokens),
+  };
 }
 
 /**
@@ -76,7 +116,7 @@ export class CloudflareWorkersAIProvider implements AIProvider {
       } as ToolSet[string];
     }
     const hasTools = req.tools.length > 0;
-    const schemaTokens = req.maxContextTokens === undefined ? 0 : estimateContextTokens(JSON.stringify(req.tools.map(t => ({ type: "function", function: { name: t.name, description: t.description, parameters: z.toJSONSchema(t.inputSchema, { unrepresentable: "any" }) } }))));
+    const serializedTools = req.maxContextTokens === undefined ? [] : req.tools.map(serializeProviderTool);
     let streamError: unknown = null;
     const steps: StepMeter[] = [];
     let stepIndex = 0;
@@ -100,12 +140,7 @@ export class CloudflareWorkersAIProvider implements AIProvider {
             prepareStep: ({ stepNumber, messages }: { stepNumber: number; messages: ModelMessage[] }) => {
               const final = stepNumber >= req.maxIterations - 1 || req.toolBudgetExhausted();
               if (req.maxContextTokens === undefined) return final ? { toolChoice: "none" as const } : {};
-              const available = req.maxContextTokens - estimateContextTokens(JSON.stringify(req.system)) - 48;
-              const withTools = fitStepMessages(messages, available - schemaTokens);
-              if (!final && estimateContextTokens(JSON.stringify(withTools)) <= available - schemaTokens) return { messages: withTools };
-              // Tool results can consume the remaining input budget. Use that room for a final
-              // response instead of resending schemas. The binding still checks the actual input.
-              return { toolChoice: "none" as const, activeTools: [], messages: fitStepMessages(messages, available) };
+              return prepareStepBudget(req.system, messages, serializedTools, req.maxContextTokens, final);
             },
           }
         : {}),

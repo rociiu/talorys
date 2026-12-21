@@ -75,8 +75,10 @@ leaves out the exact version and schema. The agent instance name is fixed server
   new attempt. A proposed note rewrite shows the new text in full on its card.
 - A proposal is bound to the item as it was shown: if the item changes before the
   owner approves (an edit, another tab, a backup import), approval fails and
-  nothing is done. External calls recheck the current reviewed schema, destination
-  and approval policy immediately before dispatch, including when reusing a session.
+  nothing is done. External calls recheck the current reviewed schema, destination,
+  authorization identity (`auth_generation`), and approval policy immediately
+  before dispatch, including after session acquisition and before retrying a stale
+  session.
 - Task plans (`propose_task_plan`) only store a draft. Tasks are created by the
   owner's authenticated confirm request, which is bound to the draft's
   conversation and revision, re-validates the final plan on the server, and
@@ -87,8 +89,14 @@ leaves out the exact version and schema. The agent instance name is fixed server
   the old one is kept as a past fact.
 - Scheduled AI runs get read-only tools plus `notify_owner`.
 - Chat retries reuse durable results of completed mutations and never repeat an
-  uncertain write automatically. Imported messages carry their provenance as
-  historical data when supplied to the model.
+  uncertain write automatically. Legacy interrupted replies without execution
+  receipts record a durable turn-level uncertainty marker atomically before
+  replacing the reply, preventing duplicate mutations across retries and restarts
+  until the owner sends a fresh message. External services that do not offer
+  idempotency keys cannot provide strict exactly-once execution; ambiguous
+  failures are surfaced as uncertain rather than retried automatically. Imported
+  messages carry their provenance as historical data when supplied to the model
+  and across resumable summarization chunks.
 - Per-request limits: tool calls, per-tool caps, duplicate-call detection,
   reasoning steps, output and context tokens; daily caps on AI requests and
   scheduled AI runs. Every model call (each tool-loop step and each history
@@ -218,7 +226,12 @@ Optional. Full details: [Remote MCP servers](mcp.md#security-model).
   state is random, server-bound, single use and expires in 10 minutes; the
   callback is finished by an app page that posts it with the owner's session
   and CSRF header. Authorization servers must pass the same endpoint checks as
-  MCP servers, and the access token is never sent to them.
+  MCP servers, and the access token is never sent to them. Each server carries a
+  non-secret `auth_generation` counter that increments on new OAuth grants,
+  reauthorization, credential clearing/replacement, or auth configuration changes
+  while staying stable across ordinary access-token refreshes and refresh-token
+  rotations; approvals and captured MCP tool permissions bind to `auth_generation`
+  so an approval from one OAuth account can never execute under another.
 - Endpoints must be public `https://` hosts. Private, loopback, link-local,
   metadata and reserved addresses are refused, both as literals and as DNS
   answers (checked over DNS-over-HTTPS before each new connection). Redirects

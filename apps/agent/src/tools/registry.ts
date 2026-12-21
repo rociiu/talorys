@@ -106,6 +106,7 @@ export class ToolExecutor {
   /** Task plan drafts proposed this turn, by provider tool-call id. */
   private readonly plans = new Map<string, string>();
   private readonly receipts = new Map<string, string>();
+  private readonly inFlight = new Set<Promise<unknown>>();
 
   constructor(
     private readonly tools: ToolDefinition[],
@@ -144,7 +145,24 @@ export class ToolExecutor {
     return this.receipts.get(callId);
   }
 
+  /** Waits for all in-flight tool executions to settle so no receipts are lost before turn finalization. */
+  async settle(): Promise<void> {
+    while (this.inFlight.size > 0) {
+      await Promise.allSettled([...this.inFlight]);
+    }
+  }
+
   async execute(name: string, rawInput: unknown, callId?: string): Promise<unknown> {
+    const run = this.executeInternal(name, rawInput, callId);
+    this.inFlight.add(run);
+    try {
+      return await run;
+    } finally {
+      this.inFlight.delete(run);
+    }
+  }
+
+  private async executeInternal(name: string, rawInput: unknown, callId?: string): Promise<unknown> {
     this.ctx.signal?.throwIfAborted();
     const tool = this.find(name);
     if (!tool) throw new ToolError(`Tool "${name}" is not available.`);

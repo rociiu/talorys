@@ -9,6 +9,7 @@ export interface StoredServer {
   name: string;
   url: string;
   auth_type: McpAuthType;
+  auth_generation: number;
   credential: string | null;
   enabled: number;
   status: StoredStatus;
@@ -131,15 +132,25 @@ export class McpRepository {
     return this.get(id)!;
   }
 
-  update(id: string, patch: Partial<Pick<StoredServer, "name" | "url" | "auth_type" | "credential">> & { enabled?: boolean }): void {
+  update(
+    id: string,
+    patch: Partial<Pick<StoredServer, "name" | "url" | "auth_type" | "credential">> & { enabled?: boolean },
+    opts?: { bumpAuthGeneration?: boolean },
+  ): void {
     const fields = Object.entries(patch).filter(([, v]) => v !== undefined);
-    if (fields.length === 0) return;
+    if (fields.length === 0 && !opts?.bumpAuthGeneration) return;
+    const sets = fields.map(([k]) => `${k} = ?`);
+    if (opts?.bumpAuthGeneration) sets.push(`auth_generation = auth_generation + 1`);
     this.db.run(
-      `UPDATE tal_mcp_servers SET ${fields.map(([k]) => `${k} = ?`).join(", ")}, updated_at = ? WHERE id = ?`,
+      `UPDATE tal_mcp_servers SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`,
       ...fields.map(([, v]) => v),
       now(),
       id,
     );
+  }
+
+  bumpAuthGeneration(id: string): void {
+    this.db.run(`UPDATE tal_mcp_servers SET auth_generation = auth_generation + 1, updated_at = ? WHERE id = ?`, now(), id);
   }
 
   setStatus(id: string, status: StoredStatus, error: string | null = null): void {

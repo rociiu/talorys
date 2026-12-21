@@ -27,9 +27,14 @@ export interface OAuthRecord {
   authorize_url?: string;
 }
 
+export interface OAuthSaveOptions {
+  /** Atomically increments the server's non-secret authorization generation marker. */
+  bumpAuthGeneration?: boolean;
+}
+
 export interface OAuthStore {
   load(): Promise<OAuthRecord>;
-  save(patch: Partial<OAuthRecord>): Promise<void>;
+  save(patch: Partial<OAuthRecord>, opts?: OAuthSaveOptions): Promise<void>;
 }
 
 const randomToken = () => {
@@ -59,6 +64,7 @@ export class TalorysOAuthProvider implements OAuthClientProvider {
     readonly redirectUrl: string,
     private readonly store: OAuthStore,
     private readonly checkAuthorizeUrl: (url: URL) => void,
+    private readonly establishingGrant = false,
   ) {}
 
   get clientMetadata(): OAuthClientMetadata {
@@ -95,7 +101,12 @@ export class TalorysOAuthProvider implements OAuthClientProvider {
   }
 
   async saveTokens(tokens: StoredOAuthTokens) {
-    await this.store.save({ tokens });
+    const existing = await this.store.load();
+    const issuerChanged = Boolean(existing.tokens?.issuer && tokens.issuer && existing.tokens.issuer !== tokens.issuer);
+    // Ordinary token refreshes and refresh-token rotations keep the same authorization generation.
+    // Establishing a new grant (callback code redemption, first grant, or issuer change) bumps it.
+    const bumpAuthGeneration = this.establishingGrant || !existing.tokens || issuerChanged;
+    await this.store.save({ tokens }, bumpAuthGeneration ? { bumpAuthGeneration: true } : undefined);
   }
 
   async redirectToAuthorization(url: URL) {
@@ -127,6 +138,7 @@ export class TalorysOAuthProvider implements OAuthClientProvider {
     if (scope === "all" || scope === "tokens") clear.tokens = undefined;
     if (scope === "all" || scope === "verifier") clear.verifier = undefined;
     if (scope === "all" || scope === "discovery") clear.discovery = undefined;
-    await this.store.save(clear);
+    const bumpAuthGeneration = scope === "all" || scope === "tokens" || scope === "client";
+    await this.store.save(clear, bumpAuthGeneration ? { bumpAuthGeneration: true } : undefined);
   }
 }

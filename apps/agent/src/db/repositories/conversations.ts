@@ -18,6 +18,7 @@ export interface ConversationRecord extends Conversation {
   summary: string | null;
   summary_upto: string | null;
   summary_upto_id: string | null;
+  summary_upto_offset: number | null;
 }
 
 /** Decodes stored tool activity, dropping malformed entries (e.g. from an imported backup). */
@@ -77,7 +78,16 @@ export class ConversationRepository {
 
   create(title = "New conversation"): ConversationRecord {
     const ts = now();
-    const c: ConversationRecord = { id: newId(), title, created_at: ts, updated_at: ts, summary: null, summary_upto: null, summary_upto_id: null };
+    const c: ConversationRecord = {
+      id: newId(),
+      title,
+      created_at: ts,
+      updated_at: ts,
+      summary: null,
+      summary_upto: null,
+      summary_upto_id: null,
+      summary_upto_offset: null,
+    };
     this.db.run(
       `INSERT INTO tal_conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)`,
       c.id, c.title, c.created_at, c.updated_at,
@@ -95,13 +105,21 @@ export class ConversationRepository {
     this.db.run(`UPDATE tal_conversations SET updated_at = ? WHERE id = ?`, now(), id);
   }
 
-  setSummary(id: string, summary: string, upto: string, uptoId: string): void {
-    this.db.run(`UPDATE tal_conversations SET summary = ?, summary_upto = ?, summary_upto_id = ? WHERE id = ?`, summary, upto, uptoId, id);
+  setSummary(id: string, summary: string, upto: string, uptoId: string, uptoOffset: number | null = null): void {
+    this.db.run(
+      `UPDATE tal_conversations SET summary = ?, summary_upto = ?, summary_upto_id = ?, summary_upto_offset = ? WHERE id = ?`,
+      summary, upto, uptoId, uptoOffset, id,
+    );
   }
 
   delete(id: string): void {
     this.require(id);
     this.db.transaction(() => {
+      this.db.run(`DELETE FROM tal_chat_turns WHERE user_message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ?)`, id);
+      this.db.run(`DELETE FROM tal_chat_tool_runs WHERE user_message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ?)`, id);
+      this.db.run(`DELETE FROM tal_chat_turn_uncertainty WHERE user_message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ?)`, id);
+      this.db.run(`DELETE FROM tal_pending_actions WHERE conversation_id = ?`, id);
+      this.db.run(`DELETE FROM tal_task_plan_drafts WHERE conversation_id = ?`, id);
       this.db.run(`DELETE FROM tal_messages WHERE conversation_id = ?`, id);
       this.db.run(`DELETE FROM tal_conversations WHERE id = ?`, id);
     });
@@ -109,6 +127,11 @@ export class ConversationRepository {
 
   deleteAll(): number {
     return this.db.transaction(() => {
+      this.db.run(`DELETE FROM tal_chat_turns`);
+      this.db.run(`DELETE FROM tal_chat_tool_runs`);
+      this.db.run(`DELETE FROM tal_chat_turn_uncertainty`);
+      this.db.run(`DELETE FROM tal_pending_actions`);
+      this.db.run(`DELETE FROM tal_task_plan_drafts`);
       this.db.run(`DELETE FROM tal_messages`);
       return this.db.run(`DELETE FROM tal_conversations`).changes;
     });
@@ -158,7 +181,12 @@ export class ConversationRepository {
   }
 
   deleteMessage(id: string): void {
-    this.db.run(`DELETE FROM tal_messages WHERE id = ?`, id);
+    this.db.transaction(() => {
+      this.db.run(`DELETE FROM tal_chat_turns WHERE user_message_id = ?`, id);
+      this.db.run(`DELETE FROM tal_chat_tool_runs WHERE user_message_id = ?`, id);
+      this.db.run(`DELETE FROM tal_chat_turn_uncertainty WHERE user_message_id = ?`, id);
+      this.db.run(`DELETE FROM tal_messages WHERE id = ?`, id);
+    });
   }
 
   lastMessage(conversationId: string): ChatMessage | null {

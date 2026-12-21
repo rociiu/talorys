@@ -90,6 +90,24 @@ Intentionally untranslated surfaces:
 Append to `MIGRATIONS` in `apps/agent/src/db/migrations.ts` with the next
 version. Never edit existing entries or drop owner data.
 
+### Agent execution hardening modules
+
+Key execution-hardening modules live in `apps/agent/src/agent/`:
+
+- `tool-journal.ts`: durable per-turn execution receipts (`tal_chat_tool_runs`)
+  and turn-level legacy uncertainty markers (`tal_chat_turn_uncertainty`).
+- `fallback.ts`: deterministic outcome-aware fallback responses when a completed
+  turn returns no text, driven by reconciled approval, task-plan, and receipt states.
+- `context-budget.ts`: deterministic context allocation across system prompt,
+  bounded retry receipts, tool schemas, reserved tool-result headroom, and recent
+  conversation history, paired with `memory.ts`'s resumable summary cursor
+  (`summary_upto`, `summary_upto_id`, `summary_upto_offset`).
+
+Deterministic regression tests for these modules and OAuth authorization binding
+live in `apps/agent/test/agent-hardening.test.ts`,
+`apps/agent/test/agent-hardening-followup.test.ts`, and
+`apps/agent/test/mcp-oauth.test.ts`.
+
 ### Live agent model evaluation
 
 The normal agent tests use mocked inference. To exercise tool selection, memory recall,
