@@ -210,22 +210,28 @@ export class TalorysAgent extends Agent<Env, AgentState> {
         return { status: "success", result: "Reminder delivered" };
       }
       case "task_digest": {
-        const bounds = localDayBounds(settings.timezone);
-        const overdue = s.tasks.list({ view: "overdue", limit: 20 });
-        const today = s.tasks.list({ view: "today", dayStart: bounds.start, dayEnd: bounds.end, limit: 20 }).filter(
-          (t) => !overdue.some((o) => o.id === t.id),
-        );
-        const open = s.tasks.list({ status: "open", limit: 200 }).length;
-        const line = (t: { title: string; due_at: string | null; priority: string }) =>
-          `- ${t.title}${t.due_at ? ` (due ${formatLocal(t.due_at, settings.timezone)})` : ""}${t.priority === "high" || t.priority === "urgent" ? ` · ${t.priority}` : ""}`;
+        const at = new Date();
+        const bounds = { now: at.toISOString(), nextDay: localDayBounds(settings.timezone, at).end };
+        const counts = s.tasks.counts(bounds);
+        // Limit each preview independently so overdue tasks cannot crowd out today's work.
+        const section = (category: "overdue" | "today", label: string) => {
+          const total = counts[category];
+          if (!total) return "";
+          const tasks = s.tasks.listCategory(category, bounds, 20);
+          const preview = total > tasks.length ? ` (showing ${tasks.length})` : "";
+          const lines = tasks.map((t) =>
+            `- ${t.title}${t.due_at ? ` (due ${formatLocal(t.due_at, settings.timezone)})` : ""}${t.priority === "high" || t.priority === "urgent" ? ` · ${t.priority}` : ""}`,
+          );
+          return `**${label} (${total})**${preview}\n${lines.join("\n")}`;
+        };
         const parts = [
-          overdue.length ? `**Overdue (${overdue.length})**\n${overdue.map(line).join("\n")}` : "",
-          today.length ? `**Due today (${today.length})**\n${today.map(line).join("\n")}` : "",
-          `${open} open task(s) in total.`,
+          section("overdue", "Overdue"),
+          section("today", "Due today"),
+          `${counts.open} open task(s) in total.`,
         ].filter(Boolean);
         if (a.message) parts.unshift(a.message);
         s.notifications.create({ title: a.name, body: parts.join("\n\n"), automation_id: a.id });
-        return { status: "success", result: `${overdue.length} overdue, ${today.length} due today` };
+        return { status: "success", result: `${counts.overdue} overdue, ${counts.today} due today` };
       }
       case "agent_prompt": {
         if (!s.usage.canRunScheduledAi(settings.limits)) return skipForBudget(s, a);
