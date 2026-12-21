@@ -9,6 +9,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { TALORYS_VERSION } from "@talorys/shared";
 import { McpEndpointError } from "./url";
+import { StaleOAuthError } from "./oauth";
 
 /** Limits for one remote server. Responses past the byte limit are cut off with an error. */
 export const MCP_LIMITS = {
@@ -21,6 +22,14 @@ export const MCP_LIMITS = {
   /** A cached session older than this is closed and opened again on next use. */
   idleMs: 2 * 60_000,
 } as const;
+
+/** Raised when session acquisition detects its caller's authorization or permission snapshot is no longer current. */
+export class StaleSessionError extends Error {
+  constructor(message = "This server's authorization or permissions changed.") {
+    super(message);
+    this.name = "StaleSessionError";
+  }
+}
 
 /** A failure whose message is safe to show the owner; `kind` drives the stored server status. */
 export class McpConnectionError extends Error {
@@ -92,7 +101,7 @@ function limitBody(res: Response, max: number): Response {
 export type SessionAuth =
   | { kind: "none" }
   | { kind: "bearer"; token: string }
-  | { kind: "oauth"; provider: OAuthClientProvider; allowOrigin: (url: URL) => Promise<void> };
+  | { kind: "oauth"; provider: OAuthClientProvider; allowOrigin: (url: URL) => Promise<void>; authGeneration: number };
 
 /**
  * The only way MCP traffic leaves Talorys. Requests go to the configured origin, except OAuth
@@ -129,7 +138,8 @@ export function guardedFetch(endpoint: URL, auth: SessionAuth, base: typeof fetc
   }) as typeof fetch;
 }
 
-const sessionKey = (endpoint: URL, auth: SessionAuth) => `${endpoint.href}\n${auth.kind}\n${auth.kind === "bearer" ? auth.token : ""}`;
+const sessionKey = (endpoint: URL, auth: SessionAuth) =>
+  `${endpoint.href}\n${auth.kind}\n${auth.kind === "bearer" ? auth.token : auth.kind === "oauth" ? String(auth.authGeneration) : ""}`;
 
 function transportFor(endpoint: URL, auth: SessionAuth, base: typeof fetch): StreamableHTTPClientTransport {
   return new StreamableHTTPClientTransport(endpoint, {
@@ -146,13 +156,19 @@ interface Session {
   lastUsed: number;
 }
 
+interface SessionEntry {
+  key: string;
+  authGeneration?: number;
+  promise: Promise<Session>;
+}
+
 /**
  * Live MCP sessions, in memory only, opened on demand and reused for a short while. Nothing about
  * a session is persisted: after a restart the next call simply opens a new one. There is no
  * background polling or automatic reconnect loop; each call makes at most one connection attempt.
  */
 export class McpSessions {
-  private readonly sessions = new Map<string, Promise<Session>>();
+  private readonly sessions = new Map<string, SessionEntry>();
 
   constructor(private readonly fetcher: () => typeof fetch) {}
 
@@ -163,32 +179,82 @@ export class McpSessions {
       await client.connect(transport, { timeout: MCP_LIMITS.connectTimeoutMs });
     } catch (error) {
       await client.close().catch(() => {});
+      if (error instanceof StaleOAuthError) throw error;
       throw classifyMcpError(error);
     }
     return { client, key: sessionKey(endpoint, auth), lastUsed: Date.now() };
   }
 
+  private closeEntry(serverId: string, entry: SessionEntry): void {
+    if (this.sessions.get(serverId) === entry) this.sessions.delete(serverId);
+    // Detach immediately so a hung or slow stale connection never blocks reauthorization or a new session;
+    // close the underlying client as soon as the detached promise settles.
+    void entry.promise.then((session) => session.client.close().catch(() => {})).catch(() => {});
+  }
+
   /**
    * A session for the server, reusing a fresh one opened with the same endpoint and credential.
    * `verify` runs before a new session is opened (the DNS check), not on reuse.
+   * `isCurrent` rejects stale session establishment so an older authorization generation cannot
+   * replace or remove a newer session.
    */
-  async get(serverId: string, endpoint: URL, auth: SessionAuth, verify: () => Promise<void>): Promise<{ client: Client; reused: boolean }> {
+  async get(
+    serverId: string,
+    endpoint: URL,
+    auth: SessionAuth,
+    verify: () => Promise<void>,
+    isCurrent?: () => boolean,
+  ): Promise<{ client: Client; reused: boolean; key: string }> {
+    const stale = () => new StaleSessionError();
+    if (isCurrent && !isCurrent()) throw stale();
+
     const key = sessionKey(endpoint, auth);
+    const authGeneration = auth.kind === "oauth" ? auth.authGeneration : undefined;
     const cached = this.sessions.get(serverId);
     if (cached) {
-      const session = await cached.catch(() => null);
-      if (session && session.key === key && Date.now() - session.lastUsed < MCP_LIMITS.idleMs) {
-        session.lastUsed = Date.now();
-        return { client: session.client, reused: true };
+      if (authGeneration !== undefined && cached.authGeneration !== undefined && cached.authGeneration > authGeneration) {
+        throw stale();
       }
-      await this.close(serverId);
+      const session = await cached.promise.catch(() => null);
+      if (isCurrent && !isCurrent()) throw stale();
+      if (
+        session
+        && session.key === key
+        && Date.now() - session.lastUsed < MCP_LIMITS.idleMs
+        && this.sessions.get(serverId) === cached
+      ) {
+        session.lastUsed = Date.now();
+        return { client: session.client, reused: true, key };
+      }
+      // Close only the specific entry we inspected, never a newer entry that replaced it.
+      await this.closeEntry(serverId, cached);
     }
-    const opening = verify().then(() => this.open(endpoint, auth));
-    this.sessions.set(serverId, opening);
+
+    if (isCurrent && !isCurrent()) throw stale();
+    const existing = this.sessions.get(serverId);
+    if (existing && authGeneration !== undefined && existing.authGeneration !== undefined && existing.authGeneration > authGeneration) {
+      throw stale();
+    }
+
+    const entry: SessionEntry = {
+      key,
+      authGeneration,
+      promise: verify().then(() => {
+        if (isCurrent && !isCurrent()) throw stale();
+        return this.open(endpoint, auth);
+      }),
+    };
+    this.sessions.set(serverId, entry);
     try {
-      return { client: (await opening).client, reused: false };
+      const session = await entry.promise;
+      if ((isCurrent && !isCurrent()) || this.sessions.get(serverId) !== entry) {
+        if (this.sessions.get(serverId) === entry) this.sessions.delete(serverId);
+        await session.client.close().catch(() => {});
+        throw stale();
+      }
+      return { client: session.client, reused: false, key };
     } catch (error) {
-      if (this.sessions.get(serverId) === opening) this.sessions.delete(serverId);
+      if (this.sessions.get(serverId) === entry) this.sessions.delete(serverId);
       throw error;
     }
   }
@@ -198,13 +264,18 @@ export class McpSessions {
     await transportFor(endpoint, auth, this.fetcher()).finishAuth(code, iss);
   }
 
-  /** Closes the server's session; calls still running on it fail. */
-  async close(serverId: string): Promise<void> {
+  /**
+   * Closes the server's cached session. When `onlyKey` or `maxAuthGeneration` is provided,
+   * never closes or removes a session belonging to a newer authorization generation.
+   */
+  async close(serverId: string, opts?: { onlyKey?: string; maxAuthGeneration?: number }): Promise<void> {
     const cached = this.sessions.get(serverId);
     if (!cached) return;
-    this.sessions.delete(serverId);
-    const session = await cached.catch(() => null);
-    await session?.client.close().catch(() => {});
+    if (opts?.onlyKey !== undefined && cached.key !== opts.onlyKey) return;
+    if (opts?.maxAuthGeneration !== undefined && cached.authGeneration !== undefined && cached.authGeneration > opts.maxAuthGeneration) {
+      return;
+    }
+    await this.closeEntry(serverId, cached);
   }
 
   /** The server's tools, paging through at most `maxListPages` pages and `maxToolsPerServer` tools. */

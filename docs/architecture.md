@@ -40,12 +40,50 @@
   SDK job. SQLite holds the intended time even when the SDK is unavailable.
   A single [recurring SDK callback](https://developers.cloudflare.com/agents/agent-class/schedule-tasks/)
   checks for missing registrations while any automation is enabled.
-- **Agent turns**: `agent/runner.ts` builds context (system prompt, relevant
-  memories, running summary, recent history within the token budget), calls the
-  provider with tools, streams events, persists the result and records usage.
+- **Agent turns**: `agent/runner.ts` builds context via `agent/context-budget.ts`
+  (system prompt, relevant memories, running summary, bounded retry receipts,
+  built-in and external tool schemas, reserved tool-result capacity, and recent
+  history within the estimated token budget), calls the provider with tools,
+  streams events, settles in-flight tool executions, persists the result, and
+  records usage.
+  Every accepted turn has a durable record (`tal_chat_turns`) keyed by its owner
+  message. Completed local mutations and approval/plan proposals have durable
+  execution receipts (`tal_chat_tool_runs`), with synchronous local SQLite writes
+  committing atomically alongside their receipts. On all terminal paths
+  (completion, cancellation, timeout, or provider error), `ToolExecutor.seal()`
+  blocks any late provider callback from dispatching additional mutations and
+  `ToolExecutor.settle()` waits within a bounded settlement window capped by the
+  turn deadline. Outstanding async tools that do not finish in time preserve
+  their durable unresolved claim (`outcome = NULL`) instead of clearing receipts
+  early, and late settlements reconcile strictly into their matching assistant
+  message id without overwriting newer retries, recreating deleted conversations
+  or metadata, or leaving proposals created during cancellation active. On Retry,
+  matching calls reuse their receipts. A changed call to a previously used write
+  tool, or an uncertain interrupted mutation, requires a fresh owner request
+  before more writes can run.
+  When retrying a legacy failed reply that predates execution receipts and shows
+  evidence of a completed, active, or ambiguous mutation or external operation,
+  Talorys persists a turn-level uncertainty record (`tal_chat_turn_uncertainty`)
+  atomically inside the same SQLite transaction that replaces the previous reply.
+  That uncertainty marker and its tool evidence survive repeated retries,
+  cancellations, timeouts, and Durable Object restarts until the owner sends a
+  fresh message or deletes the message/conversation.
+  Startup (`recoverInterruptedTurns` and `PendingActionRepository.recoverInterrupted`)
+  turns interrupted executions into recoverable error replies — preserving saved
+  partial text, durable receipts, and legacy uncertainty evidence — and never
+  executes tools automatically. A stopped turn withdraws unconfirmed proposals.
+  When a completed turn produces no text, `agent/fallback.ts` generates a
+  deterministic fallback message from the actual persisted approval, task-plan,
+  and execution receipt states rather than stale provider events.
+  The browser stream can close while the agent finishes its cancellation
+  bookkeeping. Interactive and scheduled AI turns have a two-minute cancellation
+  deadline.
   Memories come from keyword recall (`agent/memory.ts`) or, when enabled,
   semantic recall (`semantic/`), then are labelled current / unsure / past and
   kept within a token budget of 20% of the context limit (max 1,500 tokens).
+  External services without idempotency guarantees cannot be made strictly
+  exactly-once: an interrupted external call is recorded as uncertain rather than
+  automatically retried.
 
 ## Automation recovery
 
@@ -289,7 +327,13 @@ migration 12 adds remote MCP server and tool tables; migration 13 adds the Event
 `tal_event_daily_counts`). Migration 14 adds `tal_tasks.completion_version`;
 migration 15 adds `tal_notes.revision` and project-ordered note indexing;
 migration 16 adds `tal_export_snapshot` and source-write invalidation triggers;
-migration 17 adds `tal_note_revision_seq` for globally monotonic note revisions.
+migration 17 adds `tal_note_revision_seq` for globally monotonic note revisions;
+migration 18 adds `tal_pending_actions.claimed_at`, `tal_conversations.summary_upto_id`,
+`tal_chat_tool_runs`, and `tal_chat_turns` for durable chat execution and approval claims;
+migration 19 adds `tal_chat_turn_uncertainty` for durable legacy retry protection,
+`tal_conversations.summary_upto_offset` for resumable Unicode-safe summary cursors,
+and `tal_mcp_servers.auth_generation` for OAuth authorization identity binding (conservatively
+invalidating unclaimed pre-migration pending MCP approvals).
 
 ## Event Ingestion Pipeline
 
@@ -328,5 +372,25 @@ migration 17 adds `tal_note_revision_seq` for globally monotonic note revisions.
 
 No KV/D1/R2/Vectorize/Workflows. One Durable Object holds everything. Static
 assets are served without invoking Functions (Pages routes only `/api/*` to the
-function). Reminders and digests are deterministic. Chat context is bounded and
-summarized only after enough history overflows.
+function). Reminders and digests are deterministic. Chat context allocation
+(`agent/context-budget.ts`) reserves mandatory system instructions and the full
+latest owner message first, protects a bounded share of remaining budget for
+recent conversation history so large MCP tool schemas cannot crowd it out,
+selects tools deterministically within the remaining schema budget, and computes
+historical overflow *after* tool schemas and tool-result headroom are accounted
+for. Summarization runs at most once per turn within its own token and daily AI
+request limits, reading bounded chronological batches (`limit = 64`) directly
+from SQLite via `(created_at, rowid)` keyset pagination (`ConversationRepository.unsummarizedBacklog`)
+independent of the 200-message recent context window (`recentContextMessages`).
+Its resumable `(summary_upto, summary_upto_id, summary_upto_offset)` cursor
+indexes exclusively into the immutable stored message body (`tal_messages.content`)
+across Unicode-safe chunk boundaries — keeping partial offsets stable when
+approval or task-plan statuses change between calls while attaching reconciled
+outcome notes when each message completes — without skipping unprocessed content
+or advancing on failed, empty, or cancelled runs. After summarization, the final
+context is recalculated once (bounding summary growth if needed while keeping
+safety rules and the latest owner message intact) and validated before dispatch. Later model steps drop
+older exchanges or remove tool schemas to make room for a final answer while
+preserving complete tool call/result pairs. The Workers AI binding refuses an
+oversized estimated input before inference. Turn and tool logs record execution
+status, duration and call counts without logging argument or result content.

@@ -867,6 +867,7 @@ export const pl = {
   "chat.sendMessage": "Wyślij wiadomość",
   "chat.disclaimer": "Działa na Twoim koncie Cloudflare. Talorys może się mylić — sprawdzaj ważne szczegóły.",
 
+  "approval.executing": "Zatwierdzono, trwa wykonywanie…",
   "approval.approved": "Zatwierdzono i wykonano",
   "approval.cancelled": "Odrzucono — nic nie zostało zmienione",
   "approval.expired": "Wygasło — poproś ponownie, jeśli nadal tego potrzebujesz",

@@ -126,7 +126,7 @@ export interface Conversation {
   message_count?: number;
 }
 
-export type PendingActionStatus = "pending" | "approved" | "cancelled" | "expired" | "failed";
+export type PendingActionStatus = "pending" | "executing" | "approved" | "cancelled" | "expired" | "failed";
 
 /** A destructive action the agent proposed. It runs only when the owner approves it in the UI. */
 export interface PendingAction {
@@ -167,7 +167,7 @@ export const toolActivitySchema = z.object({
     .object({
       id: z.string(),
       summary: z.string(),
-      status: z.enum(["pending", "approved", "cancelled", "expired", "failed"]),
+      status: z.enum(["pending", "executing", "approved", "cancelled", "expired", "failed"]),
       error: z.string().nullable(),
       expires_at: z.string(),
       preview: z.string().optional(),

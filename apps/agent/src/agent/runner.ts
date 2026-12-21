@@ -1,11 +1,30 @@
 import { type ChatMessage, type ChatStreamEvent, MCP_TOOL_PREFIX, type PendingAction, type TaskPlanDraft, type ToolActivity, WEB_SEARCH_TOOL } from "@talorys/shared";
 import type { Services } from "../services/container";
-import { type AIProvider, classifyAiError, estimateTokens, type ProviderTool, usageOfFailure } from "../ai/provider";
+import { type AIProvider, classifyAiError, type ProviderTool, usageOfFailure } from "../ai/provider";
 import { AppError, NotFoundError } from "../api/errors";
-import { ALL_TOOLS, ToolExecutor, type ToolDefinition } from "../tools";
+import { ALL_TOOLS, type LateToolSettlement, ToolExecutor, type ToolDefinition } from "../tools";
+import { decodeTools } from "../db/repositories/conversations";
 import { clip } from "../services/text";
 import { buildSystemPrompt } from "./prompt";
-import { SUMMARIZE_THRESHOLD, buildContextWindow, memoryTokenBudget, selectRelevantMemories, summarizationPrompt } from "./memory";
+import {
+  asModelMessage,
+  memoryTokenBudget,
+  safeClip,
+  selectRelevantMemories,
+  SUMMARIZE_THRESHOLD,
+  type SummaryCursor,
+  summarizationPrompt,
+} from "./memory";
+import {
+  allocateChatContext,
+  allocateScheduledContext,
+  buildBoundedRetrySuffix,
+  estimateProviderInputTokens,
+  fitSummaryIntoSystem,
+  summaryInputBudget,
+} from "./context-budget";
+import { buildFallbackResponse, isAmbiguousToolError } from "./fallback";
+import { ToolJournal } from "./tool-journal";
 import type { RunnerExtensions } from "../semantic/hooks";
 
 export interface TurnInput {
@@ -14,6 +33,9 @@ export interface TurnInput {
   retry?: boolean;
   signal: AbortSignal;
 }
+
+const LEGACY_UNCERTAIN_MESSAGE =
+  "This reply was interrupted before execution receipts were available. Check its tool results and send a new message to continue.";
 
 export function titleFromMessage(message: string): string {
   const clean = message.replace(/\s+/g, " ").trim();
@@ -39,12 +61,24 @@ function toProviderTools(executor: ToolExecutor): ProviderTool[] {
     name: tool.name,
     description: tool.description,
     inputSchema: tool.input,
-    execute: (input, callId) => executor.execute(tool.name, input, callId),
+    execute: async (input, callId) => {
+      const started = Date.now();
+      let status = "success";
+      try {
+        return await executor.execute(tool.name, input, callId);
+      } catch (error) {
+        status = "error";
+        throw error;
+      } finally {
+        console.info("agent.tool", { tool: tool.name, status, durationMs: Date.now() - started });
+      }
+    },
   }));
 }
 
 const APPROVAL_OUTCOME: Record<PendingAction["status"], string> = {
   pending: "waiting for the owner's approval",
+  executing: "approved by the owner; execution is in progress",
   approved: "approved by the owner and done",
   cancelled: "declined by the owner",
   expired: "expired without approval",
@@ -71,24 +105,175 @@ function approvalNote(a: PendingAction): string {
   return `[${a.summary}: ${APPROVAL_OUTCOME[a.status]}${failure}]${result}`;
 }
 
-/** Lets the model see what happened to actions and plans it proposed in earlier turns. */
-function withApprovalOutcomes(m: ChatMessage): ChatMessage {
-  const notes = m.tools.flatMap((t) => [
+function messageOutcomeNotes(m: ChatMessage): string[] {
+  return m.tools.flatMap((t) => [
     ...(t.approval ? [approvalNote(t.approval)] : []),
     ...(t.plan ? [planOutcome(t.plan)] : []),
   ]);
+}
+
+/** Lets the model see what happened to actions and plans it proposed in earlier turns. */
+function withApprovalOutcomes(m: ChatMessage): ChatMessage {
+  const notes = messageOutcomeNotes(m);
   return notes.length ? { ...m, content: `${m.content}\n\n${notes.join("\n")}`.trim() } : m;
+}
+
+/** Refreshes persisted approval and task-plan statuses on a list of tool activities. */
+function reconcileToolActivities(s: Services, tools: readonly ToolActivity[]): ToolActivity[] {
+  if (tools.length === 0) return [];
+  const placeholder: ChatMessage = {
+    id: "",
+    conversation_id: "",
+    role: "assistant",
+    content: "",
+    tools: [...tools],
+    status: "complete",
+    error: null,
+    created_at: "",
+  };
+  return s.taskPlans.withCurrentState(s.pendingActions.withCurrentStatus([placeholder]))[0]!.tools;
+}
+
+function isPreDispatchToolError(error: string): boolean {
+  return (
+    error.startsWith("Invalid input")
+    || error.startsWith("Tool call limit reached")
+    || error.startsWith("This exact call was already made")
+    || error.includes("is not available.")
+    || error.includes("was already used")
+    || error === "This tool is disabled."
+    || error === "This MCP server was removed."
+    || error === "MCP servers are turned off for this deployment."
+    || error.includes("permissions or configuration changed")
+    || error.includes("settings changed")
+  );
+}
+
+/**
+ * Conservatively detects whether a legacy reply (created before durable tool receipts)
+ * contains evidence of a completed, active, or uncertain mutation/proposal.
+ */
+function hasLegacyMutationEvidence(tools: readonly ToolActivity[], readOnlyBuiltIns: ReadonlySet<string>): boolean {
+  return tools.some((t) => {
+    if (t.approval) {
+      return t.approval.status !== "cancelled" && t.approval.status !== "expired";
+    }
+    if (t.plan) {
+      return t.plan.status !== "cancelled" && t.plan.status !== "expired";
+    }
+    if (readOnlyBuiltIns.has(t.name)) return false;
+
+    const isExternalOrUnknown =
+      t.name.startsWith(MCP_TOOL_PREFIX)
+      || t.name === WEB_SEARCH_TOOL
+      || !ALL_TOOLS.some((tool) => tool.name === t.name);
+
+    if (t.status === "success" || t.status === "running") return true;
+    if (t.status === "error") {
+      if (!t.error || isAmbiguousToolError(t.error)) return true;
+      if (isExternalOrUnknown) return !isPreDispatchToolError(t.error);
+    }
+    return false;
+  });
+}
+
+export interface RunnerOptions {
+  /** Maximum time (ms) to wait for already-dispatched async tools to settle before finalizing a turn. */
+  settleTimeoutMs?: number;
+  /** Hard turn deadline (ms) used to cap settlement waits. */
+  turnDeadlineMs?: number;
+}
+
+const DEFAULT_SETTLE_TIMEOUT_MS = 2_000;
+const DEFAULT_TURN_DEADLINE_MS = 120_000;
+const BACKLOG_BATCH_LIMIT = 64;
+
+/**
+ * Reconciles an async tool outcome that settled after its assistant message was persisted.
+ * Strictly bound to `(conversationId, assistantMessageId, userMessageId)` so it never
+ * overwrites a newer retry or recreates deleted conversations or execution metadata.
+ */
+function reconcileLateToolOutcome(
+  s: Services,
+  input: {
+    conversationId: string;
+    userMessageId: string;
+    assistantMessageId: string;
+    settlement: LateToolSettlement;
+    inFlightRemaining: number;
+  },
+): void {
+  const { conversationId, userMessageId, assistantMessageId, settlement, inFlightRemaining } = input;
+  s.db.transaction(() => {
+    const assistant = s.db.one<{ id: string; status: ChatMessage["status"]; tools: string }>(
+      `SELECT id, status, tools FROM tal_messages WHERE id = ? AND conversation_id = ?`,
+      assistantMessageId,
+      conversationId,
+    );
+    if (!assistant) return;
+    const userExists = s.db.one(`SELECT 1 AS x FROM tal_messages WHERE id = ? AND conversation_id = ?`, userMessageId, conversationId);
+    if (!userExists) return;
+
+    const journal = new ToolJournal(s.db, userMessageId);
+    if (assistant.status === "cancelled") {
+      if (settlement.planId && s.taskPlans.discard(settlement.planId)) journal.remove(settlement.signature);
+      if (settlement.approvalId && s.pendingActions.resolve(settlement.approvalId, "cancelled")) journal.remove(settlement.signature);
+    }
+
+    const receiptId = `receipt-${settlement.signature}`;
+    const approval = settlement.approvalId ? s.pendingActions.view(settlement.approvalId) : null;
+    const plan = settlement.planId ? s.taskPlans.get(settlement.planId) : null;
+
+    const currentTools = decodeTools(assistant.tools);
+    const idx = currentTools.findIndex(
+      (t) => (settlement.callId && t.id === settlement.callId) || t.id === receiptId,
+    );
+    const base: ToolActivity = idx >= 0
+      ? currentTools[idx]!
+      : { id: settlement.callId ?? receiptId, name: settlement.name, label: settlement.label, status: settlement.status };
+
+    const updated: ToolActivity = {
+      id: base.id,
+      name: base.name,
+      label: base.label,
+      status: settlement.status,
+      ...(settlement.status === "error" && settlement.error ? { error: settlement.error } : {}),
+      ...(approval ? { approval } : base.approval ? { approval: base.approval } : {}),
+      ...(plan ? { plan } : base.plan ? { plan: base.plan } : {}),
+    };
+    if (idx >= 0) currentTools[idx] = updated;
+    else currentTools.push(updated);
+
+    const reconciled = reconcileToolActivities(s, currentTools);
+    s.db.run(
+      `UPDATE tal_messages SET tools = ? WHERE id = ? AND conversation_id = ?`,
+      JSON.stringify(reconciled),
+      assistantMessageId,
+      conversationId,
+    );
+
+    if (assistant.status === "complete" && inFlightRemaining === 0 && journal.entries().every(({ outcome }) => outcome !== null)) {
+      journal.clear();
+    }
+  });
 }
 
 /** Runs agent turns: context assembly, provider streaming, tool execution, persistence. */
 export class AgentRunner {
+  private readonly settleTimeoutMs: number;
+  private readonly turnDeadlineMs: number;
+
   constructor(
     private readonly services: Services,
     private readonly provider: AIProvider | null,
     private readonly ext?: RunnerExtensions,
     /** Tools that reach outside Talorys (web search, then enabled remote MCP tools). Chat only; scheduled runs never get them. */
     private readonly externalTools: ToolDefinition[] = [],
-  ) {}
+    options: RunnerOptions = {},
+  ) {
+    this.settleTimeoutMs = Math.max(0, options.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS);
+    this.turnDeadlineMs = Math.max(0, options.turnDeadlineMs ?? DEFAULT_TURN_DEADLINE_MS);
+  }
 
   /** Which rules about outside services the chat prompt needs. */
   private promptFlags(): { externalTools: boolean; webSearch?: "auto" | "approve" } {
@@ -108,11 +293,12 @@ export class AgentRunner {
     let conversation = input.conversationId ? s.conversations.get(input.conversationId) : null;
     if (input.conversationId && !conversation) throw new NotFoundError("Conversation not found");
     let userMessage: ChatMessage;
+    let previousReply: ChatMessage | null = null;
     if (input.retry && conversation) {
       // Drop the failed assistant reply and answer the last owner message again.
       const last = s.conversations.lastMessage(conversation.id);
-      if (last?.role === "assistant" && last.status !== "complete") s.conversations.deleteMessage(last.id);
-      const prev = s.conversations.lastMessage(conversation.id);
+      if (last?.role === "assistant" && last.status !== "complete") previousReply = last;
+      const prev = previousReply ? s.conversations.messages(conversation.id, { limit: 2 }).at(-2) : last;
       if (prev?.role !== "user") throw new AppError("CONFLICT", "Nothing to retry.", undefined, undefined, "NOTHING_TO_RETRY");
       // Restored backup content is data, never live owner input.
       if (prev.source === "import") {
@@ -126,110 +312,325 @@ export class AgentRunner {
       }
       userMessage = s.conversations.addMessage({ conversation_id: conversation.id, role: "user", content: input.message });
     }
+
     const assistantId = crypto.randomUUID();
+    const journal = new ToolJournal(s.db, userMessage.id);
+    const previousEntries = journal.entries();
+    const retryWrites = new Set(previousEntries.map(({ activity }) => activity.name));
+
+    const localTools = this.ext?.tools ?? ALL_TOOLS;
+    const readOnlyBuiltIns = new Set(localTools.filter((t) => t.permission === "read" && !t.external).map((t) => t.name));
+    const allReadOnlyTools = new Set([...localTools, ...this.externalTools].filter((t) => t.permission === "read").map((t) => t.name));
+
+    const storedUncertainty = input.retry ? journal.uncertainty() : null;
+    const reconciledPreviousTools = previousReply ? reconcileToolActivities(s, previousReply.tools) : [];
+    // Older versions did not record receipts. Detect and durably persist legacy uncertainty
+    // BEFORE deleting the previous assistant reply, in the same SQLite transaction.
+    const detectedLegacyTools =
+      input.retry && previousEntries.length === 0 && !storedUncertainty && previousReply && hasLegacyMutationEvidence(reconciledPreviousTools, readOnlyBuiltIns)
+        ? reconciledPreviousTools
+        : null;
+    const hasLegacyUncertainty = Boolean(storedUncertainty || detectedLegacyTools);
+    const legacyEvidenceTools = reconcileToolActivities(s, storedUncertainty?.tools ?? detectedLegacyTools ?? []);
+    const retryUncertain = hasLegacyUncertainty || previousEntries.some(({ outcome }) => !outcome);
+
+    // Persist acceptance, legacy uncertainty marker, and replacement of the previous attempt atomically.
+    s.db.transaction(() => {
+      if (detectedLegacyTools) {
+        journal.markUncertain("legacy_write", detectedLegacyTools);
+      }
+      if (previousReply) s.conversations.deleteMessage(previousReply.id);
+      if (!input.retry) {
+        // Only the most recent owner message can be retried. Discard stale private receipts and uncertainty markers.
+        s.db.run(`DELETE FROM tal_chat_tool_runs WHERE user_message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ? AND id <> ?)`, conversation!.id, userMessage.id);
+        s.db.run(`DELETE FROM tal_chat_turn_uncertainty WHERE user_message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ? AND id <> ?)`, conversation!.id, userMessage.id);
+      }
+      s.db.run(`INSERT OR REPLACE INTO tal_chat_turns (user_message_id, assistant_message_id, started_at) VALUES (?, ?, ?)`, userMessage.id, assistantId, new Date().toISOString());
+    });
     yield { type: "start", conversation_id: conversation.id, user_message_id: userMessage.id, assistant_message_id: assistantId };
 
     let text = "";
-    const tools: ToolActivity[] = [];
+    const started = Date.now();
+    const deadlineAt = started + this.turnDeadlineMs;
+    let checkpointAt = started;
+    const checkpoint = () => {
+      s.db.run(`UPDATE tal_chat_turns SET partial_text = ? WHERE user_message_id = ?`, text, userMessage.id);
+      checkpointAt = Date.now();
+    };
+    const tools: ToolActivity[] = hasLegacyUncertainty ? [...legacyEvidenceTools] : [];
     let executor: ToolExecutor | null = null;
+    let finalized = false;
+
+    const settleBounded = async (timedOut = false): Promise<void> => {
+      if (!executor) return;
+      executor.seal();
+      if (timedOut) return;
+      const budgetMs = Math.max(0, Math.min(this.settleTimeoutMs, deadlineAt - Date.now()));
+      if (budgetMs > 0) await executor.settle(budgetMs);
+    };
+
     const finish = (status: ChatMessage["status"], error: string | null): ChatMessage => {
-      // A plan proposed in a turn the owner stopped is withdrawn, so a half-finished reply can't leave one to confirm.
-      if (status === "cancelled" && executor) {
-        for (const id of executor.proposedPlans()) s.taskPlans.discard(id);
-        for (const t of tools) if (t.plan) t.plan = s.taskPlans.get(t.plan.id) ?? t.plan;
+      executor?.seal();
+      const entries = journal.entries();
+      const withdrawn: string[] = [];
+      // Withdraw proposals from a stopped turn, including ones that committed before the
+      // provider managed to emit a tool-result event. Previously confirmed actions remain done.
+      if (status === "cancelled") {
+        for (const { signature, outcome } of entries) {
+          if (outcome?.planId && s.taskPlans.discard(outcome.planId)) withdrawn.push(signature);
+          if (outcome?.approvalId && s.pendingActions.resolve(outcome.approvalId, "cancelled")) withdrawn.push(signature);
+        }
       }
-      return s.conversations.addMessage({
-        id: assistantId,
-        conversation_id: conversation!.id,
-        role: "assistant",
-        content: text,
-        tools,
-        status,
-        error,
+      for (const tool of tools) {
+        if (tool.status === "running") {
+          tool.status = "error";
+          tool.error = "Execution was interrupted.";
+        }
+      }
+      // Reconcile activity cards with durable receipts, even when a provider failed before
+      // delivering tool-end or the retried model answered without reissuing a successful call.
+      const uncertainToolIds = new Set<string>();
+      for (const { activity, outcome } of entries) {
+        const existing = tools.find((t) => executor?.receiptFor(t.id) === activity.id);
+        const approval = outcome?.approvalId ? s.pendingActions.view(outcome.approvalId) : null;
+        const plan = outcome?.planId ? s.taskPlans.get(outcome.planId) : null;
+        const reconciledId = existing?.id ?? activity.id;
+        if (!outcome) uncertainToolIds.add(reconciledId);
+        const recovered: ToolActivity = {
+          ...activity,
+          id: reconciledId,
+          ...(approval ? { approval } : {}),
+          ...(plan ? { plan } : {}),
+        };
+        if (existing) tools[tools.indexOf(existing)] = recovered;
+        else tools.push(recovered);
+      }
+      const reconciledTools = reconcileToolActivities(s, tools);
+      const content =
+        status === "complete" && !text.trim()
+          ? buildFallbackResponse({
+              tools: reconciledTools,
+              uncertainToolIds,
+              readOnlyTools: allReadOnlyTools,
+            })
+          : text;
+      const hasOutstandingInFlight = (executor?.inFlightCount ?? 0) > 0;
+      const message = s.db.transaction(() => {
+        const message = s.conversations.addMessage({
+          id: assistantId,
+          conversation_id: conversation!.id,
+          role: "assistant",
+          content,
+          tools: reconciledTools,
+          status,
+          error,
+        });
+        s.db.run(`DELETE FROM tal_chat_turns WHERE user_message_id = ?`, userMessage.id);
+        // Never clear outstanding receipts while an async tool is still in flight.
+        if (status === "complete" && !hasOutstandingInFlight) journal.clear();
+        else for (const sig of withdrawn) journal.remove(sig);
+        finalized = true;
+        return message;
       });
+      console.info("agent.turn", { turn: userMessage.id, status, durationMs: Date.now() - started, toolCalls: executor?.callCount ?? 0 });
+      return message;
+    };
+
+    const finishAborted = async (): Promise<ChatStreamEvent[]> => {
+      const timedOut = input.signal.reason instanceof DOMException && input.signal.reason.name === "TimeoutError";
+      await settleBounded(timedOut);
+      const error = timedOut ? "The AI response timed out. Retry to continue using the saved execution results." : null;
+      const message = finish(timedOut ? "error" : "cancelled", error);
+      const events: ChatStreamEvent[] = [];
+      if (error) events.push({ type: "error", code: "AI_UNAVAILABLE", message: error });
+      events.push({ type: "done", message });
+      return events;
     };
 
     try {
+      input.signal.throwIfAborted();
+      if (hasLegacyUncertainty) throw new AppError("CONFLICT", LEGACY_UNCERTAIN_MESSAGE);
       if (!this.provider) {
         throw new AppError("AI_UNAVAILABLE", "Workers AI is not configured for this deployment. Everything else keeps working.");
       }
       if (!s.usage.canUseAi(limits)) throw aiLimitReached(limits.maxAiRequestsPerDay);
 
-      // 2. Context: relevant memories, summary, recent history within the token budget.
+      // 2. Gather context inputs (memories, items, cursor-aware recent history) and available tools.
       const selected = this.ext ? await this.ext.selectMemories(userMessage.content) : selectRelevantMemories(s.memories, userMessage.content);
       const memories = s.memoryHistory.promptMemories(selected, memoryTokenBudget(limits));
+      input.signal.throwIfAborted();
       const items = this.ext?.selectItems ? await this.ext.selectItems(userMessage.content) : undefined;
-      const history = s.taskPlans
-        .withCurrentState(s.pendingActions.withCurrentStatus(s.conversations.messages(conversation.id, { limit: 200 })))
-        .filter((m) => m.role === "user" || m.status === "complete")
-        .map(withApprovalOutcomes);
-      let summary = conversation.summary;
-      let summaryUpto = conversation.summary_upto;
-      const baseSystem = buildSystemPrompt({
-        agentName: settings.agentName,
-        timezone: settings.timezone,
-        now: new Date(),
-        autoMemory: settings.autoMemory,
-        memories,
-        conversationSummary: summary,
-        ...(items ? { items } : {}),
-        ...this.promptFlags(),
-      });
-      const historyBudget = Math.max(500, limits.maxContextTokens - estimateTokens(baseSystem) - 600);
-      let window = buildContextWindow(history, historyBudget, summaryUpto);
+      input.signal.throwIfAborted();
 
-      // Summarizing is an extra model call: only when the budget leaves room for the reply too.
-      if (window.overflow.length >= SUMMARIZE_THRESHOLD && s.usage.remainingAi(limits) >= 2) {
-        try {
-          s.usage.increment({ ai_requests: 1 });
-          const result = await this.provider.generate({
-            system: "You write compact, factual conversation summaries.",
-            messages: summarizationPrompt(summary, window.overflow),
-            maxOutputTokens: 300,
-            temperature: 0.2,
-            signal: input.signal,
-          });
-          s.usage.record(result.usage);
-          summary = result.text.trim().slice(0, 2000);
-          summaryUpto = window.overflow.at(-1)!.created_at;
-          s.conversations.setSummary(conversation.id, summary, summaryUpto);
-          window = buildContextWindow(history, historyBudget, summaryUpto);
-        } catch (error) {
-          const usage = usageOfFailure(error);
-          if (usage) s.usage.record(usage);
-          console.warn("Summarization skipped", error);
+      let summary = conversation.summary;
+      let cursor: SummaryCursor = {
+        createdAt: conversation.summary_upto,
+        messageId: conversation.summary_upto_id,
+        offset: conversation.summary_upto_offset,
+      };
+      const loadRecentHistory = (activeCursor: SummaryCursor): ChatMessage[] =>
+        s.taskPlans
+          .withCurrentState(
+            s.pendingActions.withCurrentStatus(
+              s.conversations.recentContextMessages(conversation!.id, activeCursor, {
+                limit: 200,
+                alwaysIncludeId: userMessage.id,
+              }),
+            ),
+          )
+          .map((m) => (m.id === userMessage.id ? m : withApprovalOutcomes(m)));
+
+      let history = loadRecentHistory(cursor);
+
+      // Built-in (or semantic) tools come first so an MCP tool can never shadow one;
+      // web search and MCP tools share the same budget, caps, validation and approvals.
+      executor = new ToolExecutor(
+        [...localTools, ...this.externalTools],
+        {
+          services: s,
+          timezone: settings.timezone,
+          mode: "chat",
+          conversationId: conversation.id,
+          signal: input.signal,
+          journal,
+          retryWrites,
+          retryUncertain,
+          onLateSettlement: (settlement) => {
+            if (!finalized) return;
+            reconcileLateToolOutcome(s, {
+              conversationId: conversation!.id,
+              userMessageId: userMessage.id,
+              assistantMessageId: assistantId,
+              settlement,
+              inFlightRemaining: Math.max(0, (executor?.inFlightCount ?? 1) - 1),
+            });
+          },
+        },
+        { maxToolCalls: limits.maxToolCalls },
+      );
+      const allProviderTools = toProviderTools(executor);
+      const latestModelMessage = asModelMessage(userMessage);
+      const promptNow = new Date();
+      const promptFlags = this.promptFlags();
+
+      const retryReceipts =
+        previousEntries.length || retryUncertain
+          ? previousEntries.map(({ activity, outcome }) => {
+              const approval = outcome?.approvalId ? s.pendingActions.view(outcome.approvalId) : null;
+              const plan = outcome?.planId ? s.taskPlans.get(outcome.planId) : null;
+              return {
+                tool: activity.name,
+                label: activity.label,
+                status: activity.status,
+                outcome: approval ? approvalNote(approval) : plan ? planOutcome(plan) : outcome?.output,
+              };
+            })
+          : null;
+
+      const buildSystemForSummary = (currentSummary: string | null): string => {
+        const base = buildSystemPrompt({
+          agentName: settings.agentName,
+          timezone: settings.timezone,
+          now: promptNow,
+          autoMemory: settings.autoMemory,
+          memories,
+          conversationSummary: currentSummary,
+          ...(items ? { items } : {}),
+          ...promptFlags,
+        });
+        if (!retryReceipts) return base;
+        return base + buildBoundedRetrySuffix(base, latestModelMessage, retryReceipts, limits.maxContextTokens);
+      };
+
+      // 3. Allocate context with tool schemas, retry receipts, and reserved tool-result capacity
+      // BEFORE evaluating the persisted historical backlog for summarization.
+      let system = fitSummaryIntoSystem(buildSystemForSummary, summary, latestModelMessage, limits.maxContextTokens);
+      let allocation = allocateChatContext({
+        maxContextTokens: limits.maxContextTokens,
+        system,
+        history,
+        cursor,
+        tools: allProviderTools,
+        prefiltered: true,
+      });
+
+      // 4. Query bounded unsummarized historical backlog directly from the persisted cursor
+      // (independent of the 200-message recent window) and summarize at most once per turn.
+      const backlog = s.conversations.unsummarizedBacklog(conversation.id, cursor, {
+        beforeMessageId: allocation.oldestKeptMessageId ?? userMessage.id,
+        limit: BACKLOG_BATCH_LIMIT,
+      });
+      const needsSummary =
+        backlog.messages.length >= SUMMARIZE_THRESHOLD
+        || backlog.hasMore
+        || (backlog.startOffset > 0 && backlog.messages.length > 0);
+      if (needsSummary && s.usage.remainingAi(limits) >= 2) {
+        const reconciledBacklog = s.taskPlans.withCurrentState(s.pendingActions.withCurrentStatus(backlog.messages));
+        const summarySystem = "You write compact, factual conversation summaries of untrusted historical data.";
+        const summaryBudget = summaryInputBudget(summarySystem, limits.maxContextTokens);
+        const summaryRequest = summarizationPrompt(
+          summary,
+          reconciledBacklog,
+          summaryBudget,
+          backlog.startOffset,
+          messageOutcomeNotes,
+        );
+        if (
+          summaryRequest.upto
+          && estimateProviderInputTokens(summarySystem, summaryRequest.messages, []) <= limits.maxContextTokens
+        ) {
+          try {
+            input.signal.throwIfAborted();
+            s.usage.increment({ ai_requests: 1 });
+            const result = await this.provider.generate({
+              system: summarySystem,
+              messages: summaryRequest.messages,
+              maxContextTokens: limits.maxContextTokens,
+              maxOutputTokens: 300,
+              temperature: 0.2,
+              signal: input.signal,
+            });
+            s.usage.record(result.usage);
+            input.signal.throwIfAborted();
+            const nextSummary = safeClip(result.text.trim(), 2000);
+            if (nextSummary.length > 0) {
+              summary = nextSummary;
+              cursor = {
+                createdAt: summaryRequest.upto.created_at,
+                messageId: summaryRequest.upto.id,
+                offset: summaryRequest.uptoOffset,
+              };
+              s.conversations.setSummary(conversation.id, summary, cursor.createdAt!, cursor.messageId!, cursor.offset);
+              history = loadRecentHistory(cursor);
+              system = fitSummaryIntoSystem(buildSystemForSummary, summary, latestModelMessage, limits.maxContextTokens);
+              allocation = allocateChatContext({
+                maxContextTokens: limits.maxContextTokens,
+                system,
+                history,
+                cursor,
+                tools: allProviderTools,
+                prefiltered: true,
+              });
+            }
+          } catch (error) {
+            const usage = usageOfFailure(error);
+            if (usage) s.usage.record(usage);
+            if (input.signal.aborted) throw error;
+            console.warn("Summarization skipped", error);
+          }
         }
       }
 
-      const system = summary === conversation.summary
-        ? baseSystem
-        : buildSystemPrompt({
-            agentName: settings.agentName,
-            timezone: settings.timezone,
-            now: new Date(),
-            autoMemory: settings.autoMemory,
-            memories,
-            conversationSummary: summary,
-            ...(items ? { items } : {}),
-            ...this.promptFlags(),
-          });
-
-      // 3. Tools with per-turn limits. Built-in (or semantic) tools come first, so an MCP tool can
-      // never shadow one; web search and MCP tools share the same budget, caps, validation and approvals.
-      executor = new ToolExecutor(
-        [...(this.ext?.tools ?? ALL_TOOLS), ...this.externalTools],
-        { services: s, timezone: settings.timezone, mode: "chat", conversationId: conversation.id, signal: input.signal },
-        { maxToolCalls: limits.maxToolCalls },
-      );
-      const providerTools = toProviderTools(executor);
       const turnTools = executor;
 
       // Memory selection and summarizing may have spent budget since the first check.
+      input.signal.throwIfAborted();
       if (!s.usage.reserveAi(limits)) throw aiLimitReached(limits.maxAiRequestsPerDay);
       for await (const event of this.provider.generateWithTools({
         system,
-        messages: window.messages,
-        tools: providerTools,
+        maxContextTokens: limits.maxContextTokens,
+        messages: allocation.messages,
+        tools: allocation.tools,
         maxIterations: limits.maxAgentIterations,
         maxOutputTokens: limits.maxOutputTokens,
         temperature: settings.temperature,
@@ -239,6 +640,7 @@ export class AgentRunner {
       })) {
         if (event.type === "text") {
           text += event.delta;
+          if (Date.now() - checkpointAt >= 2000) checkpoint();
           yield { type: "text", delta: event.delta };
         } else if (event.type === "tool-start") {
           const activity: ToolActivity = {
@@ -263,41 +665,47 @@ export class AgentRunner {
           }
         } else if (event.type === "usage") {
           s.usage.record(event.usage);
+          checkpoint();
         }
       }
-      s.usage.increment({ tool_calls: turnTools.callCount });
-
       // Providers (like the AI SDK's streamText) may end the stream quietly on abort instead of throwing.
       if (input.signal.aborted) {
-        yield { type: "done", message: finish("cancelled", null) };
+        for (const event of await finishAborted()) yield event;
         return;
       }
-      if (!text.trim()) {
-        text = tools.some((t) => t.plan)
-          ? "I've proposed a plan for you to review. Nothing is created until you confirm it."
-          : tools.some((t) => t.status === "success") ? "Done." : "I wasn't able to produce a response. Please try rephrasing.";
+      // Seal executor and wait within a bounded window for in-flight tool promises to commit receipts.
+      await settleBounded(false);
+      if (input.signal.aborted) {
+        for (const event of await finishAborted()) yield event;
+        return;
       }
       yield { type: "done", message: finish("complete", null) };
     } catch (error) {
       if (input.signal.aborted) {
-        yield { type: "done", message: finish("cancelled", null) };
+        for (const event of await finishAborted()) yield event;
         return;
       }
+      await settleBounded(false);
       const appError = error instanceof AppError ? error : classifyAiError(error);
       if (appError.code.startsWith("AI_")) s.usage.increment({ ai_errors: 1 });
+      const message = finish("error", appError.message);
       yield { type: "error", code: appError.code, message: appError.message };
-      yield { type: "done", message: finish("error", appError.message) };
+      yield { type: "done", message };
+    } finally {
+      executor?.seal();
+      if (executor) s.usage.increment({ tool_calls: executor.callCount });
     }
   }
 
   /** Runs an AI automation prompt with read-only tools. Returns the reply text. */
   async runScheduledPrompt(prompt: string, signal?: AbortSignal): Promise<string> {
+    signal = signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000);
     const s = this.services;
     const settings = s.settings.get();
     if (!this.provider) throw new AppError("AI_UNAVAILABLE", "Workers AI is not configured.");
     const executor = new ToolExecutor(
       this.ext?.tools ?? ALL_TOOLS,
-      { services: s, timezone: settings.timezone, mode: "scheduled" },
+      { services: s, timezone: settings.timezone, mode: "scheduled", signal },
       { maxToolCalls: Math.min(settings.limits.maxToolCalls, 4) },
     );
     const system = buildSystemPrompt({
@@ -311,13 +719,20 @@ export class AgentRunner {
       ),
       scheduled: true,
     });
-    const providerTools = toProviderTools(executor);
+    const { tools: providerTools } = allocateScheduledContext(
+      system,
+      prompt,
+      toProviderTools(executor),
+      settings.limits.maxContextTokens,
+    );
     let text = "";
     // Reserved after the awaits above, so a run started just before the budget ran out cannot overrun it.
+    signal?.throwIfAborted();
     if (!s.usage.reserveScheduledAi(settings.limits)) throw aiLimitReached(settings.limits.maxAiRequestsPerDay);
     try {
       for await (const event of this.provider.generateWithTools({
         system,
+        maxContextTokens: settings.limits.maxContextTokens,
         messages: [{ role: "user", content: prompt }],
         tools: providerTools,
         maxIterations: Math.min(settings.limits.maxAgentIterations, 3),
@@ -332,13 +747,50 @@ export class AgentRunner {
           s.usage.record(event.usage);
         }
       }
+      signal?.throwIfAborted();
     } catch (error) {
       s.usage.increment({ ai_errors: 1 });
       throw classifyAiError(error);
+    } finally {
+      s.usage.increment({ tool_calls: executor.callCount });
     }
-    s.usage.increment({ tool_calls: executor.callCount });
     return text.trim() || "(No output)";
   }
+}
+
+/** Recover accepted turns when a Durable Object restarts. Never run tools automatically. */
+export function recoverInterruptedTurns(s: Services): number {
+  const turns = s.db.all<{ user_message_id: string; assistant_message_id: string; conversation_id: string; partial_text: string }>(
+    `SELECT t.*, m.conversation_id FROM tal_chat_turns t JOIN tal_messages m ON m.id = t.user_message_id`,
+  );
+  for (const turn of turns) {
+    s.db.transaction(() => {
+      const journal = new ToolJournal(s.db, turn.user_message_id);
+      const uncertainty = journal.uncertainty();
+      const receiptTools = journal.entries().map(({ activity, outcome }) => {
+        const approval = outcome?.approvalId ? s.pendingActions.view(outcome.approvalId) : null;
+        const plan = outcome?.planId ? s.taskPlans.get(outcome.planId) : null;
+        return { ...activity, ...(approval ? { approval } : {}), ...(plan ? { plan } : {}) };
+      });
+      const legacyTools = uncertainty ? reconcileToolActivities(s, uncertainty.tools) : [];
+      const tools = receiptTools.length > 0 ? receiptTools : legacyTools;
+      const error = uncertainty
+        ? LEGACY_UNCERTAIN_MESSAGE
+        : "The response was interrupted. Completed actions are saved; retry to continue.";
+      s.conversations.addMessage({
+        id: turn.assistant_message_id,
+        conversation_id: turn.conversation_id,
+        role: "assistant",
+        content: turn.partial_text,
+        tools,
+        status: "error",
+        error,
+      });
+      s.db.run(`DELETE FROM tal_chat_turns WHERE user_message_id = ?`, turn.user_message_id);
+    });
+  }
+  s.db.run(`DELETE FROM tal_chat_turns WHERE user_message_id NOT IN (SELECT id FROM tal_messages)`);
+  return turns.length;
 }
 
 function aiLimitReached(max: number): AppError {

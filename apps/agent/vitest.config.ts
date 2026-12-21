@@ -29,6 +29,7 @@ export default defineConfig(async () => ({
         bindings: {
           TALORYS_ENV: "development",
           TALORYS_MOCK_AI: "1",
+          TALORYS_LIVE_AI_EVAL: process.env.TALORYS_LIVE_AI_EVAL === "1" ? "1" : "0",
           TALORYS_DEV_ORIGINS: "",
           OWNER_PASSWORD_HASH: await pbkdf2(TEST_PASSWORD),
           SESSION_SECRET: "test-session-secret-0123456789abcdefghijklmnop",

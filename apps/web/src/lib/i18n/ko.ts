@@ -768,6 +768,7 @@ export const ko = {
   "chat.sendMessage": "메시지 보내기",
   "chat.disclaimer": "내 Cloudflare 계정에서 실행됩니다. Talorys도 실수할 수 있으니 중요한 내용은 직접 확인하세요.",
 
+  "approval.executing": "승인됨, 실행 중…",
   "approval.approved": "승인 및 완료됨",
   "approval.cancelled": "거절됨 — 변경된 내용이 없습니다",
   "approval.expired": "만료됨 — 여전히 필요하면 다시 요청하세요",

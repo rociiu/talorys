@@ -576,6 +576,84 @@ export const MIGRATIONS: Migration[] = [
        VALUES (1, max(1, coalesce((SELECT max(revision) + 1 FROM tal_notes), 1)))`,
     ],
   },
+  {
+    version: 18,
+    name: "durable chat tool execution and approval claims",
+    statements: [
+      `ALTER TABLE tal_pending_actions ADD COLUMN claimed_at TEXT`,
+      `ALTER TABLE tal_conversations ADD COLUMN summary_upto_id TEXT`,
+      `CREATE TABLE IF NOT EXISTS tal_chat_tool_runs (
+        user_message_id TEXT NOT NULL REFERENCES tal_messages(id) ON DELETE CASCADE,
+        signature TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        label TEXT NOT NULL,
+        outcome TEXT,
+        PRIMARY KEY (user_message_id, signature)
+      )`,
+      `CREATE TABLE IF NOT EXISTS tal_chat_turns (
+        user_message_id TEXT PRIMARY KEY REFERENCES tal_messages(id) ON DELETE CASCADE,
+        assistant_message_id TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        partial_text TEXT NOT NULL DEFAULT ''
+      )`,
+    ],
+  },
+  {
+    version: 19,
+    name: "durable turn uncertainty, resumable summary cursor, and mcp auth generation",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS tal_chat_turn_uncertainty (
+        user_message_id TEXT PRIMARY KEY REFERENCES tal_messages(id) ON DELETE CASCADE,
+        reason TEXT NOT NULL,
+        tools TEXT NOT NULL DEFAULT '[]',
+        recorded_at TEXT NOT NULL
+      )`,
+      `ALTER TABLE tal_conversations ADD COLUMN summary_upto_offset INTEGER`,
+      `ALTER TABLE tal_mcp_servers ADD COLUMN auth_generation INTEGER NOT NULL DEFAULT 1`,
+    ],
+    after: (db) => {
+      // Conservatively invalidate unclaimed legacy pending MCP approvals created before
+      // authorization-generation binding existed rather than assuming they match the current account.
+      const at = new Date().toISOString();
+      const reason = "This approval predates authorization identity binding. Ask again to get a new approval.";
+      const rows = db.all<{ id: string; conversation_id: string }>(
+        `SELECT id, conversation_id FROM tal_pending_actions WHERE status = 'pending' AND claimed_at IS NULL AND tool LIKE 'mcp_%'`,
+      );
+      for (const row of rows) {
+        db.run(
+          `UPDATE tal_pending_actions SET status = 'failed', error = ?, resolved_at = ? WHERE id = ? AND status = 'pending' AND claimed_at IS NULL`,
+          reason,
+          at,
+          row.id,
+        );
+        const messages = db.all<{ id: string; tools: string }>(
+          `SELECT id, tools FROM tal_messages WHERE conversation_id = ? AND tools LIKE ?`,
+          row.conversation_id,
+          `%${row.id}%`,
+        );
+        for (const m of messages) {
+          try {
+            const parsed = JSON.parse(m.tools);
+            if (!Array.isArray(parsed)) continue;
+            let changed = false;
+            const updated = parsed.map((item: unknown) => {
+              if (item && typeof item === "object" && "approval" in item) {
+                const approval = (item as { approval?: Record<string, unknown> }).approval;
+                if (approval && approval.id === row.id) {
+                  changed = true;
+                  return { ...item, approval: { ...approval, status: "failed", error: reason } };
+                }
+              }
+              return item;
+            });
+            if (changed) db.run(`UPDATE tal_messages SET tools = ? WHERE id = ?`, JSON.stringify(updated), m.id);
+          } catch {
+            // Ignore malformed JSON in legacy messages; decodeTools drops malformed entries on read.
+          }
+        }
+      }
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

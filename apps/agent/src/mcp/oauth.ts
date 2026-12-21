@@ -25,11 +25,31 @@ export interface OAuthRecord {
   state?: string;
   state_expires?: string;
   authorize_url?: string;
+  /** Unique identifier for the currently pending OAuth sign-in attempt. */
+  attempt_id?: string;
+  /** Unique identifier for the OAuth callback attempt currently redeeming a code. */
+  active_attempt_id?: string;
+}
+
+/** Raised when an OAuth provider or callback operates against a superseded authorization generation or attempt. */
+export class StaleOAuthError extends Error {
+  constructor(message = "This OAuth authorization is no longer current.") {
+    super(message);
+    this.name = "StaleOAuthError";
+  }
+}
+
+export interface OAuthSaveOptions {
+  /** Atomically increments the server's non-secret authorization generation marker. */
+  bumpAuthGeneration?: boolean;
+  /** Atomically marks the server as requiring sign-in (used when credentials are invalidated). */
+  markAuthRequired?: boolean;
 }
 
 export interface OAuthStore {
+  readonly generation: number;
   load(): Promise<OAuthRecord>;
-  save(patch: Partial<OAuthRecord>): Promise<void>;
+  save(patch: Partial<OAuthRecord>, opts?: OAuthSaveOptions): Promise<void>;
 }
 
 const randomToken = () => {
@@ -59,6 +79,7 @@ export class TalorysOAuthProvider implements OAuthClientProvider {
     readonly redirectUrl: string,
     private readonly store: OAuthStore,
     private readonly checkAuthorizeUrl: (url: URL) => void,
+    private readonly establishingGrant = false,
   ) {}
 
   get clientMetadata(): OAuthClientMetadata {
@@ -76,7 +97,13 @@ export class TalorysOAuthProvider implements OAuthClientProvider {
 
   async state(): Promise<string> {
     const state = `${this.serverId}.${randomToken()}`;
-    await this.store.save({ state, state_expires: new Date(Date.now() + OAUTH_STATE_TTL_MS).toISOString() });
+    const attempt_id = crypto.randomUUID();
+    await this.store.save({
+      state,
+      state_expires: new Date(Date.now() + OAUTH_STATE_TTL_MS).toISOString(),
+      attempt_id,
+      active_attempt_id: undefined,
+    });
     return state;
   }
 
@@ -95,7 +122,23 @@ export class TalorysOAuthProvider implements OAuthClientProvider {
   }
 
   async saveTokens(tokens: StoredOAuthTokens) {
-    await this.store.save({ tokens });
+    const existing = await this.store.load();
+    const issuerChanged = Boolean(existing.tokens?.issuer && tokens.issuer && existing.tokens.issuer !== tokens.issuer);
+    // Ordinary token refreshes and refresh-token rotations keep the same authorization generation.
+    // Establishing a new grant (callback code redemption, first grant, or issuer change) bumps it.
+    const bumpAuthGeneration = this.establishingGrant || !existing.tokens || issuerChanged;
+    const patch: Partial<OAuthRecord> = this.establishingGrant
+      ? {
+          tokens,
+          verifier: undefined,
+          state: undefined,
+          state_expires: undefined,
+          authorize_url: undefined,
+          attempt_id: undefined,
+          active_attempt_id: undefined,
+        }
+      : { tokens };
+    await this.store.save(patch, bumpAuthGeneration ? { bumpAuthGeneration: true } : undefined);
   }
 
   async redirectToAuthorization(url: URL) {
@@ -127,6 +170,10 @@ export class TalorysOAuthProvider implements OAuthClientProvider {
     if (scope === "all" || scope === "tokens") clear.tokens = undefined;
     if (scope === "all" || scope === "verifier") clear.verifier = undefined;
     if (scope === "all" || scope === "discovery") clear.discovery = undefined;
-    await this.store.save(clear);
+    const bumpAuthGeneration = scope === "all" || scope === "tokens" || scope === "client";
+    await this.store.save(
+      clear,
+      bumpAuthGeneration ? { bumpAuthGeneration: true, markAuthRequired: true } : undefined,
+    );
   }
 }

@@ -767,6 +767,7 @@ export const zhTW = {
   "chat.sendMessage": "傳送訊息",
   "chat.disclaimer": "在你的 Cloudflare 帳戶中執行。Talorys 可能會出錯——重要資訊請務必再次確認。",
 
+  "approval.executing": "已核准，正在執行…",
   "approval.approved": "已核准並完成",
   "approval.cancelled": "已拒絕——未進行任何變更",
   "approval.expired": "已過期——如果仍需執行，請重新提出請求",

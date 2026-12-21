@@ -7,6 +7,7 @@ export const PROPOSE_TASK_PLAN = "propose_task_plan";
 export const planTools = [
   defineTool({
     name: PROPOSE_TASK_PLAN,
+    atomic: true,
     description:
       "Propose a plan of 2-15 tasks (usually 3-8) when the owner asks to plan, break down or organize a multi-step goal. " +
       "Creates nothing: the owner reviews, edits and confirms the plan in the app. For a single task use create_task instead.",

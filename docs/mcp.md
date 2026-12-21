@@ -74,11 +74,14 @@ conversation.
   connection the host name is resolved over DNS-over-HTTPS, and a name that
   points to a private address is refused. Requests can only go to the
   configured origin, and redirects are never followed.
-- **Approvals.** An approval is bound to the exact arguments and to the tool's
-  permission state when it was proposed: if the tool is turned off or set to
-  run without asking, the server is turned off or removed, its token changes, or
-  the tool's definition changes, the approval fails and nothing is sent. Each
-  approval runs at most once.
+- **Approvals.** An approval is bound to the exact arguments, the tool's
+  permission state, and the server's authorization identity (`auth_generation`)
+  when it was proposed: if the tool is turned off or set to run without asking,
+  the server is turned off or removed, its bearer token changes, its OAuth
+  connection is reauthorized or cleared, or the tool's definition changes, the
+  approval fails and nothing is sent. Ordinary OAuth access-token refreshes and
+  refresh-token rotations keep the same `auth_generation`, so pending approvals
+  continue to work within the same sign-in grant. Each approval runs at most once.
 - **Changed tools.** When a server changes a tool's description, inputs or
   labels, Talorys stops using it until you turn it on again. Tools the server
   stops listing are marked as no longer offered.
@@ -199,8 +202,14 @@ How it is kept safe:
 - **The authorization server** must pass the same checks as an MCP endpoint:
   public `https://` host, no private addresses (also checked in DNS), no
   redirects.
-- Changing the server's URL to another origin, or switching it to another
-  authentication method, deletes the stored sign-in.
+- Changing the server's URL to another origin, switching it to another
+  authentication method, clearing credentials, or completing a new OAuth sign-in
+  increments the server's non-secret `auth_generation` marker atomically via
+  SQLite compare-and-swap and detaches older cached sessions without blocking
+  new connections, invalidating any previously proposed approvals, captured tool
+  permissions, stale OAuth providers, or superseded callbacks from the old
+  authorization. Ordinary access-token refresh and refresh-token rotation within
+  the same grant do not change `auth_generation`.
 
 The callback works the same for the Pages deployment and the one-Worker
 deployment: it is an ordinary page of the app, and its request goes through the

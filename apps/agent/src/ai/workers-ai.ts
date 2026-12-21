@@ -1,8 +1,63 @@
-import { generateText, streamText, type ToolSet } from "ai";
+import { generateText, streamText, type ModelMessage, type ToolSet } from "ai";
 import { createWorkersAI } from "workers-ai-provider";
 import type { AgentEvent, AIProvider, GenerateRequest, ToolRequest } from "./provider";
-import { classifyAiError, withUsage } from "./provider";
+import { classifyAiError, estimateContextTokens, withUsage } from "./provider";
 import { meteredBinding, stepUsage, type StepMeter } from "./workers-ai-usage";
+import { serializeProviderTool, type SerializedProviderTool } from "../agent/context-budget";
+
+/** Only remove whole historical exchanges. Preserve the current user message and all tool call/result pairs. */
+export function fitStepMessages(
+  system: string,
+  messages: ModelMessage[],
+  maxContextTokens: number,
+  serializedTools: readonly SerializedProviderTool[] = [],
+): ModelMessage[] {
+  const estimate = (candidate: ModelMessage[]) => {
+    const payload =
+      serializedTools.length > 0
+        ? { messages: [{ role: "system", content: system }, ...candidate], tools: serializedTools }
+        : { messages: [{ role: "system", content: system }, ...candidate] };
+    return estimateContextTokens(JSON.stringify(payload));
+  };
+  let recent = messages;
+  const latestUser = messages.findLastIndex((message) => message.role === "user");
+  let start = 0;
+  while (start < latestUser && estimate(recent) > maxContextTokens) {
+    const next = messages.findIndex((message, index) => index > start && message.role === "user");
+    if (next < 0 || next > latestUser) break;
+    start = next;
+    recent = messages.slice(start);
+  }
+  return recent;
+}
+
+/**
+ * Computes the next model-step message window and tool availability within `maxContextTokens`.
+ * Drops whole older exchanges first, then drops tool schemas to reserve room for a final answer,
+ * while always preserving the latest user message and complete tool call/result pairs.
+ */
+export function prepareStepBudget(
+  system: string,
+  messages: ModelMessage[],
+  serializedTools: readonly SerializedProviderTool[],
+  maxContextTokens: number,
+  finalStep: boolean,
+): { messages: ModelMessage[]; toolChoice?: "none"; activeTools?: [] } {
+  if (!finalStep) {
+    const withTools = fitStepMessages(system, messages, maxContextTokens, serializedTools);
+    const total = estimateContextTokens(
+      JSON.stringify({ messages: [{ role: "system", content: system }, ...withTools], tools: serializedTools }),
+    );
+    if (total <= maxContextTokens) return { messages: withTools };
+  }
+  // Tool results can consume the remaining input budget. Use that room for a final
+  // response instead of resending schemas. The binding still checks the actual input.
+  return {
+    toolChoice: "none",
+    activeTools: [],
+    messages: fitStepMessages(system, messages, maxContextTokens),
+  };
+}
 
 /**
  * Cloudflare Workers AI through the AI SDK's official Workers AI provider.
@@ -17,8 +72,8 @@ export class CloudflareWorkersAIProvider implements AIProvider {
     readonly model: string,
   ) {}
 
-  private createModel(steps: StepMeter[]) {
-    const workersai = createWorkersAI({ binding: meteredBinding(this.binding, steps) });
+  private createModel(steps: StepMeter[], maxContextTokens?: number) {
+    const workersai = createWorkersAI({ binding: meteredBinding(this.binding, steps, maxContextTokens) });
     return workersai(this.model as Parameters<typeof workersai>[0], {
       chat_template_kwargs: { enable_thinking: false },
     });
@@ -28,7 +83,7 @@ export class CloudflareWorkersAIProvider implements AIProvider {
     const steps: StepMeter[] = [];
     try {
       const result = await generateText({
-        model: this.createModel(steps),
+        model: this.createModel(steps, req.maxContextTokens),
         instructions: req.system,
         messages: req.messages,
         maxOutputTokens: req.maxOutputTokens,
@@ -61,12 +116,13 @@ export class CloudflareWorkersAIProvider implements AIProvider {
       } as ToolSet[string];
     }
     const hasTools = req.tools.length > 0;
+    const serializedTools = req.maxContextTokens === undefined ? [] : req.tools.map(serializeProviderTool);
     let streamError: unknown = null;
     const steps: StepMeter[] = [];
     let stepIndex = 0;
     let stepOutputChars = 0;
     const result = streamText({
-      model: this.createModel(steps),
+      model: this.createModel(steps, req.maxContextTokens),
       instructions: req.system,
       messages: req.messages,
       maxOutputTokens: req.maxOutputTokens,
@@ -81,8 +137,11 @@ export class CloudflareWorkersAIProvider implements AIProvider {
             stopWhen: ({ steps }: { steps: unknown[] }) =>
               steps.length >= req.maxIterations || (req.reserveNextStep ? !req.reserveNextStep() : false),
             // On the last allowed step, or once the tool budget is spent, force a plain-text answer.
-            prepareStep: ({ stepNumber }: { stepNumber: number }) =>
-              stepNumber >= req.maxIterations - 1 || req.toolBudgetExhausted() ? { toolChoice: "none" as const } : {},
+            prepareStep: ({ stepNumber, messages }: { stepNumber: number; messages: ModelMessage[] }) => {
+              const final = stepNumber >= req.maxIterations - 1 || req.toolBudgetExhausted();
+              if (req.maxContextTokens === undefined) return final ? { toolChoice: "none" as const } : {};
+              return prepareStepBudget(req.system, messages, serializedTools, req.maxContextTokens, final);
+            },
           }
         : {}),
       onError: ({ error }: { error: unknown }) => {

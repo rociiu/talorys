@@ -63,7 +63,7 @@ export class AutomationService {
     return this.repo.get(id);
   }
 
-  async create(input: { name: string; kind: AutomationKind; message: string; schedule: ScheduleSpec; enabled: boolean }): Promise<Automation> {
+  validateCreate(input: { kind: AutomationKind; message: string; schedule: ScheduleSpec }): { schedule: ScheduleSpec; first: Date } {
     const schedule = scheduleSpecSchema.parse(input.schedule);
     if ((input.kind === "reminder" || input.kind === "agent_prompt") && !input.message.trim()) {
       throw new ValidationError(
@@ -74,6 +74,11 @@ export class AutomationService {
     }
     const first = computeNextRun(schedule, this.tz(), new Date());
     if (!first) throw new ValidationError("That time is in the past. Choose a future time.", undefined, "SCHEDULE_TIME_IN_PAST");
+    return { schedule, first };
+  }
+
+  async create(input: { name: string; kind: AutomationKind; message: string; schedule: ScheduleSpec; enabled: boolean }): Promise<Automation> {
+    const { schedule, first } = this.validateCreate(input);
     const automation = this.repo.create({ ...input, schedule });
     this.activity.record("automation.created", `Created automation “${automation.name}”`);
     return automation.enabled ? this.replace(automation, first) : automation;

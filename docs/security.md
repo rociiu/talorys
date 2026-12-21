@@ -68,10 +68,17 @@ leaves out the exact version and schema. The agent instance name is fixed server
   `cancel_automation`, `replace_note_content`) never run during the agent's turn.
   They only create a proposal; the owner approves or declines it with a button
   (an authenticated, CSRF-protected request), and each proposal runs at most once.
-  A proposed note rewrite shows the new text in full on its card.
+  Approval claims are recorded before execution and become successful only after
+  the action completes. The local target check and mutation are synchronous, and
+  synchronous local SQLite writes commit with their approval status. An interrupted external
+  approval has an uncertain outcome and requires checking the service before a
+  new attempt. A proposed note rewrite shows the new text in full on its card.
 - A proposal is bound to the item as it was shown: if the item changes before the
   owner approves (an edit, another tab, a backup import), approval fails and
-  nothing is done.
+  nothing is done. External calls recheck the current reviewed schema, destination,
+  authorization identity (`auth_generation`), and approval policy immediately
+  before dispatch, including after session acquisition and before retrying a stale
+  session.
 - Task plans (`propose_task_plan`) only store a draft. Tasks are created by the
   owner's authenticated confirm request, which is bound to the draft's
   conversation and revision, re-validates the final plan on the server, and
@@ -81,6 +88,15 @@ leaves out the exact version and schema. The agent instance name is fixed server
   appends to it, and `update_memory` saves the new wording as a new memory while
   the old one is kept as a past fact.
 - Scheduled AI runs get read-only tools plus `notify_owner`.
+- Chat retries reuse durable results of completed mutations and never repeat an
+  uncertain write automatically. Legacy interrupted replies without execution
+  receipts record a durable turn-level uncertainty marker atomically before
+  replacing the reply, preventing duplicate mutations across retries and restarts
+  until the owner sends a fresh message. External services that do not offer
+  idempotency keys cannot provide strict exactly-once execution; ambiguous
+  failures are surfaced as uncertain rather than retried automatically. Imported
+  messages carry their provenance as historical data when supplied to the model
+  and across resumable summarization chunks.
 - Per-request limits: tool calls, per-tool caps, duplicate-call detection,
   reasoning steps, output and context tokens; daily caps on AI requests and
   scheduled AI runs. Every model call (each tool-loop step and each history
@@ -207,10 +223,24 @@ Optional. Full details: [Remote MCP servers](mcp.md#security-model).
   sent only to the configured origin, and never returned, logged, sent to the
   model or exported.
 - OAuth uses the authorization code flow with PKCE as a public client. The
-  state is random, server-bound, single use and expires in 10 minutes; the
-  callback is finished by an app page that posts it with the owner's session
-  and CSRF header. Authorization servers must pass the same endpoint checks as
-  MCP servers, and the access token is never sent to them.
+  state is random, server-bound, single use (consumed atomically via SQLite
+  compare-and-swap on the encrypted credential and `auth_generation`), and
+  expires in 10 minutes; the callback is finished by an app page that posts it
+  with the owner's session and CSRF header. Authorization servers must pass the
+  same endpoint checks as MCP servers, and the access token is never sent to
+  them. Each server carries a non-secret `auth_generation` counter that
+  increments atomically on new OAuth grants, reauthorization, credential
+  invalidation/clearing/replacement, or auth configuration changes while staying
+  stable across ordinary access-token refreshes and refresh-token rotations.
+  Every OAuth provider instance is bound to its `auth_generation` (and callback
+  attempt id) and writes credentials only via SQLite compare-and-swap
+  (`WHERE id = ? AND auth_type = 'oauth' AND auth_generation = ? AND credential IS ?`),
+  preventing stale providers, superseded callbacks, or concurrent writes from
+  overwriting newer credentials or lost updates. Cached MCP sessions are fenced
+  by generation so stale session establishment or cleanup cannot replace or
+  close a newer valid session; approvals and captured MCP tool permissions bind
+  to `auth_generation` so an approval from one OAuth account can never execute
+  under another.
 - Endpoints must be public `https://` hosts. Private, loopback, link-local,
   metadata and reserved addresses are refused, both as literals and as DNS
   answers (checked over DNS-over-HTTPS before each new connection). Redirects

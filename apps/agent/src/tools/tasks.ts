@@ -44,6 +44,7 @@ export function presentTask(t: Task, tz: string) {
 export const taskTools = [
   defineTool({
     name: "create_task",
+    atomic: true,
     description: "Create a task for the owner. Use for to-dos and action items.",
     permission: "write",
     maxCallsPerTurn: 5,
@@ -95,6 +96,7 @@ export const taskTools = [
   }),
   defineTool({
     name: "update_task",
+    atomic: true,
     description: "Update a task's title, description, status, priority, due date or project.",
     permission: "write",
     maxCallsPerTurn: 5,
@@ -123,6 +125,7 @@ export const taskTools = [
   }),
   defineTool({
     name: "complete_task",
+    atomic: true,
     description: "Mark a task as done.",
     permission: "write",
     maxCallsPerTurn: 10,
@@ -137,6 +140,7 @@ export const taskTools = [
   }),
   defineTool({
     name: "delete_task",
+    atomic: true,
     description: "Propose permanently deleting a task. The owner must approve it in the app before anything is deleted.",
     permission: "destructive",
     maxCallsPerTurn: 3,

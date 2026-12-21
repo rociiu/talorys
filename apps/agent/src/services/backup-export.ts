@@ -22,7 +22,7 @@ function collections({ db }: Services) {
   return {
     projects: rows(`SELECT * FROM tal_projects ORDER BY created_at`),
     conversations: rows(`SELECT id, title, summary, summary_upto, created_at, updated_at FROM tal_conversations ORDER BY created_at`),
-    messages: rows(`SELECT id, conversation_id, role, content, tools, status, error, created_at FROM tal_messages ORDER BY created_at`),
+    messages: rows(`SELECT id, conversation_id, role, content, tools, status, error, created_at FROM tal_messages ORDER BY created_at ASC, rowid ASC`),
     // Walk backwards from current facts. LEFT JOIN also retains orphaned rows.
     memories: rows(`WITH RECURSIVE chain(id, depth) AS (
       SELECT id, 0 FROM tal_memories WHERE superseded_by IS NULL

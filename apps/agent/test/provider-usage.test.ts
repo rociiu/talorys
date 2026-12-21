@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CloudflareWorkersAIProvider } from "../src/ai/workers-ai";
-import { estimateTokens, type AgentEvent, type GenerateRequest, type ToolRequest, type Usage, usageOfFailure } from "../src/ai/provider";
+import { estimateContextTokens, estimateTokens, type AgentEvent, type GenerateRequest, type ToolRequest, type Usage, usageOfFailure } from "../src/ai/provider";
 import { AgentRunner } from "../src/agent/runner";
 import { inAgent } from "./helpers";
 import { MockAIProvider } from "../src/ai/mock";
@@ -47,6 +47,38 @@ const toolStep = [
   { choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "lookup", arguments: '{"query":"hello"}' } }] } }] },
   { choices: [{ delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 20, completion_tokens: 6 } },
 ];
+
+describe("provider input budget", () => {
+  it("drops older exchanges before a later step and preserves tool results and the latest user message", async () => {
+    const inputs: Record<string, unknown>[] = [];
+    const provider = new CloudflareWorkersAIProvider(binding(async input => {
+      inputs.push(input);
+      return sse(inputs.length === 1 ? toolStep : [{ response: "done", usage: { prompt_tokens: 1, completion_tokens: 1 } }]);
+    }), model);
+    const req = toolRequest();
+    req.maxContextTokens = 600;
+    req.messages = [{role:"user",content:`OLD ${"x".repeat(1000)}`},{role:"assistant",content:"Earlier reply"},{role:"user",content:"Latest question"}];
+    req.tools[0]!.execute = async () => ({result:`RESULT ${"y".repeat(900)}`});
+    const events = await collect(provider.generateWithTools(req));
+    expect(events.some(event => event.type === "text" && event.delta === "done")).toBe(true);
+    expect(inputs).toHaveLength(2);
+    expect(JSON.stringify(inputs[0]!.messages)).toContain("OLD");
+    expect(JSON.stringify(inputs[1]!.messages)).not.toContain("OLD");
+    expect(JSON.stringify(inputs[1]!.messages)).toContain("Latest question");
+    expect(JSON.stringify(inputs[1]!.messages)).toContain("RESULT");
+    expect(inputs.every(input => estimateContextTokens(JSON.stringify({messages: input.messages,tools:input.tools})) <= req.maxContextTokens!)).toBe(true);
+  });
+
+  it("refuses another invocation when even the latest tool result cannot fit", async () => {
+    let calls = 0;
+    const provider = new CloudflareWorkersAIProvider(binding(async () => { calls++; return sse(toolStep); }), model);
+    const req = toolRequest();
+    req.maxContextTokens = 300;
+    req.tools[0]!.execute = async () => ({result:"x".repeat(3000)});
+    await expect(collect(provider.generateWithTools(req))).rejects.toThrow(/context limit/);
+    expect(calls).toBe(1);
+  });
+});
 
 describe("provider token provenance", () => {
   it("retains provider counts, cached input, and genuine reported zeroes", async () => {

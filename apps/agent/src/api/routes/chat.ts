@@ -22,7 +22,7 @@ chatRoutes.post("/conversations", async (c) => {
 chatRoutes.get("/conversations/:id", (c) => {
   const s = c.env.agent.services;
   const conversation = s.conversations.require(c.req.param("id"));
-  const { summary: _s, summary_upto: _u, ...rest } = conversation;
+  const { summary: _s, summary_upto: _u, summary_upto_id: _i, summary_upto_offset: _o, ...rest } = conversation;
   return c.json({
     conversation: rest,
     messages: s.taskPlans.withCurrentState(s.pendingActions.withCurrentStatus(s.conversations.messages(conversation.id))),
@@ -32,7 +32,7 @@ chatRoutes.get("/conversations/:id", (c) => {
 
 chatRoutes.patch("/conversations/:id", async (c) => {
   const { title } = await body(c, conversationUpdateSchema);
-  const { summary: _s, summary_upto: _u, ...rest } = c.env.agent.services.conversations.rename(c.req.param("id"), title);
+  const { summary: _s, summary_upto: _u, summary_upto_id: _i, summary_upto_offset: _o, ...rest } = c.env.agent.services.conversations.rename(c.req.param("id"), title);
   return c.json({ conversation: rest });
 });
 
@@ -68,6 +68,11 @@ chatRoutes.post("/chat", async (c) => {
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
   let clientGone = false;
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
+  void writer.closed.catch(() => {
+    clientGone = true;
+    controller.abort();
+  });
 
   const send = async (event: ChatStreamEvent) => {
     if (clientGone) return;
@@ -88,9 +93,9 @@ chatRoutes.post("/chat", async (c) => {
         conversationId: input.conversation_id,
         message: input.message,
         retry: input.retry,
-        signal: controller.signal,
+        signal,
       })) {
-        if (event.type === "start") {
+        if (event.type === "start" || event.type === "title") {
           conversationId = event.conversation_id;
           agent.activeRuns.set(conversationId, controller);
         }
@@ -109,8 +114,8 @@ chatRoutes.post("/chat", async (c) => {
       }
     }
   };
-  // The Durable Object stays alive while the response stream is open.
-  void run();
+  // Finish durable bookkeeping even when the browser closes the stream.
+  agent.keepChatAlive(run());
 
   return new Response(readable, {
     headers: {

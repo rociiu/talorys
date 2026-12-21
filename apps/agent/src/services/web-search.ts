@@ -257,9 +257,13 @@ export class WebSearchService {
   }
 
   /** Searches with the provider that is active now. Logs the provider and outcome, never the query. */
-  async search(query: string, signal?: AbortSignal): Promise<{ provider: WebSearchProvider; results: WebSearchResult[] }> {
+  async search(query: string, signal?: AbortSignal, expected?: ActiveWebSearch): Promise<{ provider: WebSearchProvider; results: WebSearchResult[] }> {
     const active = this.active();
     if (!active) throw new ToolError("Web search is turned off.");
+    if (expected && (active.provider !== expected.provider || active.policy !== expected.policy)) {
+      throw new ToolError("Web search settings changed. Ask again to use the current settings.");
+    }
+    signal?.throwIfAborted();
     const { provider } = active;
     const name = WEB_SEARCH_PROVIDER_NAMES[provider];
     const key = this.key(provider);
