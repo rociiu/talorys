@@ -12,6 +12,12 @@ export const DO_MIGRATIONS = [{ tag: "v1", new_sqlite_classes: ["TalorysAgent"] 
 
 export const DO_BINDING = "TalorysAgent";
 export const SERVICE_BINDING = "AGENT";
+export const FILES_R2_BINDING = "FILES";
+
+export function filesBucketName(installationId: string): string {
+  if (!/^[a-z][a-z0-9]{3,15}$/.test(installationId)) throw new Error(`Invalid installation id: ${installationId}`);
+  return `talorys-${installationId}-files`;
+}
 
 export interface ResourceNames {
   installationId: string;
@@ -48,6 +54,8 @@ export interface AgentConfigInput {
   main?: string;
   /** Emits TALORYS_SEMANTIC_DEFAULT "on" so the agent seeds semantic recall once on first boot. */
   semanticDefault?: boolean;
+  /** When set, emits the optional private R2 Standard binding `FILES` on the agent Worker only. */
+  filesBucketName?: string;
 }
 
 /** wrangler.jsonc for the private agent Worker. */
@@ -63,6 +71,9 @@ export function generateAgentConfig(input: AgentConfigInput): Record<string, unk
     preview_urls: false,
     ai: { binding: "AI" },
     durable_objects: { bindings: [{ name: DO_BINDING, class_name: "TalorysAgent" }] },
+    ...(input.filesBucketName
+      ? { r2_buckets: [{ binding: FILES_R2_BINDING, bucket_name: input.filesBucketName }] }
+      : {}),
     migrations: DO_MIGRATIONS,
     vars: {
       TALORYS_INSTALLATION_ID: input.installationId,

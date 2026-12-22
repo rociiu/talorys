@@ -1,9 +1,12 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { getZonedParts, TASK_PRIORITIES, type Task, type TaskPriority, zonedTimeToUtc } from "@talorys/shared";
-import { ArrowUpRight, Trash2 } from "lucide-react";
+import { ArrowUpRight, Paperclip, Trash2 } from "lucide-react";
 import { Button, ConfirmDialog, Dialog, Input, Label, Select, Textarea } from "./ui";
 import { taskDataKeys, useApiMutation, useProjects } from "../hooks/queries";
+import { fileKeys, useEntityFiles, useFileCapability } from "../hooks/files";
+import { FileAttachmentList } from "./files/FileAttachmentList";
+import { FilePicker, type PickedFileRef } from "./files/FilePicker";
 import { api } from "../lib/api";
 import { toLocalInput } from "../lib/utils";
 import { type MessageKey, useI18n } from "../lib/i18n";
@@ -32,6 +35,9 @@ function localPreset(tz: string, daysOffset: number, hour: number, minute: numbe
 export function TaskEditor({ task, onClose, tz }: { task: Task | null; onClose: () => void; tz: string }) {
   const { t } = useI18n();
   const projects = useProjects();
+  const fileCap = useFileCapability();
+  const taskFiles = useEntityFiles("task", task?.id ?? null, !!task && !!fileCap.data?.configured);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [form, setForm] = useState({ title: "", description: "", priority: "medium" as TaskPriority, status: "todo" as Task["status"], due: "", project_id: "" });
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [lastId, setLastId] = useState<string | null>(null);
@@ -74,6 +80,27 @@ export function TaskEditor({ task, onClose, tz }: { task: Task | null; onClose: 
       close();
     },
   });
+  const attachFiles = useApiMutation(
+    async (picked: PickedFileRef[]) => {
+      for (const f of picked) {
+        await api(`/tasks/${encodeURIComponent(task!.id)}/files`, {
+          method: "POST",
+          body: { file_id: f.file_id, version_id: null },
+        });
+      }
+    },
+    {
+      invalidate: [fileKeys.entityFiles("task", task?.id ?? ""), fileKeys.all],
+      success: t("files.attached"),
+    },
+  );
+  const unlinkFile = useApiMutation(
+    (linkId: string) => api(`/tasks/${encodeURIComponent(task!.id)}/files/${encodeURIComponent(linkId)}`, { method: "DELETE" }),
+    {
+      invalidate: [fileKeys.entityFiles("task", task?.id ?? ""), fileKeys.all],
+      success: t("files.unlinked"),
+    },
+  );
 
   return (
     <>
@@ -151,8 +178,31 @@ export function TaskEditor({ task, onClose, tz }: { task: Task | null; onClose: 
               )}
             </div>
           </div>
+          {fileCap.data?.configured && task && (
+            <div className="space-y-2 border-t border-border pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <Label>{t("files.attachmentsLabel")}</Label>
+                <Button size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
+                  <Paperclip className="h-3.5 w-3.5" />
+                  {t("files.attachFile")}
+                </Button>
+              </div>
+              <FileAttachmentList
+                links={taskFiles.data ?? []}
+                onUnlink={(linkId) => unlinkFile.mutate(linkId)}
+                unlinkingId={unlinkFile.isPending ? (unlinkFile.variables ?? null) : null}
+                compact
+              />
+            </div>
+          )}
         </form>
       </Dialog>
+      <FilePicker
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        alreadySelectedIds={(taskFiles.data ?? []).map((l) => l.file_id).filter((x): x is string => Boolean(x))}
+        onConfirm={(picked) => attachFiles.mutate(picked)}
+      />
       <ConfirmDialog
         open={confirmDelete}
         title={t("tasks.deleteTitle")}

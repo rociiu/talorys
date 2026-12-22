@@ -11,7 +11,9 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 export const securityHeaders: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next();
-  c.res.headers.set("cache-control", "no-store");
+  if (!c.res.headers.get("cache-control")?.toLowerCase().includes("no-store")) {
+    c.res.headers.set("cache-control", "no-store");
+  }
   c.res.headers.set("x-content-type-options", "nosniff");
   c.res.headers.set("referrer-policy", "same-origin");
 };

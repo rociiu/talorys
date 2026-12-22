@@ -296,6 +296,17 @@ Optional external webhook ingestion. Full details: [Event Ingestion Pipeline](ev
   index) and cannot be replayed; imported action runs may only attach to imported
   events (`is_imported = 1`) and use namespaced `import:` idempotency keys.
 
+## Files (optional R2 storage)
+
+Optional private file storage backed by Cloudflare R2 Standard. Full details: [Files](files.md).
+
+- **Owner session only**: every `/api/files/*`, `/api/folders/*`, and `/api/{tasks,projects,notes}/:id/files*` route requires a valid owner cookie session plus CSRF (`x-talorys-request: 1`) and `Origin` checks. Personal access tokens (`tal_`) and external webhook sources are explicitly refused (`403`).
+- **Private bucket & prefix isolation**: the `FILES` binding lives only on the private agent Worker (never Pages), with no public bucket access or presigned URLs. All keys are server-generated UUID paths under `talorys/<installation_id>/` and validated before every storage call; reconciliation never deletes keys outside that prefix.
+- **MIME sniffing & safe delivery**: magic bytes over the first 4 KiB determine the detected type. Executable and markup types (HTML, SVG, scripts, archives) are never rendered inline and are always served as `application/octet-stream` with `Content-Disposition: attachment` (RFC 5987 sanitized), `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`.
+- **Zero browser persistence**: file binaries are never stored in `localStorage`, `IndexedDB`, or `/sw.js`; temporary `blob:` URLs are revoked on close/unmount/sign-out.
+- **Document Q&A prompt-injection & exfiltration controls**: on chat turns with attached or project-scoped documents, outbound tools (`web_search`, `mcp_*`) and `autoMemory` are automatically disabled; excerpts are framed as untrusted data; citations are validated strictly against supplied excerpts; retries remain pinned to the originally persisted version without substituting newer or trashed files; read-only file tools are chat-only (never scheduled) and never expose object keys.
+- **Backups & purge safety**: standard workspace JSON exports contain metadata only (never binary bytes or R2 keys) and untrusted imports ignore `settings.files` overrides. Complete file backups verify exact sizes and SHA-256 checksums on restore, generate fresh target keys, and pin exported versions against concurrent purge. Permanent purge requires explicit confirmation, revision, and live link count verification, and anonymizes historical chat references so purged filenames are not retained.
+
 ## Reporting
 
 Please report vulnerabilities privately via GitHub Security Advisories.

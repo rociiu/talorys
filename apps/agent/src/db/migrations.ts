@@ -654,6 +654,331 @@ export const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    version: 20,
+    name: "files library, immutable versions, uploads, typed links, extraction index and jobs",
+    statements: [
+      // Monotonic revision sequence shared across files & folders to prevent ABA revision reuse.
+      `CREATE TABLE IF NOT EXISTS tal_file_revision_seq (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        next_revision INTEGER NOT NULL CHECK (next_revision >= 1)
+      )`,
+      `INSERT OR IGNORE INTO tal_file_revision_seq (id, next_revision) VALUES (1, 1)`,
+
+      // Virtual folder hierarchy (root represented by parent_id IS NULL).
+      `CREATE TABLE IF NOT EXISTS tal_folders (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT REFERENCES tal_folders(id) ON DELETE RESTRICT,
+        name TEXT NOT NULL,
+        name_key TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS tal_folders_parent_name ON tal_folders(coalesce(parent_id, ''), name_key)`,
+      `CREATE INDEX IF NOT EXISTS tal_folders_parent ON tal_folders(parent_id, name_key)`,
+
+      // Logical file entities; only completed uploads produce active visible files.
+      `CREATE TABLE IF NOT EXISTS tal_files (
+        id TEXT PRIMARY KEY,
+        folder_id TEXT REFERENCES tal_folders(id) ON DELETE SET NULL,
+        name TEXT NOT NULL,
+        name_key TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        favorite INTEGER NOT NULL DEFAULT 0,
+        current_version_id TEXT,
+        state TEXT NOT NULL CHECK (state IN ('active','trashed','purging','missing')),
+        revision INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        trashed_at TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_files_folder_state ON tal_files(folder_id, state, updated_at DESC, id DESC)`,
+      `CREATE INDEX IF NOT EXISTS tal_files_state_updated ON tal_files(state, updated_at DESC, id DESC)`,
+      `CREATE INDEX IF NOT EXISTS tal_files_state_name ON tal_files(state, name_key ASC, id ASC)`,
+      `CREATE INDEX IF NOT EXISTS tal_files_state_fav ON tal_files(state, favorite, updated_at DESC, id DESC)`,
+
+      // Immutable binary versions. Never overwritten; replacements create a new version row.
+      `CREATE TABLE IF NOT EXISTS tal_file_versions (
+        id TEXT PRIMARY KEY,
+        file_id TEXT NOT NULL REFERENCES tal_files(id) ON DELETE CASCADE,
+        version_number INTEGER NOT NULL CHECK (version_number >= 1),
+        object_key TEXT NOT NULL UNIQUE,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes >= 1),
+        declared_mime TEXT NOT NULL,
+        detected_mime TEXT NOT NULL,
+        etag TEXT,
+        sha256 TEXT,
+        state TEXT NOT NULL CHECK (state IN ('ready','missing','purging')),
+        created_at TEXT NOT NULL,
+        UNIQUE (file_id, id),
+        UNIQUE (file_id, version_number)
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_versions_file ON tal_file_versions(file_id, version_number DESC)`,
+      `CREATE INDEX IF NOT EXISTS tal_file_versions_state ON tal_file_versions(state)`,
+
+      // Durable upload reservations & idempotency ledger.
+      `CREATE TABLE IF NOT EXISTS tal_file_uploads (
+        id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        fingerprint TEXT NOT NULL,
+        target_file_id TEXT NOT NULL,
+        version_id TEXT NOT NULL,
+        replace_file_id TEXT,
+        expected_file_revision INTEGER,
+        expected_size_bytes INTEGER NOT NULL CHECK (expected_size_bytes >= 1),
+        declared_mime TEXT NOT NULL,
+        original_name TEXT NOT NULL,
+        folder_id TEXT,
+        description TEXT NOT NULL DEFAULT '',
+        request_extraction INTEGER NOT NULL DEFAULT 0,
+        acknowledged_ai_processing INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL CHECK (state IN ('reserved','receiving','stored','completed','cancelled','expired','failed')),
+        current_attempt_id TEXT,
+        reservation_bytes INTEGER NOT NULL DEFAULT 0,
+        committed_file_id TEXT,
+        committed_version_id TEXT,
+        error_code TEXT,
+        error_message TEXT,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_uploads_state_exp ON tal_file_uploads(state, expires_at)`,
+
+      // Distinct physical R2 attempt keys per transfer attempt with monotonic claim generation fencing.
+      `CREATE TABLE IF NOT EXISTS tal_file_upload_attempts (
+        id TEXT PRIMARY KEY,
+        upload_id TEXT NOT NULL REFERENCES tal_file_uploads(id) ON DELETE CASCADE,
+        object_key TEXT NOT NULL UNIQUE,
+        claim_generation INTEGER NOT NULL CHECK (claim_generation >= 1),
+        state TEXT NOT NULL CHECK (state IN ('receiving','stored','committed','failed','cancelled','expired')),
+        reserved_bytes INTEGER NOT NULL DEFAULT 0,
+        observed_bytes INTEGER,
+        etag TEXT,
+        sha256 TEXT,
+        detected_mime TEXT,
+        lease_expires_at TEXT NOT NULL,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (upload_id, claim_generation)
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_upload_attempts_upload ON tal_file_upload_attempts(upload_id, claim_generation DESC)`,
+
+      // Durable background jobs (extraction, purge, upload cleanup, trash expiration, reconciliation).
+      `CREATE TABLE IF NOT EXISTS tal_file_jobs (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('extract','purge_file','cleanup_upload','reconcile','expire_trash')),
+        target_id TEXT NOT NULL,
+        version_id TEXT,
+        generation INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL CHECK (status IN ('queued','running','retry_scheduled','completed','failed','cancelled')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 5,
+        next_attempt_at TEXT NOT NULL,
+        lease_owner TEXT,
+        lease_expires_at TEXT,
+        payload TEXT NOT NULL DEFAULT '{}',
+        result TEXT,
+        error_code TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS tal_file_jobs_active_uniq ON tal_file_jobs(kind, target_id, generation) WHERE status IN ('queued','running','retry_scheduled')`,
+      `CREATE INDEX IF NOT EXISTS tal_file_jobs_due ON tal_file_jobs(status, next_attempt_at ASC, created_at ASC)`,
+      `CREATE INDEX IF NOT EXISTS tal_file_jobs_lease ON tal_file_jobs(status, lease_expires_at)`,
+
+      // Derived R2 objects (canonical extracted Markdown) tracked for quota & cleanup.
+      `CREATE TABLE IF NOT EXISTS tal_file_derivatives (
+        id TEXT PRIMARY KEY,
+        version_id TEXT NOT NULL REFERENCES tal_file_versions(id) ON DELETE CASCADE,
+        generation INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('extracted_markdown')),
+        object_key TEXT NOT NULL UNIQUE,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL CHECK (state IN ('staging','active','purging','deleted')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_derivatives_ver ON tal_file_derivatives(version_id, generation)`,
+
+      // Per-version extraction state & active published generation.
+      `CREATE TABLE IF NOT EXISTS tal_file_documents (
+        version_id TEXT PRIMARY KEY REFERENCES tal_file_versions(id) ON DELETE CASCADE,
+        active_generation INTEGER NOT NULL DEFAULT 0,
+        pending_generation INTEGER,
+        converter TEXT,
+        status TEXT NOT NULL CHECK (status IN ('not_processed','queued','processing','ready','ready_partial','failed','unsupported','unavailable','cancelled')),
+        source_digest TEXT,
+        truncated INTEGER NOT NULL DEFAULT 0,
+        truncation_reason TEXT,
+        diagnostic TEXT,
+        indexed_bytes INTEGER NOT NULL DEFAULT 0,
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        processed_at TEXT,
+        updated_at TEXT NOT NULL
+      )`,
+
+      // Bounded chunks per extracted version generation. Only published = 1 rows enter FTS5.
+      `CREATE TABLE IF NOT EXISTS tal_file_chunks (
+        id TEXT PRIMARY KEY,
+        version_id TEXT NOT NULL REFERENCES tal_file_versions(id) ON DELETE CASCADE,
+        generation INTEGER NOT NULL,
+        ordinal INTEGER NOT NULL,
+        heading TEXT,
+        page_locator TEXT,
+        text TEXT NOT NULL,
+        byte_length INTEGER NOT NULL,
+        published INTEGER NOT NULL DEFAULT 0
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_chunks_ver_gen ON tal_file_chunks(version_id, generation, ordinal)`,
+      `CREATE VIRTUAL TABLE IF NOT EXISTS tal_file_chunks_fts USING fts5(heading, text, content='tal_file_chunks', content_rowid='rowid')`,
+      `CREATE TRIGGER IF NOT EXISTS tal_file_chunks_ai AFTER INSERT ON tal_file_chunks WHEN new.published = 1 BEGIN
+        INSERT INTO tal_file_chunks_fts(rowid, heading, text) VALUES (new.rowid, coalesce(new.heading, ''), new.text);
+      END`,
+      `CREATE TRIGGER IF NOT EXISTS tal_file_chunks_ad AFTER DELETE ON tal_file_chunks WHEN old.published = 1 BEGIN
+        INSERT INTO tal_file_chunks_fts(tal_file_chunks_fts, rowid, heading, text) VALUES ('delete', old.rowid, coalesce(old.heading, ''), old.text);
+      END`,
+      `CREATE TRIGGER IF NOT EXISTS tal_file_chunks_au_pub AFTER UPDATE OF published, heading, text ON tal_file_chunks WHEN old.published = 0 AND new.published = 1 BEGIN
+        INSERT INTO tal_file_chunks_fts(rowid, heading, text) VALUES (new.rowid, coalesce(new.heading, ''), new.text);
+      END`,
+      `CREATE TRIGGER IF NOT EXISTS tal_file_chunks_au_unpub AFTER UPDATE OF published, heading, text ON tal_file_chunks WHEN old.published = 1 AND new.published = 0 BEGIN
+        INSERT INTO tal_file_chunks_fts(tal_file_chunks_fts, rowid, heading, text) VALUES ('delete', old.rowid, coalesce(old.heading, ''), old.text);
+      END`,
+      `CREATE TRIGGER IF NOT EXISTS tal_file_chunks_au_mod AFTER UPDATE OF heading, text ON tal_file_chunks WHEN old.published = 1 AND new.published = 1 BEGIN
+        INSERT INTO tal_file_chunks_fts(tal_file_chunks_fts, rowid, heading, text) VALUES ('delete', old.rowid, coalesce(old.heading, ''), old.text);
+        INSERT INTO tal_file_chunks_fts(rowid, heading, text) VALUES (new.rowid, coalesce(new.heading, ''), new.text);
+      END`,
+
+      // Singleton usage & reconciliation ledger.
+      `CREATE TABLE IF NOT EXISTS tal_file_usage (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        committed_bytes INTEGER NOT NULL DEFAULT 0,
+        reserved_bytes INTEGER NOT NULL DEFAULT 0,
+        cleanup_bytes INTEGER NOT NULL DEFAULT 0,
+        derivative_bytes INTEGER NOT NULL DEFAULT 0,
+        indexed_bytes INTEGER NOT NULL DEFAULT 0,
+        file_count INTEGER NOT NULL DEFAULT 0,
+        version_count INTEGER NOT NULL DEFAULT 0,
+        last_storage_ok_at TEXT,
+        last_reconcile_at TEXT,
+        reconcile_cursor TEXT,
+        orphan_count INTEGER NOT NULL DEFAULT 0,
+        missing_count INTEGER NOT NULL DEFAULT 0,
+        degraded INTEGER NOT NULL DEFAULT 0
+      )`,
+      `INSERT OR IGNORE INTO tal_file_usage (id) VALUES (1)`,
+
+      // Daily UTC operation & upload volume estimates.
+      `CREATE TABLE IF NOT EXISTS tal_file_ops_daily (
+        day TEXT PRIMARY KEY,
+        upload_bytes INTEGER NOT NULL DEFAULT 0,
+        class_a_ops INTEGER NOT NULL DEFAULT 0,
+        class_b_ops INTEGER NOT NULL DEFAULT 0,
+        processing_jobs INTEGER NOT NULL DEFAULT 0
+      )`,
+
+      // Durable physical object deletion intents & tombstones (never delete winner keys).
+      `CREATE TABLE IF NOT EXISTS tal_file_cleanup_queue (
+        object_key TEXT PRIMARY KEY,
+        reason TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT NOT NULL,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_cleanup_due ON tal_file_cleanup_queue(next_attempt_at ASC)`,
+
+      // Bounded export pins preventing purge from deleting objects mid-export.
+      `CREATE TABLE IF NOT EXISTS tal_file_export_pins (
+        id TEXT PRIMARY KEY,
+        snapshot_id TEXT NOT NULL,
+        version_id TEXT NOT NULL REFERENCES tal_file_versions(id) ON DELETE CASCADE,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_export_pins_ver ON tal_file_export_pins(version_id, expires_at)`,
+      `CREATE INDEX IF NOT EXISTS tal_file_export_pins_exp ON tal_file_export_pins(expires_at)`,
+
+      // Typed junction tables with FK cascades on parent removal (never deletes files).
+      `CREATE TABLE IF NOT EXISTS tal_task_files (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tal_tasks(id) ON DELETE CASCADE,
+        file_id TEXT NOT NULL REFERENCES tal_files(id) ON DELETE CASCADE,
+        version_id TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (task_id, file_id),
+        FOREIGN KEY (file_id, version_id) REFERENCES tal_file_versions(file_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_task_files_file ON tal_task_files(file_id, created_at DESC)`,
+
+      `CREATE TABLE IF NOT EXISTS tal_project_files (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES tal_projects(id) ON DELETE CASCADE,
+        file_id TEXT NOT NULL REFERENCES tal_files(id) ON DELETE CASCADE,
+        version_id TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (project_id, file_id),
+        FOREIGN KEY (file_id, version_id) REFERENCES tal_file_versions(file_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_project_files_file ON tal_project_files(file_id, created_at DESC)`,
+
+      `CREATE TABLE IF NOT EXISTS tal_note_files (
+        id TEXT PRIMARY KEY,
+        note_id TEXT NOT NULL REFERENCES tal_notes(id) ON DELETE CASCADE,
+        file_id TEXT NOT NULL REFERENCES tal_files(id) ON DELETE CASCADE,
+        version_id TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (note_id, file_id),
+        FOREIGN KEY (file_id, version_id) REFERENCES tal_file_versions(file_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_note_files_file ON tal_note_files(file_id, created_at DESC)`,
+
+      // Chat message attachments: always pinned to an immutable version when live; anonymized on purge.
+      `CREATE TABLE IF NOT EXISTS tal_message_files (
+        id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL REFERENCES tal_messages(id) ON DELETE CASCADE,
+        file_id TEXT REFERENCES tal_files(id) ON DELETE SET NULL,
+        version_id TEXT,
+        unavailable INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (file_id, version_id) REFERENCES tal_file_versions(file_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_message_files_msg ON tal_message_files(message_id, created_at ASC)`,
+      `CREATE INDEX IF NOT EXISTS tal_message_files_file ON tal_message_files(file_id, created_at DESC)`,
+
+      // Validated document citations per assistant message; anonymized on purge.
+      `CREATE TABLE IF NOT EXISTS tal_message_citations (
+        id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL REFERENCES tal_messages(id) ON DELETE CASCADE,
+        citation_key TEXT NOT NULL,
+        file_id TEXT REFERENCES tal_files(id) ON DELETE SET NULL,
+        version_id TEXT,
+        chunk_id TEXT,
+        heading TEXT,
+        page_locator TEXT,
+        generation INTEGER NOT NULL DEFAULT 1,
+        unavailable INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (file_id, version_id) REFERENCES tal_file_versions(file_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_message_citations_msg ON tal_message_citations(message_id, citation_key)`,
+      `CREATE INDEX IF NOT EXISTS tal_message_citations_file ON tal_message_citations(file_id)`,
+
+      // Extend export snapshot invalidation to file catalog and typed links.
+      ...["folders", "files", "file_versions", "task_files", "project_files", "note_files", "message_files"].flatMap((table) =>
+        ["INSERT", "UPDATE", "DELETE"].map(
+          (op) => `CREATE TRIGGER IF NOT EXISTS tal_export_${table}_${op} AFTER ${op} ON tal_${table}
+            BEGIN DELETE FROM tal_export_snapshot WHERE id = 1; END`,
+        ),
+      ),
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

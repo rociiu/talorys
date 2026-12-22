@@ -2,6 +2,19 @@
 
 All notable changes to Talorys are listed here. Versions match the `create-talorys` package.
 
+## Unreleased
+
+### Added
+
+- **Optional Talorys Files & Connected Workspace** — opt-in private personal file library backed by Cloudflare R2 Standard (`npx create-talorys@latest --files` or `enable files`), with no R2 requirement on default installations. Upload once and link files across tasks, projects, notes (`talorys-file://`), chat, and interactive task plans without duplicating binaries
+- **Durable 3-Step Uploads, Safe Previews & Versioning** — idempotent streaming uploads with exact byte-length enforcement, incremental SHA-256 hashing, magic-byte MIME sniffing, immutable versions with replace flow, virtual folders (up to depth 16), authenticated byte-range downloads (`206`/`416`), Trash/Restore, and impact-verified permanent purge
+- **On-Demand Document Extraction & Source-Cited Chat Q&A** — native UTF-8 extraction for text/Markdown and consented Workers AI `toMarkdown()` conversion for PDFs/Office docs/images, generation-fenced SQLite FTS5 indexing, version-pinned chat attachments, validated inline citations (`[S1]`), read-only chat file tools, and automatic disabling of outbound tools (`web_search`, `mcp_*`) and `autoMemory` on document turns
+- **Complete Files Backup, Diagnostics & Five-Language Localization** — export-pinned, SHA-256 verified binary backup and cross-installation staged restore, storage health checks and bounded prefix reconciliation in Settings → Integrations, and complete translations across English, Polish, Korean, Simplified Chinese, and Traditional Chinese
+
+### Upgrading
+
+- Run `npx create-talorys@latest update` as usual. Migration 20 adds the optional Files tables without affecting existing data or requiring R2. To opt in to Files later, run `npx create-talorys@latest enable files`.
+
 ## 0.5.0 — 2026-12-18
 
 ### Added

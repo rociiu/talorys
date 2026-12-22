@@ -134,6 +134,8 @@ export class ConversationRepository {
       this.db.run(`DELETE FROM tal_chat_turn_uncertainty WHERE user_message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ?)`, id);
       this.db.run(`DELETE FROM tal_pending_actions WHERE conversation_id = ?`, id);
       this.db.run(`DELETE FROM tal_task_plan_drafts WHERE conversation_id = ?`, id);
+      this.db.run(`DELETE FROM tal_message_files WHERE message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ?)`, id);
+      this.db.run(`DELETE FROM tal_message_citations WHERE message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ?)`, id);
       this.db.run(`DELETE FROM tal_messages WHERE conversation_id = ?`, id);
       this.db.run(`DELETE FROM tal_conversations WHERE id = ?`, id);
     });
@@ -146,6 +148,8 @@ export class ConversationRepository {
       this.db.run(`DELETE FROM tal_chat_turn_uncertainty`);
       this.db.run(`DELETE FROM tal_pending_actions`);
       this.db.run(`DELETE FROM tal_task_plan_drafts`);
+      this.db.run(`DELETE FROM tal_message_files`);
+      this.db.run(`DELETE FROM tal_message_citations`);
       this.db.run(`DELETE FROM tal_messages`);
       return this.db.run(`DELETE FROM tal_conversations`).changes;
     });
@@ -322,6 +326,8 @@ export class ConversationRepository {
       this.db.run(`DELETE FROM tal_chat_turns WHERE user_message_id = ?`, id);
       this.db.run(`DELETE FROM tal_chat_tool_runs WHERE user_message_id = ?`, id);
       this.db.run(`DELETE FROM tal_chat_turn_uncertainty WHERE user_message_id = ?`, id);
+      this.db.run(`DELETE FROM tal_message_files WHERE message_id = ?`, id);
+      this.db.run(`DELETE FROM tal_message_citations WHERE message_id = ?`, id);
       this.db.run(`DELETE FROM tal_messages WHERE id = ?`, id);
     });
   }

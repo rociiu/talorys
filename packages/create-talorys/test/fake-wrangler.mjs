@@ -23,7 +23,14 @@ const flag = (name) => {
   const i = args.indexOf(name);
   return i === -1 ? undefined : args[i + 1];
 };
-const key = args[0] === "pages" ? `pages ${args[1] === "project" ? `project ${args[2]}` : args[1]}` : args[0] === "secret" ? `secret ${args[1]}` : args[0];
+const key =
+  args[0] === "pages"
+    ? `pages ${args[1] === "project" ? `project ${args[2]}` : args[1]}`
+    : args[0] === "secret"
+      ? `secret ${args[1]}`
+      : args[0] === "r2"
+        ? `r2 ${args[1]} ${args[2]}`
+        : args[0];
 state.calls.push({ key, args: args.filter((a) => !a.startsWith("{")), account });
 
 function fail(message) {
@@ -39,6 +46,8 @@ if (state.failNext?.[key]) {
 
 const ws = (state.workers[account] ??= {});
 const ps = (state.pages[account] ??= {});
+const r2 = (state.r2 ??= {});
+const acctBuckets = (r2[account] ??= {});
 
 async function readStdin() {
   let data = "";
@@ -90,6 +99,7 @@ switch (key) {
       migrations: cfg.migrations,
       workers_dev: cfg.workers_dev,
       vars: cfg.vars,
+      r2_buckets: cfg.r2_buckets,
       deploys: (existing?.deploys ?? 0) + 1,
       durableObjectData: existing?.durableObjectData ?? "owner-data",
     };
@@ -116,6 +126,22 @@ switch (key) {
   case "ai":
     console.log(JSON.stringify({ input: {}, output: {} }));
     break;
+  case "r2 bucket list":
+    console.log(Object.keys(acctBuckets).map((name) => `name: ${name}`).join("\n"));
+    break;
+  case "r2 bucket info": {
+    const name = args[3];
+    if (!acctBuckets[name]) fail(`The specified bucket does not exist. [code: 10006]`);
+    console.log(`name: ${name}\ncreation_date: ${acctBuckets[name].created_at}`);
+    break;
+  }
+  case "r2 bucket create": {
+    const name = args[3];
+    if (acctBuckets[name]) fail(`A bucket with that name already exists. [code: 10004]`);
+    acctBuckets[name] = { created_at: new Date().toISOString() };
+    console.log(`Created bucket '${name}'`);
+    break;
+  }
   default:
     fail(`fake-wrangler: unsupported command ${args.join(" ")}`);
 }

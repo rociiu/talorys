@@ -21,13 +21,14 @@ import { ValidationError } from "../api/errors";
 import { decodeTools } from "../db/repositories/conversations";
 import { allocateNoteRevision } from "../db/repositories/notes";
 import { validateEndpoint } from "../mcp/url";
+import { FILE_BACKUP_FORMAT, FILE_BACKUP_VERSION } from "@talorys/shared";
 
 /**
  * Settings a backup may never change: they control cost and model behaviour, and a
  * backup file is untrusted input. The owner changes them in Settings instead. The agent
  * name counts because it goes into the system prompt as instructions, not marked as data.
  */
-export const IMPORT_IGNORED_SETTINGS = ["model", "limits", "demoMode", "autoMemory", "memoryHistory", "agentName", "webSearch"] as const;
+export const IMPORT_IGNORED_SETTINGS = ["model", "limits", "demoMode", "autoMemory", "memoryHistory", "agentName", "webSearch", "files"] as const;
 
 export { exportData } from "./backup-export";
 
@@ -49,6 +50,8 @@ export interface ImportSummary {
   event_rules: number;
   /** Imported historical events are never replayed. */
   events: number;
+  /** Metadata-only imported files arrive in `missing` state until verified binaries are restored. */
+  files?: number;
   ignored_settings: string[];
 }
 
@@ -402,6 +405,60 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
         strOrNull(run.finished_at),
       );
     }
+    // Metadata-only file catalog restore: stage via FileBackupService so missing binaries are explicitly marked `missing`.
+    let importedFilesCount = 0;
+    if (d.folders.length > 0 || d.files.length > 0 || d.file_versions.length > 0 || d.file_links.length > 0) {
+      const fileRes = s.files.backup.importManifest({
+        format: FILE_BACKUP_FORMAT,
+        version: FILE_BACKUP_VERSION,
+        snapshot_id: `workspace-import-${backup.exported_at}`.slice(0, 64),
+        exported_at: backup.exported_at,
+        metadata_only: true,
+        folders: d.folders.map((f) => ({
+          id: f.id,
+          parent_id: strOrNull(f.parent_id),
+          name: f.name,
+          created_at: f.created_at,
+          updated_at: iso(f.updated_at),
+        })),
+        files: d.files.map((f) => ({
+          id: f.id,
+          folder_id: strOrNull(f.folder_id),
+          name: f.name,
+          description: str(f.description),
+          favorite: f.favorite === true,
+          current_version_id: strOrNull(f.current_version_id),
+          state: pick(f.state, ["active", "trashed", "missing"], "missing"),
+          created_at: f.created_at,
+          updated_at: iso(f.updated_at),
+          trashed_at: strOrNull(f.trashed_at),
+        })),
+        versions: d.file_versions.map((v) => ({
+          id: v.id,
+          file_id: v.file_id,
+          version_number: typeof v.version_number === "number" && Number.isInteger(v.version_number) && v.version_number >= 1 ? v.version_number : 1,
+          size_bytes: Math.max(1, Math.floor(v.size_bytes)),
+          declared_mime: str(v.declared_mime, "application/octet-stream"),
+          detected_mime: str(v.detected_mime, "application/octet-stream"),
+          sha256: typeof v.sha256 === "string" && /^[0-9a-f]{64}$/i.test(v.sha256) ? v.sha256 : null,
+          state: "missing" as const,
+          created_at: v.created_at,
+        })),
+        links: d.file_links
+          .filter((l) => ["task", "project", "note", "message"].includes(l.entity_type))
+          .map((l) => ({
+            id: l.id,
+            entity_type: l.entity_type as "task" | "project" | "note" | "message",
+            entity_id: l.entity_id,
+            file_id: l.file_id,
+            version_id: strOrNull(l.version_id),
+            created_at: l.created_at,
+          })),
+        missing_versions: d.file_versions.map((v) => v.id),
+      }, { inTransaction: true });
+      importedFilesCount = fileRes.files_imported;
+    }
+
     const settings: Record<string, unknown> = { ...d.settings };
     const ignored = IMPORT_IGNORED_SETTINGS.filter((key) => key in settings);
     for (const key of ignored) delete settings[key];
@@ -424,6 +481,7 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
       event_sources: eventSources,
       event_rules: eventRules,
       events: importedEvents,
+      ...(importedFilesCount > 0 ? { files: importedFilesCount } : {}),
       ignored_settings: [...ignored],
     };
   });

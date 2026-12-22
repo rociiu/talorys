@@ -1,4 +1,4 @@
-import { CSRF_HEADER, type ApiErrorBody, type ApiErrorCode, type ApiErrorReason, type ChatStreamEvent } from "@talorys/shared";
+import { CSRF_HEADER, type ApiErrorBody, type ApiErrorCode, type ApiErrorReason, type ChatAttachmentInput, type ChatStreamEvent } from "@talorys/shared";
 import { readBackupFiles } from "./backup";
 import { i18nNow } from "./i18n";
 
@@ -19,6 +19,10 @@ const unauthorizedListeners = new Set<Listener>();
 export function onUnauthorized(fn: Listener): () => void {
   unauthorizedListeners.add(fn);
   return () => unauthorizedListeners.delete(fn);
+}
+
+export function notifyUnauthorized(): void {
+  for (const fn of unauthorizedListeners) fn();
 }
 
 /** The request never got an answer: the device is offline or Talorys can't be reached. */
@@ -80,7 +84,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
  * POSTs a chat message and consumes the Server-Sent Events response incrementally.
  */
 export async function streamChat(
-  payload: { conversation_id?: string; message: string; retry?: boolean },
+  payload: { conversation_id?: string; message: string; retry?: boolean; attachments?: ChatAttachmentInput[]; project_id?: string },
   onEvent: (event: ChatStreamEvent) => void,
   signal: AbortSignal,
 ): Promise<void> {

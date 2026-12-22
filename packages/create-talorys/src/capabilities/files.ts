@@ -1,0 +1,131 @@
+import { filesBucketName } from "../config";
+import { CliError } from "../errors";
+import { type Manifest, markStep, writeManifest } from "../manifest";
+import type { Ui } from "../ui";
+import type { Wrangler } from "../wrangler";
+
+export const R2_BILLING_DISCLOSURE = [
+  "Files uses Cloudflare R2 Standard storage in your own Cloudflare account.",
+  "• Cloudflare R2 requires an active R2 subscription on your account, even when usage stays within the included monthly allowance (10 GB-month storage, 1M Class A ops, 10M Class B ops).",
+  "• Account-wide usage exceeding Cloudflare's included allowances may incur charges. Talorys cannot guarantee a zero Cloudflare bill.",
+  "• Your bucket stays private (no public URL or CDN). Disabling or updating never deletes your bucket or files.",
+].join("\n");
+
+export interface FilesProvisioningInput {
+  dir: string;
+  manifest: Manifest;
+  wrangler: Wrangler;
+  ui: Ui;
+  /** True when enabling Files for the first time via `--files` or `enable files`. */
+  requestEnable: boolean;
+  /** Explicit non-interactive acknowledgment of R2 subscription & overage caveats. */
+  acceptR2Billing?: boolean;
+}
+
+/**
+ * Explicit opt-in & idempotent reconciliation for the optional `FILES` R2 Standard bucket.
+ *
+ * Invariants:
+ *  - Default installs never require R2 or provision a bucket.
+ *  - Enabling Files requires explicit billing disclosure acknowledgment (interactive or `--accept-r2-billing`).
+ *  - Persists intended bucket name in `talorys.json` BEFORE bucket creation so interrupted runs resume safely.
+ *  - Refuses to silently adopt an unrelated pre-existing bucket name on fresh opt-in.
+ *  - Fails closed on update if a previously provisioned bucket is missing (never silently creates a blank replacement).
+ */
+export async function reconcileFilesCapability(input: FilesProvisioningInput): Promise<{ manifest: Manifest; bucketName?: string }> {
+  const { dir, wrangler, ui } = input;
+  let { manifest } = input;
+  const previouslyEnabled = Boolean(manifest.files?.enabled);
+
+  // Case 1: Files not requested and not previously enabled -> untouched default install.
+  if (!previouslyEnabled && !input.requestEnable) {
+    return { manifest };
+  }
+
+  // Case 2: Previously enabled & provisioned -> verify bucket still exists; fail closed if missing!
+  if (previouslyEnabled && manifest.files?.provisioned) {
+    const bucket = manifest.files.bucket_name;
+    const exists = await ui.step(
+      `Verifying Files R2 bucket (${bucket})`,
+      () => wrangler.r2BucketExists(bucket),
+      (ok) => (ok ? `Files R2 bucket verified (${bucket})` : `Files R2 bucket missing (${bucket})`),
+    );
+    if (!exists) {
+      throw new CliError(
+        `Previously configured R2 bucket "${bucket}" was not found in your Cloudflare account.`,
+        "Refusing to automatically create a blank replacement bucket. Verify you are signed into the right Cloudflare account, restore the bucket, or update talorys.json explicitly.",
+      );
+    }
+    return { manifest, bucketName: bucket };
+  }
+
+  // Case 3: Enabling Files for the first time (or resuming an interrupted bucket creation).
+  const bucket = manifest.files?.bucket_name || filesBucketName(manifest.installation_id);
+  const alreadyRecordedForResume = manifest.files?.bucket_name === bucket;
+
+  if (!manifest.files?.acknowledged_at) {
+    ui.note(R2_BILLING_DISCLOSURE, "Cloudflare R2 disclosure");
+    if (input.acceptR2Billing) {
+      ui.info("Cloudflare R2 subscription and overage disclosure acknowledged via --accept-r2-billing.");
+    } else if (!ui.interactive) {
+      throw new CliError(
+        "Enabling Files requires acknowledging the Cloudflare R2 subscription and overage disclosure.",
+        "Re-run interactively, or pass `--accept-r2-billing` to confirm non-interactively.",
+      );
+    } else {
+      const ok = await ui.confirm("I understand R2 requires a Cloudflare R2 subscription and may incur overage charges. Enable Files?", false);
+      if (!ok) {
+        throw new CliError("Files setup cancelled. No R2 bucket was created and nothing was changed.");
+      }
+    }
+  }
+
+  // Persist intended stable bucket name BEFORE calling Cloudflare so an interrupted run can resume safely.
+  manifest = {
+    ...manifest,
+    files: {
+      enabled: true,
+      bucket_name: bucket,
+      provisioned: false,
+      acknowledged_at: manifest.files?.acknowledged_at ?? new Date().toISOString(),
+    },
+  };
+  writeManifest(dir, manifest);
+
+  const existsBefore = await ui.step(
+    `Checking R2 bucket (${bucket})`,
+    () => wrangler.r2BucketExists(bucket),
+    (ok) => (ok ? `R2 bucket ${bucket} exists` : `R2 bucket ${bucket} does not exist yet`),
+  );
+
+  if (existsBefore) {
+    if (!alreadyRecordedForResume) {
+      throw new CliError(
+        `An R2 bucket named "${bucket}" already exists in this Cloudflare account, but was not created by this installation.`,
+        "Refusing to adopt an existing bucket automatically to avoid mixing unrelated data.",
+      );
+    }
+    ui.success(`Resuming with previously recorded R2 bucket ${bucket}`);
+  } else {
+    await ui.step(
+      `Creating private R2 bucket (${bucket})`,
+      () => wrangler.createR2Bucket(bucket),
+      () => `Private R2 bucket created (${bucket})`,
+    );
+  }
+
+  manifest = markStep(
+    dir,
+    {
+      ...manifest,
+      files: {
+        ...manifest.files!,
+        enabled: true,
+        bucket_name: bucket,
+        provisioned: true,
+      },
+    },
+    "r2-bucket",
+  );
+  return { manifest, bucketName: bucket };
+}

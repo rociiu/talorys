@@ -7,6 +7,7 @@ import { type Manifest, markStep, readManifest, writeManifest } from "./manifest
 import { checkNodeVersion, detectGlobalClis } from "./requirements";
 import { assertSafeTarget, readTemplateInfo, scaffoldProject, templatesDir } from "./scaffold";
 import { buildOwnerSecrets, EVENT_SECRET, generatePushKeys, generateSessionSecret, MCP_SECRET, PASSWORD_SECRET, PUSH_SECRETS, REQUIRED_SECRETS, SESSION_SECRET, validatePassword } from "./secrets";
+import { reconcileFilesCapability } from "./capabilities/files";
 import type { Ui } from "./ui";
 import { type FetchLike, type CheckResult, verifyDeployment } from "./verify";
 import type { CloudflareAccount, Wrangler, WhoAmI } from "./wrangler";
@@ -21,6 +22,10 @@ export interface InstallOptions {
   password?: string;
   /** `--semantic` / `--no-semantic`; unset asks interactively (default No). */
   semantic?: boolean;
+  /** `--files`: explicitly opt into optional R2-backed Files storage. Default false (no R2 provisioned). */
+  files?: boolean;
+  /** `--accept-r2-billing`: explicit non-interactive acknowledgment of R2 subscription & overage caveats. */
+  acceptR2Billing?: boolean;
   /** "install" accepts new or existing directories; "update" requires an existing installation. */
   mode?: "install" | "update";
   verifyTimeoutMs?: number;
@@ -211,6 +216,8 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
   const needsEventKey = !existingSecrets.includes(EVENT_SECRET);
   const password = missingSecrets.includes(PASSWORD_SECRET) ? await askPassword(ui, opts.password) : null;
 
+  const filesEnabledRequested = Boolean(opts.files || manifest?.files?.enabled);
+
   if (!opts.yes && ui.interactive) {
     ui.note(
       [
@@ -218,9 +225,10 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
         `Agent Worker   ${names.workerName} (private, no public URL)`,
         `Pages project  ${names.pagesProjectName}`,
         `AI             Cloudflare Workers AI (${DEFAULT_MODEL})`,
-        `Storage        SQLite-backed Durable Object`,
+        `Storage        SQLite-backed Durable Object${filesEnabledRequested ? ` + private R2 bucket (${manifest?.files?.bucket_name ?? `talorys-${names.installationId}-files`})` : ""}`,
         `Semantic recall  ${semanticDefault ? "on" : "off"}`,
-        `Plan           Works on the Workers Free plan; no paid services are enabled`,
+        `Files (R2)     ${filesEnabledRequested ? "enabled (requires Cloudflare R2 subscription; overages above included allowances may incur charges)" : "off (no R2 bucket provisioned)"}`,
+        ...(filesEnabledRequested ? [] : [`Plan           Works on the Workers Free plan; no paid services are enabled`]),
       ].join("\n"),
       manifest ? "Update" : "Deployment plan",
     );
@@ -255,6 +263,17 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
   }
 
   try {
+    const filesResult = await reconcileFilesCapability({
+      dir,
+      manifest,
+      wrangler,
+      ui,
+      requestEnable: Boolean(opts.files),
+      acceptR2Billing: opts.acceptR2Billing,
+    });
+    manifest = filesResult.manifest;
+    const filesBucket = filesResult.bucketName;
+
     await ui.step("Creating personal agent", async () =>
       scaffoldProject(
         {
@@ -266,6 +285,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
           timezone,
           agentName,
           semanticDefault,
+          filesBucketName: filesBucket,
         },
         templates,
       ),
@@ -326,7 +346,8 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
     }
     manifest = markStep(dir, { ...manifest, status: "deployed" }, "verified");
   } catch (error) {
-    writeManifest(dir, { ...manifest, status: "failed" });
+    const latest = readManifest(dir) ?? manifest;
+    writeManifest(dir, { ...latest, status: "failed" });
     throw error;
   }
 
@@ -339,9 +360,9 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
       "",
       "Owner: Single-user mode",
       "AI Provider: Cloudflare Workers AI",
-      "Storage: Cloudflare Durable Objects",
+      `Storage: Cloudflare Durable Objects${manifest.files?.enabled ? ` + R2 (${manifest.files.bucket_name})` : ""}`,
       "",
-      "Default mode: Free",
+      manifest.files?.enabled ? "Files: Enabled (private R2 Standard bucket)" : "Default mode: Free",
       "",
       `Project directory: ${dir}`,
     ].join("\n"),

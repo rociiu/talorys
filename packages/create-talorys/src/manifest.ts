@@ -21,6 +21,13 @@ export interface Manifest {
   timezone: string;
   /** Installer answer to "Enable semantic recall?". Missing in older manifests, read as false. */
   semantic?: boolean;
+  /** Optional R2-backed Files capability state. Absent on default/older manifests (no R2 provisioned). */
+  files?: {
+    enabled: boolean;
+    bucket_name: string;
+    provisioned: boolean;
+    acknowledged_at?: string;
+  };
   status: "provisioning" | "deployed" | "failed";
   /** Completed steps, used to report progress when resuming. */
   steps: string[];

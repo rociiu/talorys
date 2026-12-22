@@ -11,6 +11,7 @@ import { PushNotificationsCard } from "../components/PushNotificationsCard";
 import { RemoteAccessCard } from "../components/RemoteAccessCard";
 import { McpServersCard } from "../components/McpServersCard";
 import { WebSearchCard } from "../components/WebSearchCard";
+import { StorageUsage } from "../components/files/StorageUsage";
 import { UsageBreakdown, UsagePricingNote } from "../components/UsageBreakdown";
 import { keys, useApiMutation, useSessions, useSetTheme, useSettings, useSystemInfo, useUpdateStatus, useUsage } from "../hooks/queries";
 import { useSession } from "../hooks/session";
@@ -95,6 +96,7 @@ export default function SettingsPage() {
           {tab === "AI" && <AiTab settings={settings} />}
           {tab === "Privacy" && <PrivacyTab />}
           {tab === "Security" && <SecurityTab />}
+          {tab === "Integrations" && <StorageUsage settings={settings} />}
           {tab === "Integrations" && <WebSearchCard settings={settings} />}
           {tab === "Integrations" && <McpServersCard />}
           {tab === "About" && <AboutTab settings={settings} />}

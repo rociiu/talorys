@@ -2,9 +2,12 @@ import { type FormEvent, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Project } from "@talorys/shared";
-import { ArrowLeft, ArrowUpRight, CheckCircle2, Circle, CircleDot, FolderKanban, MessageSquare, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, CheckCircle2, Circle, CircleDot, FolderKanban, MessageSquare, Paperclip, Pencil, Plus, Trash2 } from "lucide-react";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorNotice, Input, Label, PageHeader, Select, Spinner, Textarea } from "../components/ui";
 import { keys, taskDataKeys, useApiMutation, useProject, useProjects, useProjectTasks, useTimezone } from "../hooks/queries";
+import { fileKeys, useEntityFiles, useFileCapability } from "../hooks/files";
+import { FileAttachmentList } from "../components/files/FileAttachmentList";
+import { FilePicker, type PickedFileRef } from "../components/files/FilePicker";
 import { api, ApiError } from "../lib/api";
 import { formatDue } from "../lib/utils";
 import { useI18n } from "../lib/i18n";
@@ -73,6 +76,9 @@ function ProjectDetail({ id }: { id: string }) {
   const qc = useQueryClient();
   const detail = useProject(id);
   const tasks = useProjectTasks(id);
+  const fileCap = useFileCapability();
+  const projectFiles = useEntityFiles("project", id, !!fileCap.data?.configured);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState("");
   const [editDesc, setEditDesc] = useState("");
@@ -92,6 +98,27 @@ function ProjectDetail({ id }: { id: string }) {
       navigate("/projects", { replace: true });
     },
   });
+  const attachFiles = useApiMutation(
+    async (picked: PickedFileRef[]) => {
+      for (const f of picked) {
+        await api(`/projects/${encodeURIComponent(id)}/files`, {
+          method: "POST",
+          body: { file_id: f.file_id, version_id: null },
+        });
+      }
+    },
+    {
+      invalidate: [fileKeys.entityFiles("project", id), fileKeys.all, keys.projectDetails],
+      success: t("files.attached"),
+    },
+  );
+  const unlinkFile = useApiMutation(
+    (linkId: string) => api(`/projects/${encodeURIComponent(id)}/files/${encodeURIComponent(linkId)}`, { method: "DELETE" }),
+    {
+      invalidate: [fileKeys.entityFiles("project", id), fileKeys.all, keys.projectDetails],
+      success: t("files.unlinked"),
+    },
+  );
 
   if (detail.isLoading || tasks.isLoading) return <div className="flex justify-center py-24"><Spinner /></div>;
   if (detail.error instanceof ApiError && detail.error.status === 404) return <EmptyState title={t("projects.notFound")} action={<Link to="/projects" className="text-accent hover:underline">{t("projects.viewAll")}</Link>} />;
@@ -156,6 +183,49 @@ function ProjectDetail({ id }: { id: string }) {
         </ul>
       )}
       <Link to={`/tasks?project=${id}&view=open`} className="mt-4 inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">{t("projects.allTasks")}<ArrowUpRight className="h-4 w-4" /></Link>
+
+      {fileCap.data?.configured && (
+        <section className="mt-8 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">
+              {t("files.projectFilesHeading", { count: (projectFiles.data ?? []).filter((f) => !f.unavailable).length })}
+            </h2>
+            <div className="flex items-center gap-2">
+              {(projectFiles.data ?? []).some((f) => !f.unavailable) && (
+                <Link
+                  to={`/chat?project=${encodeURIComponent(id)}`}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-medium text-fg hover:bg-subtle"
+                >
+                  <MessageSquare className="h-3.5 w-3.5 text-accent" />
+                  {t("files.askAboutProjectFiles")}
+                </Link>
+              )}
+              <Button size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
+                <Paperclip className="h-3.5 w-3.5" />
+                {t("files.attachFile")}
+              </Button>
+            </div>
+          </div>
+          {!(projectFiles.data?.length) ? (
+            <p className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-xs text-fg-subtle">
+              {t("files.projectFilesEmpty")}
+            </p>
+          ) : (
+            <FileAttachmentList
+              links={projectFiles.data}
+              onUnlink={(linkId) => unlinkFile.mutate(linkId)}
+              unlinkingId={unlinkFile.isPending ? (unlinkFile.variables ?? null) : null}
+            />
+          )}
+        </section>
+      )}
+
+      <FilePicker
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        alreadySelectedIds={(projectFiles.data ?? []).map((l) => l.file_id).filter((x): x is string => Boolean(x))}
+        onConfirm={(picked) => attachFiles.mutate(picked)}
+      />
 
       <Dialog
         open={editing}

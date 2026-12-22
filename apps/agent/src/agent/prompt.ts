@@ -53,6 +53,8 @@ export interface PromptContext {
   scheduled?: boolean;
   /** The finished section of tasks, notes and automations that may relate to the message; none when unset or empty. */
   items?: string;
+  /** Bounded untrusted excerpts from files explicitly attached or scoped to this turn. */
+  documents?: string;
   /** True when tools from remote MCP servers are offered this turn. */
   externalTools?: boolean;
   /** Set when the built-in web_search tool is offered this turn, with its approval policy. */
@@ -90,6 +92,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     );
   }
   if (ctx.items) sections.push(ctx.items);
+  if (ctx.documents) sections.push(ctx.documents);
   if (ctx.conversationSummary) {
     sections.push(`Summary of earlier parts of this conversation:\n${ctx.conversationSummary}`);
   }

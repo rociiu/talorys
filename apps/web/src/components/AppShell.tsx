@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CheckSquare,
   FolderKanban,
+  HardDrive,
   House,
   LayoutGrid,
   LogOut,
@@ -25,6 +26,7 @@ import { useKeyboardOpenFlag } from "../hooks/keyboard";
 import { usePageTitle } from "../hooks/pageTitle";
 import { useSession } from "../hooks/session";
 import { useNotifications, useSettings } from "../hooks/queries";
+import { useFileCapability } from "../hooks/files";
 import { cn } from "../lib/utils";
 import { type MessageKey, useI18n } from "../lib/i18n";
 
@@ -45,6 +47,7 @@ const NAV: readonly NavItem[] = [
   { to: "/tasks", label: "nav.tasks", icon: CheckSquare, group: "workspace", mobilePrimary: true },
   { to: "/projects", label: "nav.projects", icon: FolderKanban, group: "workspace" },
   { to: "/notes", label: "nav.notes", icon: NotebookPen, group: "workspace", mobilePrimary: true },
+  { to: "/files", label: "nav.files", icon: HardDrive, group: "workspace" },
   { to: "/memory", label: "nav.memory", icon: Brain, group: "automate" },
   { to: "/automations", label: "nav.automations", mobileLabel: "nav.automationsShort", icon: CalendarClock, group: "automate" },
   { to: "/events", label: "nav.events", icon: Webhook, group: "automate" },
@@ -61,6 +64,8 @@ export function AppShell() {
   const { logout } = useSession();
   const settings = useSettings();
   const notifications = useNotifications();
+  const fileCap = useFileCapability();
+  const visibleNav = NAV.filter((item) => item.to !== "/files" || fileCap.data?.configured);
   const [notifOpen, setNotifOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -95,8 +100,8 @@ export function AppShell() {
   const section = location.pathname.startsWith("/settings") ? "nav.settings" : NAV.find((n) => location.pathname.startsWith(n.to))?.label;
   usePageTitle(isChat || !section ? null : t(section));
 
-  const mobilePrimaryItems = NAV.filter((item) => item.mobilePrimary);
-  const mobileMoreItems = NAV.filter((item) => !item.mobilePrimary);
+  const mobilePrimaryItems = visibleNav.filter((item) => item.mobilePrimary);
+  const mobileMoreItems = visibleNav.filter((item) => !item.mobilePrimary);
   const moreActive =
     mobileMoreItems.some((item) => location.pathname.startsWith(item.to)) || location.pathname.startsWith("/settings");
 
@@ -140,7 +145,7 @@ export function AppShell() {
         </div>
         <nav className="scrollbar-thin flex-1 overflow-y-auto px-3 py-2" aria-label={t("nav.main")}>
           {SIDEBAR_GROUPS.map((group, idx) => {
-            const items = NAV.filter((item) => item.group === group.id);
+            const items = visibleNav.filter((item) => item.group === group.id);
             return (
               <div key={group.id} className={cn(idx > 0 && "mt-5")}>
                 {group.title && (

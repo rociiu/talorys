@@ -180,4 +180,50 @@ export class Wrangler {
     if (out.includes("not found") || out.includes("no such model") || out.includes("invalid model")) return false;
     return null; // Unknown (e.g. missing AI read scope); not fatal.
   }
+
+  /** Lists R2 buckets visible in the selected Cloudflare account. */
+  async listR2Buckets(): Promise<string[]> {
+    const r = await this.runOk("Listing R2 buckets", ["r2", "bucket", "list"], { timeoutMs: 120_000 });
+    const names: string[] = [];
+    // Try JSON first, then parse Wrangler's text table/key-value output (`name: <bucket>`).
+    try {
+      const parsed = parseJsonOutput<unknown>(r.stdout);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item === "object" && "name" in item && typeof (item as { name: unknown }).name === "string") {
+            names.push((item as { name: string }).name);
+          }
+        }
+        return names;
+      }
+    } catch {
+      /* fall back to line parser */
+    }
+    for (const line of r.stdout.split("\n")) {
+      const m = /^\s*name:\s*([a-z0-9][a-z0-9-]{1,62})\s*$/i.exec(line);
+      if (m) names.push(m[1]!);
+    }
+    return names;
+  }
+
+  /** Checks whether a specific R2 bucket exists in the selected Cloudflare account. */
+  async r2BucketExists(name: string): Promise<boolean> {
+    const r = await this.run(["r2", "bucket", "info", name], { timeoutMs: 120_000 });
+    if (r.code === 0) return true;
+    const out = `${r.stderr}\n${r.stdout}`.toLowerCase();
+    if (out.includes("10006") || out.includes("not found") || out.includes("does not exist") || out.includes("no such bucket")) {
+      return false;
+    }
+    // Fallback to list if info subcommand is unavailable on an older Wrangler version.
+    if (out.includes("unknown argument") || out.includes("unknown command")) {
+      const buckets = await this.listR2Buckets();
+      return buckets.includes(name);
+    }
+    throw explainWranglerFailure("Checking the R2 bucket", `${r.stderr}\n${r.stdout}`);
+  }
+
+  /** Creates a dedicated private R2 Standard bucket in the owner's Cloudflare account. */
+  async createR2Bucket(name: string): Promise<void> {
+    await this.runOk("Creating the R2 bucket", ["r2", "bucket", "create", name], { timeoutMs: 120_000 });
+  }
 }

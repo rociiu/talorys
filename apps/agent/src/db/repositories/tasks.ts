@@ -260,7 +260,10 @@ export class TaskRepository {
 
   delete(id: string): void {
     this.require(id);
-    this.db.run(`DELETE FROM tal_tasks WHERE id = ?`, id);
+    this.db.transaction(() => {
+      this.db.run(`DELETE FROM tal_task_files WHERE task_id = ?`, id);
+      this.db.run(`DELETE FROM tal_tasks WHERE id = ?`, id);
+    });
   }
 
   /**

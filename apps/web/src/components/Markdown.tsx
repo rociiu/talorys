@@ -1,7 +1,9 @@
 import { memo, useMemo, useState } from "react";
+import { Link } from "react-router";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Copy } from "lucide-react";
+import { FILE_NOTE_LINK_SCHEME } from "@talorys/shared";
+import { Check, Copy, FileText } from "lucide-react";
 import { cn, copyText } from "../lib/utils";
 import { useI18n } from "../lib/i18n";
 
@@ -51,12 +53,28 @@ const components: Components = {
     const isBlock = /language-/.test(className ?? "") || String(children).includes("\n");
     return isBlock ? <CodeBlock className={className}>{children}</CodeBlock> : <code>{children}</code>;
   },
-  // Links open in a new tab without referrer or opener.
-  a: ({ href, children }) => (
-    <a href={href} target="_blank" rel="noopener noreferrer nofollow">
-      {children}
-    </a>
-  ),
+  // Internal Talorys file references render as safe SPA links; external links open in a new tab without referrer or opener.
+  a: ({ href, children }) => {
+    if (href && href.startsWith(FILE_NOTE_LINK_SCHEME)) {
+      const id = href.slice(FILE_NOTE_LINK_SCHEME.length).trim();
+      if (/^[0-9a-f-]{36}$/i.test(id)) {
+        return (
+          <Link
+            to={`/files/${encodeURIComponent(id)}`}
+            className="inline-flex items-center gap-1 rounded-md border border-border bg-subtle px-1.5 py-0.5 text-xs font-medium text-accent no-underline hover:border-border-strong hover:bg-muted"
+          >
+            <FileText className="h-3 w-3 shrink-0" aria-hidden />
+            {children}
+          </Link>
+        );
+      }
+    }
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer nofollow">
+        {children}
+      </a>
+    );
+  },
   // Never load remote images from model output (privacy + exfiltration defence).
   img: ({ alt }) => <ImagePlaceholder alt={alt} />,
   table: ({ children }) => (
@@ -91,12 +109,37 @@ export function taskComponents(onToggleTask: (line: number) => void): Components
   };
 }
 
+function safeUrlTransform(url: string): string {
+  const trimmed = url.trim();
+  if (trimmed.startsWith(FILE_NOTE_LINK_SCHEME)) {
+    const id = trimmed.slice(FILE_NOTE_LINK_SCHEME.length).trim();
+    return /^[0-9a-f-]{36}$/i.test(id) ? `${FILE_NOTE_LINK_SCHEME}${id}` : "";
+  }
+  const colon = trimmed.indexOf(":");
+  const slash = trimmed.indexOf("/");
+  const question = trimmed.indexOf("?");
+  const hash = trimmed.indexOf("#");
+  if (
+    colon === -1
+    || (slash !== -1 && slash < colon)
+    || (question !== -1 && question < colon)
+    || (hash !== -1 && hash < colon)
+  ) {
+    return trimmed;
+  }
+  const protocol = trimmed.slice(0, colon).toLowerCase();
+  if (protocol === "http" || protocol === "https" || protocol === "mailto" || protocol === "tel") {
+    return trimmed;
+  }
+  return "";
+}
+
 /** Safe Markdown renderer: raw HTML is not rendered (react-markdown default). */
 export const Markdown = memo(function Markdown({ content, compact, onToggleTask }: { content: string; compact?: boolean; onToggleTask?: (line: number) => void }) {
   const comps = useMemo(() => (onToggleTask ? taskComponents(onToggleTask) : components), [onToggleTask]);
   return (
     <div className={cn("prose-talorys", compact && "text-sm leading-6")}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={comps} skipHtml>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={comps} urlTransform={safeUrlTransform} skipHtml>
         {content}
       </ReactMarkdown>
     </div>

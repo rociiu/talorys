@@ -75,7 +75,9 @@ to add the keys. To connect MCP servers that need a token, also set
 GitHub webhook sources with encrypted signing secrets, set `EVENT_CREDENTIAL_KEY`
 (see [Event Ingestion Pipeline](event-ingestion.md)). For web
 search, set `TAVILY_API_KEY` or `EXA_API_KEY`, or optionally `YDC_API_KEY` for
-You.com, which also works without a key (see [Web search](web-search.md)).
+You.com, which also works without a key (see [Web search](web-search.md)). To enable the optional
+private Files library, create a private R2 bucket and uncomment the `r2_buckets` (`FILES`) block
+in `wrangler.standalone.jsonc` (see [Files](files.md)).
 
 `OWNER_PASSWORD` is the plain password, for deploys that cannot hash it
 beforehand. It must pass the installer's strength check (10+ characters, mixed
@@ -177,10 +179,22 @@ device limit. Existing production keys should not be rotated for this test.
 and Durable Object class, appends (never edits) migrations, keeps secrets, and
 re-verifies. Schema migrations run transactionally inside the Durable Object.
 
+## Optional Files library (Cloudflare R2)
+
+Standard deployments do not require R2 and create no bucket. To opt into the private Files
+library, run `npx create-talorys@latest --files` on a fresh install or
+`npx create-talorys@latest enable files` inside an existing installation directory (pass
+`--accept-r2-billing` alongside `--yes` for non-interactive runs). Enabling Files displays a
+Cloudflare R2 subscription and account-wide overage disclosure, creates one private R2 Standard
+bucket bound only to the agent Worker (`FILES`), persists the bucket name before creation for
+crash-safe resume, refuses to adopt unexpected pre-existing buckets, and fails closed on future
+updates if a provisioned bucket goes missing. See [docs/files.md](files.md).
+
 ## Permissions
 
 OAuth login (default) uses Wrangler's standard scopes. API tokens need Workers
-Scripts:Edit, Cloudflare Pages:Edit, Workers AI:Read and Account Settings:Read.
+Scripts:Edit, Cloudflare Pages:Edit, Workers AI:Read and Account Settings:Read
+(plus `Account › Workers R2 Storage › Edit` only when opting into `--files` or `enable files`).
 A Global API Key is never required.
 
 ## Publishing the npm package (maintainers)

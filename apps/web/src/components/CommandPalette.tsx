@@ -6,7 +6,9 @@ import {
   Brain,
   CalendarClock,
   CheckSquare,
+  FileText,
   FolderKanban,
+  HardDrive,
   House,
   Loader2,
   LogOut,
@@ -21,6 +23,7 @@ import {
   Webhook,
 } from "lucide-react";
 import { useConversations, useNotes, useProjects, useSetTheme } from "../hooks/queries";
+import { useFileCapability, useFilesSearch } from "../hooks/files";
 import { useSession } from "../hooks/session";
 import { filterAndRankGroups, type RankableItem, type SearchGroupInput } from "../lib/commandSearch";
 import { displayNoteTitle } from "../lib/noteTitle";
@@ -64,6 +67,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const notes = useNotes(debouncedQuery, { enabled: open, staleTime: 30_000 });
   const projects = useProjects({ enabled: open, staleTime: 30_000 });
   const conversations = useConversations(debouncedQuery, { enabled: open, staleTime: 30_000 });
+  const fileCap = useFileCapability();
+  const filesEnabled = open && !!fileCap.data?.configured;
+  const filesSearch = useFilesSearch(debouncedQuery, { enabled: filesEnabled, staleTime: 30_000 });
 
   const restorePreviousFocus = useCallback(() => {
     if (skipFocusRestoreRef.current) {
@@ -146,6 +152,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { id: "nav-tasks", label: t("nav.tasks"), icon: CheckSquare, run: () => runNavigation("/tasks") },
       { id: "nav-projects", label: t("nav.projects"), icon: FolderKanban, run: () => runNavigation("/projects") },
       { id: "nav-notes", label: t("nav.notes"), icon: NotebookPen, run: () => runNavigation("/notes") },
+      ...(fileCap.data?.configured
+        ? [{ id: "nav-files", label: t("nav.files"), icon: HardDrive, run: () => runNavigation("/files") }]
+        : []),
       { id: "nav-memory", label: t("nav.memory"), icon: Brain, run: () => runNavigation("/memory") },
       { id: "nav-automations", label: t("nav.automations"), icon: CalendarClock, run: () => runNavigation("/automations") },
       { id: "nav-events", label: t("nav.events"), icon: Webhook, run: () => runNavigation("/events") },
@@ -177,16 +186,31 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       run: () => runNavigation(`/chat/${c.id}`),
     }));
 
+    const fileItems: CommandItem[] = fileCap.data?.configured
+      ? (filesSearch.data ?? []).map((f) => ({
+          id: `file-${f.id}`,
+          label: f.name,
+          secondary: f.content_snippet ?? f.description,
+          serverMatched: isServerSynced && !filesSearch.isPlaceholderData,
+          icon: FileText,
+          run: () => runNavigation(`/files/${f.id}`),
+        }))
+      : [];
+
     return [
       { id: "actions", title: t("command.groupActions"), items: actionItems, defaultLimit: 5, searchLimit: 5 },
-      { id: "pages", title: t("command.groupPages"), items: pageItems, defaultLimit: 9, searchLimit: 5 },
+      { id: "pages", title: t("command.groupPages"), items: pageItems, defaultLimit: 10, searchLimit: 5 },
       { id: "projects", title: t("command.groupProjects"), items: projectItems, defaultLimit: 4, searchLimit: 6 },
+      ...(fileItems.length > 0 ? [{ id: "files", title: t("command.groupFiles"), items: fileItems, defaultLimit: 4, searchLimit: 6 }] : []),
       { id: "notes", title: t("command.groupNotes"), items: noteItems, defaultLimit: 4, searchLimit: 6 },
       { id: "chats", title: t("command.groupChats"), items: chatItems, defaultLimit: 4, searchLimit: 6 },
     ];
   }, [
     t,
     isDark,
+    fileCap.data?.configured,
+    filesSearch.data,
+    filesSearch.isPlaceholderData,
     projects.data,
     notes.data,
     notes.isPlaceholderData,
@@ -205,7 +229,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const activeItem = safeIndex >= 0 ? flatItems[safeIndex] : undefined;
   const activeOptionId = activeItem ? `${baseId}-opt-${activeItem.id}` : undefined;
 
-  const isSearching = open && (notes.isFetching || conversations.isFetching || projects.isLoading);
+  const isSearching = open && (notes.isFetching || conversations.isFetching || projects.isLoading || (filesEnabled && filesSearch.isFetching));
   const hasLoadError = open && (notes.isError || conversations.isError || projects.isError);
 
   useEffect(() => {

@@ -13,8 +13,9 @@ export const FAKE_WRANGLER = join(dirname(fileURLToPath(import.meta.url)), "fake
 export interface FakeState {
   loggedIn: boolean;
   accounts: { id: string; name: string }[];
-  workers: Record<string, Record<string, { secrets: Record<string, { length: number; prefix: string }>; migrations: unknown[]; workers_dev: boolean; vars: Record<string, string>; deploys: number; durableObjectData: string }>>;
+  workers: Record<string, Record<string, { secrets: Record<string, { length: number; prefix: string }>; migrations: unknown[]; workers_dev: boolean; vars: Record<string, string>; r2_buckets?: { binding: string; bucket_name: string }[]; deploys: number; durableObjectData: string }>>;
   pages: Record<string, Record<string, { subdomain: string; deployments: number }>>;
+  r2?: Record<string, Record<string, { created_at: string }>>;
   calls: { key: string; args: string[]; account: string }[];
   failNext: Record<string, string>;
   subdomainSuffix?: string;

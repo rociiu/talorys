@@ -111,7 +111,10 @@ export class NoteRepository {
 
   delete(id: string): void {
     this.require(id);
-    this.db.run(`DELETE FROM tal_notes WHERE id = ?`, id);
+    this.db.transaction(() => {
+      this.db.run(`DELETE FROM tal_note_files WHERE note_id = ?`, id);
+      this.db.run(`DELETE FROM tal_notes WHERE id = ?`, id);
+    });
   }
 }
 
@@ -199,6 +202,7 @@ export class ProjectRepository {
         const revision = allocateNoteRevision(this.db);
         this.db.run(`UPDATE tal_notes SET revision = ?, project_id = NULL WHERE id = ?`, revision, note.id);
       }
+      this.db.run(`DELETE FROM tal_project_files WHERE project_id = ?`, id);
       this.db.run(`DELETE FROM tal_projects WHERE id = ?`, id);
     });
   }

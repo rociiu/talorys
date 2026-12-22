@@ -23,9 +23,22 @@ chatRoutes.get("/conversations/:id", (c) => {
   const s = c.env.agent.services;
   const conversation = s.conversations.require(c.req.param("id"));
   const { summary: _s, summary_upto: _u, summary_upto_id: _i, summary_upto_offset: _o, ...rest } = conversation;
+  const rawMessages = s.taskPlans.withCurrentState(s.pendingActions.withCurrentStatus(s.conversations.messages(conversation.id)));
+  const msgIds = rawMessages.map((m) => m.id);
+  const attachmentsByMsg = s.files.links.listForMessages(msgIds);
+  const citationsByMsg = s.files.links.listCitationsForMessages(msgIds);
+  const messages = rawMessages.map((m) => {
+    const attachments = attachmentsByMsg.get(m.id);
+    const citations = citationsByMsg.get(m.id);
+    return {
+      ...m,
+      ...(attachments?.length ? { attachments } : {}),
+      ...(citations?.length ? { citations } : {}),
+    };
+  });
   return c.json({
     conversation: rest,
-    messages: s.taskPlans.withCurrentState(s.pendingActions.withCurrentStatus(s.conversations.messages(conversation.id))),
+    messages,
     streaming: c.env.agent.activeRuns.has(conversation.id),
   });
 });
@@ -58,8 +71,20 @@ chatRoutes.delete("/conversations", async (c) => {
 chatRoutes.post("/chat", async (c) => {
   const input = await body(c, chatRequestSchema, 64 * 1024);
   const agent = c.env.agent;
+  if ((input.attachments?.length || input.project_id) && (c.get("remote") || !c.get("sessionId"))) {
+    throw new AppError("FORBIDDEN", "File attachments require an owner session.");
+  }
   if (input.conversation_id && agent.activeRuns.has(input.conversation_id)) {
     throw new AppError("CONFLICT", "A response is already being generated in this conversation.");
+  }
+  // Validate attachments and project scope before starting the SSE stream so invalid requests fail with clean HTTP errors.
+  if (!input.retry && input.attachments?.length) {
+    for (const att of input.attachments) {
+      agent.services.files.links.validateAttachable(att.file_id, att.version_id);
+    }
+  }
+  if (input.project_id && !agent.services.projects.get(input.project_id)) {
+    throw new NotFoundError("Project not found.");
   }
   const controller = new AbortController();
   // Claim the conversation now, before any await, so a concurrent request sees the conflict.
@@ -93,6 +118,8 @@ chatRoutes.post("/chat", async (c) => {
         conversationId: input.conversation_id,
         message: input.message,
         retry: input.retry,
+        attachments: input.attachments,
+        projectId: input.project_id,
         signal,
       })) {
         if (event.type === "start" || event.type === "title") {

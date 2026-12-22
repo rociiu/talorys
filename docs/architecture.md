@@ -311,7 +311,13 @@ confirming. A turn the owner stops withdraws any plan it proposed.
 `tal_login_attempts`, `tal_usage_daily`, `tal_model_usage_daily`,
 `tal_memory_reviews`, `tal_push_subscriptions`, `tal_event_sources`,
 `tal_events`, `tal_event_rules`, `tal_event_action_runs`, `tal_event_dedup`,
-`tal_event_daily_counts`, plus FTS tables. Migration 3
+`tal_event_daily_counts`, optional Files tables (`tal_file_revision_seq`,
+`tal_folders`, `tal_files`, `tal_file_versions`, `tal_file_uploads`,
+`tal_file_upload_attempts`, `tal_file_jobs`, `tal_file_derivatives`,
+`tal_file_documents`, `tal_file_chunks`, `tal_file_chunks_fts`,
+`tal_file_usage`, `tal_file_ops_daily`, `tal_file_cleanup_queue`,
+`tal_file_export_pins`, `tal_task_files`, `tal_project_files`,
+`tal_note_files`, `tal_message_files`, `tal_message_citations`), plus FTS tables. Migration 3
 added `tal_messages.source` (chat or import); migration 4 added memory lifecycle
 columns (`status`, `superseded_by`, `valid_from`, `valid_until`) and the
 `tal_memory_reviews` table; existing memories default to `active`. Migration 5
@@ -333,7 +339,31 @@ migration 18 adds `tal_pending_actions.claimed_at`, `tal_conversations.summary_u
 migration 19 adds `tal_chat_turn_uncertainty` for durable legacy retry protection,
 `tal_conversations.summary_upto_offset` for resumable Unicode-safe summary cursors,
 and `tal_mcp_servers.auth_generation` for OAuth authorization identity binding (conservatively
-invalidating unclaimed pre-migration pending MCP approvals).
+invalidating unclaimed pre-migration pending MCP approvals);
+migration 20 adds the optional Files & Connected Workspace schema (folders, immutable file
+versions, durable 3-step upload sessions/attempts, background jobs/cleanup queue, bounded
+extracted document chunks + FTS5 index, usage/ops ledgers, export pins, and typed
+task/project/note/message file link tables) with export snapshot invalidation triggers.
+
+## Optional Files & Storage (R2)
+
+`apps/agent/src/files/` — see [files.md](files.md).
+
+- **Storage adapter (`files/storage.ts`)**: narrow `FileStorage` interface backed by
+  `R2FileStorage` (strictly scoped to `talorys/<installation_id>/`) when the optional `FILES`
+  R2 binding is present, or disabled cleanly when absent.
+- **3-step uploads (`files/uploads.ts`)**: idempotent reservation, raw binary streaming with
+  exact byte-length enforcement, incremental SHA-256 hashing, magic-byte MIME sniffing,
+  distinct attempt keys, claim generation fencing, and zero SQLite transactions held across R2 I/O.
+- **Document extraction & retrieval (`files/processing.ts`, `files/retrieval.ts`)**: on-demand
+  native UTF-8 or consented Workers AI `toMarkdown()` conversion, 512 KiB canonical Markdown
+  derivative in R2, generation-fenced FTS5 chunk publication, scoped BM25 retrieval under tight
+  context budgets, prompt-injection framing, outbound tool (`web_search`, `mcp_*`) and
+  `autoMemory` suppression on document turns, and server-side citation validation.
+- **Durable jobs & complete backups (`files/jobs.ts`, `files/backup.ts`)**: coalesced Agents SDK
+  scheduler (`runFileJobs`) for extraction, purge deletion, orphan reclamation, 30-day trash
+  expiration, and bounded daily prefix reconciliation; snapshot export pins and SHA-256 verified
+  staged backup/restore.
 
 ## Event Ingestion Pipeline
 
@@ -370,7 +400,9 @@ invalidating unclaimed pre-migration pending MCP approvals).
 
 ## Free-tier choices
 
-No KV/D1/R2/Vectorize/Workflows. One Durable Object holds everything. Static
+Default installs provision no KV/D1/R2/Vectorize/Workflows — one Durable Object holds everything.
+Cloudflare R2 is strictly opt-in (`--files` / `enable files`) and carries its own Cloudflare R2
+subscription and account-wide overage caveats (see [files.md](files.md)). Static
 assets are served without invoking Functions (Pages routes only `/api/*` to the
 function). Reminders and digests are deterministic. Chat context allocation
 (`agent/context-budget.ts`) reserves mandatory system instructions and the full

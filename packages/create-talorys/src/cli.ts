@@ -15,6 +15,8 @@ const HELP = `create-talorys — deploy Talorys, your personal AI agent, to your
 
 Usage
   npx create-talorys@latest [directory]     Install (or safely resume an interrupted install)
+  npx create-talorys@latest --files         Install with optional private R2-backed Files library
+  npx create-talorys@latest enable files    Enable optional Files library on an existing installation
   npx create-talorys@latest update          Update an existing installation, keeping all data
   npx create-talorys@latest status          Show deployment status and health
   npx create-talorys@latest doctor          Diagnose common problems
@@ -25,6 +27,8 @@ Options
   --account-id <id>     Cloudflare account to use
   --name <name>         Agent name (default: Talorys)
   --semantic / --no-semantic  Turn semantic recall on or off without asking (default No; update keeps the last answer)
+  --files               Opt in to optional Cloudflare R2 Files library (requires R2 subscription)
+  --accept-r2-billing   Acknowledge R2 subscription and overage disclosure non-interactively
   -y, --yes             Skip confirmation prompts
   -h, --help            Show this help
   -v, --version         Show version
@@ -34,7 +38,7 @@ Environment
   CLOUDFLARE_API_TOKEN     Use an API token instead of browser login
 `;
 
-const COMMANDS = new Set(["install", "update", "status", "doctor", "reset-password", "help"]);
+const COMMANDS = new Set(["install", "update", "enable", "status", "doctor", "reset-password", "help"]);
 
 function defaultDir(positional?: string): string {
   if (positional) return resolve(positional);
@@ -54,6 +58,7 @@ async function status(dir: string, deps: Deps): Promise<number> {
       `Account        ${manifest.account_name ?? manifest.account_id}`,
       `Worker         ${manifest.worker_name}`,
       `Pages project  ${manifest.pages_project_name}`,
+      `Files (R2)     ${manifest.files?.enabled ? `enabled (${manifest.files.bucket_name})` : "off"}`,
       `URL            ${manifest.public_url ?? "(not deployed yet)"}`,
     ].join("\n"),
   );
@@ -116,6 +121,16 @@ async function doctor(dir: string, deps: Deps): Promise<number> {
       problems.push(`Pages project ${manifest.pages_project_name} not found — re-run the installer.`);
       ui.error(problems.at(-1)!);
     }
+    if (manifest.files?.enabled) {
+      if (await wrangler.r2BucketExists(manifest.files.bucket_name)) {
+        ui.success(`Files R2 bucket ${manifest.files.bucket_name} exists`);
+      } else {
+        problems.push(`Files R2 bucket ${manifest.files.bucket_name} not found in account ${account.name}.`);
+        ui.error(problems.at(-1)!);
+      }
+    } else {
+      ui.info("Files (R2) not enabled — run `npx create-talorys@latest enable files` to opt in.");
+    }
   }
   if (manifest.public_url) {
     const checks = await runChecks(manifest.public_url, fetch);
@@ -136,6 +151,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       name: { type: "string" },
       semantic: { type: "boolean" },
       "no-semantic": { type: "boolean" },
+      files: { type: "boolean" },
+      "accept-r2-billing": { type: "boolean" },
       yes: { type: "boolean", short: "y" },
       help: { type: "boolean", short: "h" },
       version: { type: "boolean", short: "v" },
@@ -150,9 +167,15 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     return 0;
   }
   const semantic = values["no-semantic"] ? false : values.semantic;
-  const [first, second] = positionals;
+  const [first, second, third] = positionals;
   const command = first && COMMANDS.has(first) ? first : "install";
-  const dirArg = values.dir ?? (command === "install" ? (first && !COMMANDS.has(first) ? first : second) : second);
+  const dirArg =
+    values.dir
+    ?? (command === "enable"
+      ? third
+      : command === "install"
+        ? (first && !COMMANDS.has(first) ? first : second)
+        : second);
   const dir = defaultDir(dirArg);
   if (command === "help") {
     process.stdout.write(HELP);
@@ -169,10 +192,43 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       case "install":
       case "update":
         await install(
-          { dir, yes: values.yes, accountId: values["account-id"], agentName: values.name, semantic, password, mode: command },
+          {
+            dir,
+            yes: values.yes,
+            accountId: values["account-id"],
+            agentName: values.name,
+            semantic,
+            files: values.files,
+            acceptR2Billing: values["accept-r2-billing"],
+            password,
+            mode: command,
+          },
           deps,
         );
         return 0;
+      case "enable": {
+        if (second !== "files") {
+          throw new CliError(
+            `Unknown feature "${second ?? ""}".`,
+            "Currently supported: `npx create-talorys@latest enable files`.",
+          );
+        }
+        await install(
+          {
+            dir,
+            yes: values.yes,
+            accountId: values["account-id"],
+            agentName: values.name,
+            semantic,
+            files: true,
+            acceptR2Billing: values["accept-r2-billing"],
+            password,
+            mode: "update",
+          },
+          deps,
+        );
+        return 0;
+      }
       case "reset-password":
         await resetPassword({ dir, password }, deps);
         return 0;

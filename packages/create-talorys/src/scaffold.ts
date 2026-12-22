@@ -44,6 +44,7 @@ export interface ScaffoldInput {
   timezone: string;
   agentName: string;
   semanticDefault?: boolean;
+  filesBucketName?: string;
 }
 
 /**
@@ -72,6 +73,7 @@ export function scaffoldProject(input: ScaffoldInput, templates = templatesDir()
         timezone: input.timezone,
         agentName: input.agentName,
         semanticDefault: input.semanticDefault,
+        filesBucketName: input.filesBucketName,
       }),
     ),
   );
@@ -93,11 +95,12 @@ installer uses \`talorys.json\` to find your Cloudflare resources.
 | Resource | Name |
 | --- | --- |
 | Agent Worker (private) | \`${input.workerName}\` |
-| Pages project | \`${input.pagesProjectName}\` |
+| Pages project | \`${input.pagesProjectName}\` |${input.filesBucketName ? `\n| Files R2 bucket (private) | \`${input.filesBucketName}\` |` : ""}
 
 Commands (run inside this directory):
 
 - \`npx create-talorys@latest update\` — update to the latest version (keeps all data)
+- \`npx create-talorys@latest enable files\` — enable optional R2-backed Files library
 - \`npx create-talorys@latest status\` — show deployment status
 - \`npx create-talorys@latest doctor\` — diagnose problems
 - \`npx create-talorys@latest reset-password\` — set a new owner password

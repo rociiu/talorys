@@ -1,0 +1,299 @@
+import { expect, type Page, test } from "@playwright/test";
+
+const PASSWORD = process.env.TALORYS_DEV_PASSWORD || "talorys-dev-password";
+
+async function login(page: Page) {
+  await page.goto("/");
+  await page.getByPlaceholder("Owner password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Unlock" }).click();
+  await expect(page.getByRole("heading", { name: /Good (morning|afternoon|evening)/ })).toBeVisible();
+}
+
+const FILE_ID = "11111111-1111-4111-8111-111111111111";
+const VERSION_ID = "22222222-2222-4222-8222-222222222222";
+const FOLDER_ID = "33333333-3333-4333-8333-333333333333";
+
+test.describe("Talorys Files & Connected Workspace", () => {
+  test("hides Files nav by default when R2 is not configured and shows calm setup guidance in /files and Settings", async ({ page }) => {
+    await login(page);
+
+    // Main sidebar hides Files when no R2 bucket is configured
+    const nav = page.getByRole("navigation", { name: "Main" }).first();
+    await expect(nav.getByRole("link", { name: "Files" })).toHaveCount(0);
+
+    // Direct navigation to /files shows opt-in setup guidance + R2 billing disclosure
+    await page.goto("/files");
+    await expect(page.getByRole("heading", { name: "Files", exact: true })).toBeVisible();
+    await expect(page.getByText("Files storage is not enabled")).toBeVisible();
+    await expect(page.getByText(/npx create-talorys@latest enable files/)).toBeVisible();
+    await expect(page.getByText(/Cloudflare R2 requires its own subscription/i)).toBeVisible();
+
+    // Settings -> Integrations shows Files & Storage setup card cleanly
+    await page.goto("/settings?tab=Integrations");
+    await expect(page.getByText("Files & Storage (R2)")).toBeVisible();
+    await expect(page.getByText("Files storage is not enabled")).toBeVisible();
+  });
+
+  test("renders full Files library, folder navigation, safe preview, details drawer, and Settings usage when configured", async ({ page }) => {
+    const nowIso = new Date().toISOString();
+
+    await page.route("**/api/files/capability", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          configured: true,
+          enabled: true,
+          available: true,
+          degraded: false,
+          ai_conversion_available: true,
+          indexing_available: true,
+          last_storage_ok_at: nowIso,
+          limits: {
+            max_storage_bytes: 8_000_000_000,
+            max_original_bytes: 52_428_800,
+            max_extract_bytes: 10_485_760,
+            max_extracted_utf8_bytes: 524_288,
+            max_chunks_per_version: 128,
+            max_aggregate_index_bytes: 67_108_864,
+            max_files: 10_000,
+            max_versions: 20_000,
+            max_active_uploads: 3,
+            max_upload_bytes_per_day: 524_288_000,
+            max_chat_attachments: 5,
+            max_folder_depth: 16,
+            trash_retention_days: 30,
+            max_processing_jobs_per_day: 10,
+            max_class_a_ops_per_day: 10_000,
+            max_class_b_ops_per_day: 50_000,
+          },
+        }),
+      }),
+    );
+
+    await page.route("**/api/files/usage", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          day: nowIso.slice(0, 10),
+          configured: true,
+          enabled: true,
+          degraded: false,
+          storage: {
+            committed_bytes: 2048,
+            reserved_bytes: 0,
+            cleanup_bytes: 0,
+            derivative_bytes: 512,
+            total_managed_bytes: 2560,
+            limit_bytes: 8_000_000_000,
+            file_count: 1,
+            max_files: 10_000,
+            version_count: 1,
+            max_versions: 20_000,
+            active_uploads: 0,
+            max_active_uploads: 3,
+          },
+          index: { indexed_bytes: 512, limit_bytes: 67_108_864, indexing_available: true },
+          today: {
+            upload_bytes: 2048,
+            upload_bytes_limit: 524_288_000,
+            class_a_ops: 3,
+            class_a_ops_limit: 10_000,
+            class_b_ops: 5,
+            class_b_ops_limit: 50_000,
+            processing_jobs: 1,
+            processing_jobs_limit: 10,
+          },
+          health: {
+            last_storage_ok_at: nowIso,
+            last_reconcile_at: nowIso,
+            pending_jobs: 0,
+            failed_jobs: 0,
+            pending_cleanup_objects: 0,
+            missing_versions: 0,
+            orphan_objects: 0,
+          },
+          warnings: [],
+          dashboard_url: "https://dash.cloudflare.com/?to=/:account/r2/overview",
+          note: "Local estimate only.",
+        }),
+      }),
+    );
+
+    await page.route("**/api/files/jobs*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ jobs: [] }) }),
+    );
+
+    await page.route("**/api/folders*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          folders: [
+            {
+              id: FOLDER_ID,
+              parent_id: null,
+              name: "Specifications",
+              revision: 1,
+              file_count: 1,
+              subfolder_count: 0,
+              created_at: nowIso,
+              updated_at: nowIso,
+            },
+          ],
+        }),
+      }),
+    );
+
+    const sampleFile = {
+      id: FILE_ID,
+      folder_id: null,
+      name: "architecture.md",
+      description: "Core architecture overview",
+      favorite: true,
+      current_version_id: VERSION_ID,
+      state: "active",
+      revision: 1,
+      size_bytes: 2048,
+      mime_type: "text/markdown",
+      preview_kind: "markdown",
+      processing_status: "ready",
+      link_count: 2,
+      created_at: nowIso,
+      updated_at: nowIso,
+      trashed_at: null,
+    };
+
+    await page.route(new RegExp(`/api/files/${FILE_ID}/preview`), (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          preview: {
+            file_id: FILE_ID,
+            version_id: VERSION_ID,
+            name: "architecture.md",
+            mime_type: "text/markdown",
+            preview_kind: "markdown",
+            available: true,
+            truncated: false,
+            text: "# Architecture\nPrivate R2 storage for Talorys.",
+          },
+        }),
+      }),
+    );
+
+    await page.route(new RegExp(`/api/files/${FILE_ID}/versions`), (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          versions: [
+            {
+              id: VERSION_ID,
+              file_id: FILE_ID,
+              version_number: 1,
+              size_bytes: 2048,
+              declared_mime: "text/markdown",
+              detected_mime: "text/markdown",
+              sha256: "a".repeat(64),
+              state: "ready",
+              is_current: true,
+              pinned_reference_count: 1,
+              processing_status: "ready",
+              created_at: nowIso,
+            },
+          ],
+        }),
+      }),
+    );
+
+    await page.route(new RegExp(`/api/files/${FILE_ID}/links`), (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ links: [], total: 0, limit: 50, offset: 0 }),
+      }),
+    );
+
+    await page.route(new RegExp(`/api/files/${FILE_ID}(\\?.*)?$`), (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          file: {
+            ...sampleFile,
+            current_version: {
+              id: VERSION_ID,
+              file_id: FILE_ID,
+              version_number: 1,
+              size_bytes: 2048,
+              declared_mime: "text/markdown",
+              detected_mime: "text/markdown",
+              sha256: "a".repeat(64),
+              state: "ready",
+              is_current: true,
+              pinned_reference_count: 1,
+              processing_status: "ready",
+              created_at: nowIso,
+            },
+            processing: {
+              version_id: VERSION_ID,
+              status: "ready",
+              active_generation: 1,
+              pending_generation: null,
+              converter: "native:utf8",
+              truncated: false,
+              truncation_reason: null,
+              diagnostic: null,
+              indexed_bytes: 512,
+              chunk_count: 2,
+              processed_at: nowIso,
+              updated_at: nowIso,
+            },
+            folder_path: [],
+            link_summary: { total: 2, tasks: 1, projects: 1, notes: 0, messages: 0 },
+          },
+        }),
+      }),
+    );
+
+    await page.route(/\/api\/files(\?.*)?$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ files: [sampleFile], next_cursor: null }),
+      }),
+    );
+
+    await login(page);
+
+    // Sidebar now includes Files
+    const nav = page.getByRole("navigation", { name: "Main" }).first();
+    await nav.getByRole("link", { name: "Files" }).click();
+    await expect(page).toHaveURL(/\/files/);
+    await expect(page.getByRole("heading", { name: "Files", exact: true })).toBeVisible();
+    await expect(page.getByText("Specifications")).toBeVisible();
+    await expect(page.getByText("architecture.md")).toBeVisible();
+
+    // Open file details drawer
+    await page.getByText("architecture.md").first().click();
+    await expect(page.getByText("Core architecture overview")).toBeVisible();
+
+    // Settings -> Integrations shows configured storage usage meter & complete backup controls
+    await page.goto("/settings?tab=Integrations");
+    await expect(page.getByText("Files & Storage (R2)")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Check storage" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Export Files backup" })).toBeVisible();
+  });
+
+  test("Files page fits viewport cleanly on mobile @mobile", async ({ page, isMobile }) => {
+    test.skip(!isMobile, "mobile only");
+    await login(page);
+    await page.goto("/files");
+    await expect(page.getByRole("heading", { name: "Files", exact: true })).toBeVisible();
+    const width = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  });
+});

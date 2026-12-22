@@ -11,6 +11,7 @@ import { type Database, newId, now } from "../db/database";
 import type { TaskRepository } from "../db/repositories/tasks";
 import { decodeTools } from "../db/repositories/conversations";
 import type { ProjectRepository } from "../db/repositories/notes";
+import type { FileLinkRepository } from "../db/repositories/file-links";
 import { AppError, NotFoundError, ValidationError } from "../api/errors";
 import type { ActivityLog } from "./usage";
 import { parseLocalDateTime } from "./time";
@@ -58,6 +59,7 @@ export class TaskPlanService {
     private readonly tasks: TaskRepository,
     private readonly projects: ProjectRepository,
     private readonly activity: ActivityLog,
+    private readonly fileLinks?: FileLinkRepository,
   ) {}
 
   /**
@@ -102,7 +104,13 @@ export class TaskPlanService {
     } else if (input.new_project) {
       project = { mode: "new", name: input.new_project };
     }
-    const content = this.normalize({ title: input.title, description: input.description ?? "", project, tasks });
+    const content = this.normalize({
+      title: input.title,
+      description: input.description ?? "",
+      project,
+      tasks,
+      ...(input.source_files?.length ? { source_files: input.source_files } : {}),
+    });
     const ts = now();
     const row: DraftRow = {
       id: newId(),
@@ -189,6 +197,17 @@ export class TaskPlanService {
       const taskIds = plan.tasks.map((t, i) =>
         this.tasks.create({ title: t.title, description: t.description, priority: t.priority, due_at: dues[i] ?? null, project_id: projectId }).id,
       );
+      if (this.fileLinks && plan.source_files?.length) {
+        for (const sf of plan.source_files) {
+          this.fileLinks.validateAttachable(sf.file_id, sf.version_id ?? null);
+          for (const taskId of taskIds) {
+            this.fileLinks.attach("task", taskId, sf.file_id, sf.version_id ?? null, { inTransaction: true });
+          }
+          if (projectId && projectCreated) {
+            this.fileLinks.attach("project", projectId, sf.file_id, sf.version_id ?? null, { inTransaction: true });
+          }
+        }
+      }
       const result: TaskPlanResult = { task_ids: taskIds, project_id: projectId, project_created: projectCreated };
       this.db.run(`UPDATE tal_task_plan_drafts SET result = ? WHERE id = ?`, JSON.stringify(result), id);
       this.activity.record("task_plan.confirmed", `Created ${taskIds.length} task(s) from the plan “${plan.title}”`);
@@ -287,6 +306,19 @@ export class TaskPlanService {
       if (existing && existing.name.toLowerCase() === plan.project.name.trim().toLowerCase()) {
         plan.project = { mode: "existing", id: existing.id, name: existing.name };
       }
+    }
+    if (plan.source_files?.length && this.fileLinks) {
+      const deduped = new Map<string, NonNullable<TaskPlanContent["source_files"]>[number]>();
+      for (const sf of plan.source_files) {
+        this.fileLinks.validateAttachable(sf.file_id, sf.version_id ?? null);
+        const fileRow = this.db.one<{ name: string }>(`SELECT name FROM tal_files WHERE id = ?`, sf.file_id);
+        deduped.set(sf.file_id, {
+          file_id: sf.file_id,
+          version_id: sf.version_id ?? null,
+          name: fileRow?.name ?? sf.name,
+        });
+      }
+      plan.source_files = [...deduped.values()];
     }
     return plan;
   }

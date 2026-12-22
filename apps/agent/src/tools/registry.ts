@@ -4,6 +4,7 @@ import type { PendingAction } from "@talorys/shared";
 import { AppError, NotFoundError } from "../api/errors";
 import type { z } from "zod";
 import type { Services } from "../services/container";
+import type { ScopedDocumentTarget } from "../files/retrieval";
 
 export type ToolPermission = "read" | "write" | "destructive";
 
@@ -33,6 +34,12 @@ export interface ToolContext {
   retryUncertain?: boolean;
   /** Called if an already-dispatched async tool finishes after the executor has been sealed. */
   onLateSettlement?: (settlement: LateToolSettlement) => void;
+  /** Explicitly approved document scope for this chat turn (attached files or explicit project scope). */
+  documentScope?: {
+    targets: readonly ScopedDocumentTarget[];
+    versionIds: ReadonlySet<string>;
+    projectId?: string | null;
+  };
 }
 
 /** The exact target of a destructive call, resolved before anything changes. */

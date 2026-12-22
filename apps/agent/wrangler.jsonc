@@ -10,6 +10,8 @@
   "workers_dev": false,
   "preview_urls": false,
   "ai": { "binding": "AI" },
+  // Optional local R2 binding for Files development (default installs do not require R2):
+  // "r2_buckets": [{ "binding": "FILES", "bucket_name": "talorys-dev-files" }],
   "durable_objects": {
     "bindings": [{ "name": "TalorysAgent", "class_name": "TalorysAgent" }]
   },

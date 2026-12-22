@@ -27,6 +27,10 @@ import { EventClassifier, type EventAiProviderGetter } from "../events/classifie
 import { EventRetentionService } from "../events/retention";
 import { EventDispatcher, type EventScheduler } from "../events/dispatcher";
 import { EventIngestionService } from "../events/ingestion";
+import { FileService } from "../files/service";
+import type { FileJobScheduler } from "../files/jobs";
+import type { DocumentConverter } from "../files/processing";
+import type { FileStorage } from "../files/storage";
 
 /** All data services for the single owner, bound to one Durable Object's storage. */
 export interface Services {
@@ -60,6 +64,7 @@ export interface Services {
   eventRetention: EventRetentionService;
   eventDispatcher: EventDispatcher;
   eventIngestion: EventIngestionService;
+  files: FileService;
 }
 
 export interface EventServiceHooks {
@@ -67,6 +72,18 @@ export interface EventServiceHooks {
   aiProvider?: EventAiProviderGetter;
   onNotificationsChanged?: () => void;
 }
+
+export interface FileServiceHooks {
+  scheduler?: FileJobScheduler;
+  getConverter?: () => DocumentConverter | null;
+  storageOverride?: FileStorage;
+}
+
+const noopFileScheduler: FileJobScheduler = {
+  schedule: async () => "noop",
+  cancel: async () => undefined,
+  exists: async () => false,
+};
 
 const noopEventScheduler: EventScheduler = {
   schedule: async () => "noop",
@@ -82,6 +99,7 @@ export function createServices(
   memoryHooks: MemoryHistoryHooks = {},
   background: (work: Promise<unknown>) => void = () => {},
   eventHooks: EventServiceHooks = {},
+  fileHooks: FileServiceHooks = {},
 ): Services {
   const db = new Database(storage);
   const settings = new SettingsService(db, {
@@ -149,6 +167,17 @@ export function createServices(
     sessionSecret: env.SESSION_SECRET,
   });
 
+  const files = new FileService({
+    db,
+    settings,
+    activity,
+    installationId: env.TALORYS_INSTALLATION_ID ?? "local",
+    r2Bucket: env.FILES,
+    storageOverride: fileHooks.storageOverride,
+    getConverter: fileHooks.getConverter ?? (() => null),
+    scheduler: fileHooks.scheduler ?? noopFileScheduler,
+  });
+
   return {
     db,
     tasks,
@@ -171,7 +200,7 @@ export function createServices(
     memoryHistory,
     push,
     remote: new RemoteTokenService(db, settings, env.SESSION_SECRET),
-    taskPlans: new TaskPlanService(db, tasks, projects, activity),
+    taskPlans: new TaskPlanService(db, tasks, projects, activity, files.links),
     mcp: new McpService(db, env, activity),
     webSearch: new WebSearchService(env, settings, activity),
     eventSourcesRepo,
@@ -184,5 +213,6 @@ export function createServices(
     eventRetention,
     eventDispatcher,
     eventIngestion,
+    files,
   };
 }
