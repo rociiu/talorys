@@ -1357,7 +1357,7 @@ export const ko = {
   "files.manifestLoaded": "매니페스트 로드됨 — 바이너리 파일을 선택하거나 메타데이터만 복원하세요",
   "files.restoreBinaries": "바이너리 파일과 함께 복원",
   "files.restoreMetadataOnly": "메타데이터만 복원",
-  "files.backupImported": "파일 {files}개 가져옴, 바이너리 {binaries}개 복원됨 (누락 {missing}개)",
+  "files.backupImported": "파일 {files}개 가져옴. 버전 {binaries}개 복원, {reused}개 재사용, {missing}개 누락. 업로드 실패 {failed}건, 충돌 {conflicts}건.",
   "files.failedJobsHeading": "실패한 백그라운드 작업",
   "files.jobRetried": "작업이 재시도 대기열에 추가됨",
   "files.upload": "업로드",

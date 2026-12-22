@@ -198,7 +198,6 @@ export class FileLinkRepository {
   listForMessages(messageIds: readonly string[]): Map<string, MessageFileAttachment[]> {
     const out = new Map<string, MessageFileAttachment[]>();
     if (messageIds.length === 0) return out;
-    const ph = messageIds.map(() => "?").join(",");
     interface MsgRow {
       link_id: string;
       message_id: string;
@@ -222,9 +221,9 @@ export class FileLinkRepository {
        LEFT JOIN tal_files f ON f.id = l.file_id
        LEFT JOIN tal_file_versions v ON v.id = l.version_id
        LEFT JOIN tal_file_documents d ON d.version_id = l.version_id
-       WHERE l.message_id IN (${ph})
+       WHERE l.message_id IN (SELECT value FROM json_each(?))
        ORDER BY l.created_at ASC, l.id ASC`,
-      ...messageIds,
+      JSON.stringify(messageIds),
     );
     for (const row of rows) {
       let unavailableReason: MessageFileAttachment["unavailable_reason"] = null;
@@ -292,7 +291,6 @@ export class FileLinkRepository {
   listCitationsForMessages(messageIds: readonly string[]): Map<string, DocumentCitation[]> {
     const out = new Map<string, DocumentCitation[]>();
     if (messageIds.length === 0) return out;
-    const ph = messageIds.map(() => "?").join(",");
     interface CitRow {
       message_id: string;
       citation_key: string;
@@ -312,9 +310,9 @@ export class FileLinkRepository {
        FROM tal_message_citations c
        LEFT JOIN tal_files f ON f.id = c.file_id
        LEFT JOIN tal_file_versions v ON v.id = c.version_id
-       WHERE c.message_id IN (${ph})
+       WHERE c.message_id IN (SELECT value FROM json_each(?))
        ORDER BY c.citation_key ASC`,
-      ...messageIds,
+      JSON.stringify(messageIds),
     );
     for (const row of rows) {
       const unavailable = row.unavailable === 1 || !row.file_id || !row.f_state || row.f_state !== "active" || row.v_state !== "ready";

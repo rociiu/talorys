@@ -270,9 +270,7 @@ export class FileService {
   trash(id: string, expectedRevision: number): FileDetail {
     const row = this.files.trash(id, expectedRevision);
     // Cancel any queued extraction jobs for this file's versions so trashed content won't finish indexing later.
-    for (const v of this.files.listVersionRows(id, 500)) {
-      this.jobRepo.cancelActiveForTarget("extract", v.id);
-    }
+    this.jobRepo.cancelExtractionsForFile(id);
     this.deps.activity.record("file.trashed", `Moved file ${row.id} to Trash`);
     return this.getDetail(id);
   }
@@ -317,47 +315,7 @@ export class FileService {
         );
       }
 
-      const versions = this.files.listVersionRows(id, 500);
-      const derivBytes =
-        this.deps.db.one<{ b: number | null }>(
-          `SELECT sum(d.size_bytes) AS b FROM tal_file_derivatives d JOIN tal_file_versions v ON v.id = d.version_id WHERE v.file_id = ? AND d.state IN ('staging','active')`,
-          id,
-        )?.b ?? 0;
-      const origBytes = versions.reduce((sum, v) => sum + v.size_bytes, 0);
-
-      for (const v of versions) {
-        this.jobRepo.cancelActiveForTarget("extract", v.id);
-        this.deps.db.run(
-          `UPDATE tal_file_documents SET pending_generation = NULL, status = 'cancelled', updated_at = ? WHERE version_id = ?`,
-          now(),
-          v.id,
-        );
-        this.jobRepo.enqueueCleanup(v.object_key, "purge_file", v.size_bytes);
-      }
-      const derivs = this.deps.db.all<{ object_key: string; size_bytes: number }>(
-        `SELECT d.object_key, d.size_bytes FROM tal_file_derivatives d JOIN tal_file_versions v ON v.id = d.version_id WHERE v.file_id = ?`,
-        id,
-      );
-      for (const d of derivs) {
-        this.jobRepo.enqueueCleanup(d.object_key, "purge_file_derivative", d.size_bytes);
-      }
-
-      // Synchronously remove/anonymize references and hide file before physical cleanup completes.
-      this.links.unlinkForPurge(id);
-      this.deps.db.run(`UPDATE tal_files SET state = 'purging', updated_at = ? WHERE id = ?`, now(), id);
-      this.deps.db.run(`UPDATE tal_file_versions SET state = 'purging' WHERE file_id = ?`, id);
-      this.quota.moveCommittedToCleanup(origBytes, {
-        filesRemoved: 1,
-        versionsRemoved: versions.length,
-        derivativeBytes: derivBytes,
-      });
-
-      return this.jobRepo.enqueue({
-        kind: "purge_file",
-        target_id: id,
-        generation: 1,
-        max_attempts: 6,
-      });
+      return this.jobs.stagePurge(id);
     });
 
     if (opts.runImmediately && this.storage) {

@@ -1356,7 +1356,7 @@ export const zhTW = {
   "files.manifestLoaded": "清單已載入 — 請選擇二進位檔案或僅還原中繼資料",
   "files.restoreBinaries": "連同原始檔案還原",
   "files.restoreMetadataOnly": "僅還原中繼資料",
-  "files.backupImported": "已匯入 {files} 個檔案，還原 {binaries} 個原始檔案（仍有 {missing} 個缺失）",
+  "files.backupImported": "已匯入 {files} 個檔案。已還原 {binaries} 個版本，重複使用 {reused} 個，仍缺少 {missing} 個。上傳失敗 {failed} 個，衝突 {conflicts} 個。",
   "files.failedJobsHeading": "失敗的背景工作",
   "files.jobRetried": "工作已重新加入佇列",
   "files.upload": "上傳",

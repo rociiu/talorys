@@ -55,7 +55,7 @@ const components: Components = {
   },
   // Internal Talorys file references render as safe SPA links; external links open in a new tab without referrer or opener.
   a: ({ href, children }) => {
-    if (href && href.startsWith(FILE_NOTE_LINK_SCHEME)) {
+    if (href?.startsWith(FILE_NOTE_LINK_SCHEME)) {
       const id = href.slice(FILE_NOTE_LINK_SCHEME.length).trim();
       if (/^[0-9a-f-]{36}$/i.test(id)) {
         return (

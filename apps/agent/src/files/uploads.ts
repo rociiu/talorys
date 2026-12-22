@@ -493,7 +493,7 @@ export class FileUploadService {
       );
     }
     const attempt = this.getAttempt(upload.current_attempt_id);
-    if (!attempt || attempt.state !== "stored") {
+    if (attempt?.state !== "stored") {
       throw new AppError("CONFLICT", "No verified upload attempt found to complete.", undefined, undefined, "FILES_UPLOAD_EXPIRED");
     }
 

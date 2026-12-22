@@ -286,6 +286,27 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await expect(page.getByText("Files & Storage (R2)")).toBeVisible();
     await expect(page.getByRole("button", { name: "Check storage" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Export Files backup" })).toBeVisible();
+
+    // A partial restore reports failures and leaves the manifest selected for a retry.
+    await page.route("**/api/files/backup/import/manifest", (route) =>
+      route.fulfill({ json: { imported: {
+        files_imported: 2,
+        versions_reused: 1,
+        versions_awaiting_binary: 1,
+        awaiting_version_ids: [VERSION_ID],
+        conflicts: [{ version_id: "conflict", reason: "immutable_version_collision" }],
+      } } }),
+    );
+    await page.route(`**/api/files/backup/import/objects/${VERSION_ID}`, (route) => route.fulfill({ status: 400 }));
+    const manifestChooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Choose files manifest" }).click();
+    await (await manifestChooser).setFiles({ name: "manifest.json", mimeType: "application/json", buffer: Buffer.from("{}") });
+    const binaryChooser = page.waitForEvent("filechooser");
+    const restore = page.getByRole("button", { name: "Restore with binary files" });
+    await restore.click();
+    await (await binaryChooser).setFiles({ name: `${VERSION_ID}.bin`, mimeType: "application/octet-stream", buffer: Buffer.from("bad") });
+    await expect(page.getByText(/Still missing: 1. Failed uploads: 1. Conflicts: 1/)).toBeVisible();
+    await expect(restore).toBeEnabled();
   });
 
   test("Files page fits viewport cleanly on mobile @mobile", async ({ page, isMobile }) => {

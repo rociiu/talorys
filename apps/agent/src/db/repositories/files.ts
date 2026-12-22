@@ -205,21 +205,18 @@ export class FileRepository {
   batchLinkCounts(fileIds: readonly string[]): Map<string, number> {
     const counts = new Map<string, number>();
     if (fileIds.length === 0) return counts;
-    const placeholders = fileIds.map(() => "?").join(",");
     const rows = this.db.all<{ file_id: string; n: number }>(
-      `SELECT file_id, count(*) AS n FROM (
-         SELECT file_id FROM tal_task_files WHERE file_id IN (${placeholders})
+      `WITH ids AS (SELECT value FROM json_each(?))
+       SELECT file_id, count(*) AS n FROM (
+         SELECT file_id FROM tal_task_files WHERE file_id IN (SELECT value FROM ids)
          UNION ALL
-         SELECT file_id FROM tal_project_files WHERE file_id IN (${placeholders})
+         SELECT file_id FROM tal_project_files WHERE file_id IN (SELECT value FROM ids)
          UNION ALL
-         SELECT file_id FROM tal_note_files WHERE file_id IN (${placeholders})
+         SELECT file_id FROM tal_note_files WHERE file_id IN (SELECT value FROM ids)
          UNION ALL
-         SELECT file_id FROM tal_message_files WHERE file_id IN (${placeholders}) AND unavailable = 0
+         SELECT file_id FROM tal_message_files WHERE file_id IN (SELECT value FROM ids) AND unavailable = 0
        ) GROUP BY file_id`,
-      ...fileIds,
-      ...fileIds,
-      ...fileIds,
-      ...fileIds,
+      JSON.stringify(fileIds),
     );
     for (const row of rows) counts.set(row.file_id, row.n);
     return counts;
@@ -228,21 +225,18 @@ export class FileRepository {
   batchPinnedCountsByVersion(versionIds: readonly string[]): Map<string, number> {
     const counts = new Map<string, number>();
     if (versionIds.length === 0) return counts;
-    const placeholders = versionIds.map(() => "?").join(",");
     const rows = this.db.all<{ version_id: string; n: number }>(
-      `SELECT version_id, count(*) AS n FROM (
-         SELECT version_id FROM tal_task_files WHERE version_id IN (${placeholders})
+      `WITH ids AS (SELECT value FROM json_each(?))
+       SELECT version_id, count(*) AS n FROM (
+         SELECT version_id FROM tal_task_files WHERE version_id IN (SELECT value FROM ids)
          UNION ALL
-         SELECT version_id FROM tal_project_files WHERE version_id IN (${placeholders})
+         SELECT version_id FROM tal_project_files WHERE version_id IN (SELECT value FROM ids)
          UNION ALL
-         SELECT version_id FROM tal_note_files WHERE version_id IN (${placeholders})
+         SELECT version_id FROM tal_note_files WHERE version_id IN (SELECT value FROM ids)
          UNION ALL
-         SELECT version_id FROM tal_message_files WHERE version_id IN (${placeholders}) AND unavailable = 0
+         SELECT version_id FROM tal_message_files WHERE version_id IN (SELECT value FROM ids) AND unavailable = 0
        ) GROUP BY version_id`,
-      ...versionIds,
-      ...versionIds,
-      ...versionIds,
-      ...versionIds,
+      JSON.stringify(versionIds),
     );
     for (const row of rows) counts.set(row.version_id, row.n);
     return counts;
@@ -377,9 +371,8 @@ export class FileRepository {
       }
       if (snippets.size > 0) {
         const ids = [...snippets.keys()];
-        const ph = ids.map(() => "?").join(",");
-        where.push(`(f.name LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.id IN (${ph}))`);
-        params.push(pattern, pattern, ...ids);
+        where.push(`(f.name LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.id IN (SELECT value FROM json_each(?)))`);
+        params.push(pattern, pattern, JSON.stringify(ids));
       } else {
         where.push(`(f.name LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\')`);
         params.push(pattern, pattern);

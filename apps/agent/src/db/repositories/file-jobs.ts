@@ -105,14 +105,14 @@ export class FileJobRepository {
   }
 
   /** Cancels active jobs for a target (e.g. pending extraction invalidated by file trash/purge). */
-  cancelActiveForTarget(kind: FileJobKind, targetId: string): number {
+  cancelExtractionsForFile(fileId: string): number {
     return this.db.run(
       `UPDATE tal_file_jobs SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?, finished_at = ?
-       WHERE kind = ? AND target_id = ? AND status IN ('queued','running','retry_scheduled')`,
+       WHERE kind = 'extract' AND target_id IN (SELECT id FROM tal_file_versions WHERE file_id = ?)
+         AND status IN ('queued','running','retry_scheduled')`,
       now(),
       now(),
-      kind,
-      targetId,
+      fileId,
     ).changes;
   }
 
@@ -197,7 +197,7 @@ export class FileJobRepository {
 
   fail(id: string, leaseOwner: string, opts: { code: string; message: string; retryable: boolean }): boolean {
     const row = this.getRow(id);
-    if (!row || row.status !== "running" || row.lease_owner !== leaseOwner) return false;
+    if (row?.status !== "running" || row.lease_owner !== leaseOwner) return false;
     const ts = now();
     const canRetry = opts.retryable && row.attempts < row.max_attempts;
     const backoffMs = Math.min(30_000 * 2 ** Math.max(0, row.attempts - 1), 30 * 60_000);
@@ -222,7 +222,7 @@ export class FileJobRepository {
 
   retryFailed(id: string): FileJob | null {
     const row = this.getRow(id);
-    if (!row || row.status !== "failed") return null;
+    if (row?.status !== "failed") return null;
     const ts = now();
     this.db.run(
       `UPDATE tal_file_jobs

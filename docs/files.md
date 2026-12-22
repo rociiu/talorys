@@ -42,7 +42,7 @@ npx create-talorys@latest enable files --yes --accept-r2-billing
 
 What the installer does:
 1. Displays the Cloudflare R2 subscription and overage disclosure and waits for explicit confirmation.
-2. Persists the intended bucket name (`talorys-<installation-id>-files`) in `talorys.json` **before** calling Cloudflare, so interrupted runs resume cleanly without creating duplicate buckets.
+2. Checks that the intended bucket name (`talorys-<installation-id>-files`) is available, then records the creation attempt in `talorys.json` before requesting creation. Retrying a rejected name collision still requires a free name.
 3. Refuses to silently adopt an unrelated pre-existing bucket name.
 4. Creates one private R2 Standard bucket (`r2_buckets` binding `FILES`) attached **only** to the private agent Worker — never to Cloudflare Pages.
 5. On future `npx create-talorys@latest update` runs, preserves the Files binding and **fails closed** if the recorded bucket is missing (never silently creating an empty replacement).
@@ -119,7 +119,7 @@ Spoofed HTML or SVG uploaded with a `.txt` or `.png` extension is detected durin
 - **Projects**: Attach reference files directly to a project; project views surface linked file counts and one-click preview/download.
 - **Notes**: Attach files and insert stable internal Markdown links (`talorys-file://<file-uuid>`), which open the file inside Talorys rather than exposing external URLs.
 - **Chat**: Attach up to 5 files per message or scope a turn to a project (`project_id`).
-  - Attachments are durably persisted on the user message (`tal_message_files`) pinned to their exact `version_id`. Retrying a failed turn uses the original pinned version and reports if a file was later trashed or purged rather than silently substituting a newer version.
+  - Explicit attachments and up to 10 active project file versions are deduplicated by version and saved on the user message (`tal_message_files`) pinned to their exact `version_id`. Retrying a failed turn uses the original pinned version and reports if a file was later trashed or purged rather than silently substituting a newer version.
   - Excerpts are fetched strictly from explicitly attached or scoped project versions using FTS5 BM25 ranking within a tight token budget (at most 1,500 tokens and 25% of remaining context).
   - Model citations (`[S1]`, `[S2]`, …) are validated server-side against the supplied excerpts; fabricated citations are dropped before persistence.
   - **Prompt-injection & exfiltration defenses**: On document-reading turns, all outbound tools (`web_search`, `mcp_*`) and `autoMemory` are automatically disabled, and excerpts are explicitly framed as untrusted data.
@@ -152,8 +152,8 @@ For complete binary portability, use **Settings → Integrations → Files & Sto
 
 1. **Export**: Requests `GET /api/files/backup/manifest?pin=1` (creating a temporary 2-hour export pin so concurrent purges cannot drop files mid-export), downloads each ready version binary via `GET /api/files/backup/objects/:versionId` with `X-Content-SHA256` verification, and releases the export pin when finished.
 2. **Restore (complete or cross-installation)**:
-   - Stage 1 (`POST /api/files/backup/import/manifest`) imports folders, files, links, and version metadata idempotently. Missing versions start in `missing` state; versions already verified locally are reused.
-   - Stage 2 (`PUT /api/files/backup/import/objects/:versionId`) streams each binary, verifies exact byte length and SHA-256 digest against the manifest (rejecting tampered files), writes under fresh server-generated managed keys for the target installation, and transitions versions to `ready`.
+   - Stage 1 (`POST /api/files/backup/import/manifest`) imports folders, files, links, and version metadata idempotently. Missing versions start in `missing` state; versions already verified locally are reused. The response lists the exact version IDs awaiting binaries.
+   - Stage 2 (`PUT /api/files/backup/import/objects/:versionId`) streams each binary, verifies exact byte length and SHA-256 digest against the manifest (rejecting tampered files), writes under fresh server-generated managed keys for the target installation, and transitions versions to `ready`. The restore summary separates new restores, reused versions, missing binaries, failed uploads and conflicts. A partial restore keeps the manifest selected for retry.
 3. **Metadata-only restore**: Restoring a manifest without binary files cleanly marks files/versions `missing` without breaking workspace links or UI navigation.
 
 ---

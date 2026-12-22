@@ -60,7 +60,7 @@ export function fileTools(fileService: FileService): ToolDefinition[] {
       execute: (i, ctx) => {
         if (ctx.mode !== "chat") throw new ToolError("File tools are only available in interactive chat.");
         const row = ctx.services.files.files.getRow(i.file_id);
-        if (!row || row.state !== "active") throw new ToolError("File not found or unavailable.");
+        if (row?.state !== "active") throw new ToolError("File not found or unavailable.");
         const detail = ctx.services.files.getDetail(i.file_id);
         return {
           file_id: detail.id,
@@ -129,7 +129,7 @@ export function fileTools(fileService: FileService): ToolDefinition[] {
       execute: (i, ctx) => {
         if (ctx.mode !== "chat") throw new ToolError("Document tools are not available in scheduled runs.");
         const scope = ctx.documentScope;
-        if (!scope || !scope.versionIds.has(i.version_id)) {
+        if (!scope?.versionIds.has(i.version_id)) {
           throw new ToolError("That file version is outside the authorized scope for this turn.");
         }
         const chunk = ctx.services.files.retrieval.readChunk(scope.versionIds, i.version_id, {

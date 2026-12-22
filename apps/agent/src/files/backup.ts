@@ -22,6 +22,7 @@ export interface FileBackupImportSummary {
   files_imported: number;
   versions_reused: number;
   versions_awaiting_binary: number;
+  awaiting_version_ids: string[];
   links_imported: number;
   conflicts: { version_id: string; reason: string }[];
 }
@@ -165,7 +166,7 @@ export class FileBackupService {
       throw new AppError("CONFLICT", "Export snapshot pin expired or does not cover this version.", undefined, undefined, "FILES_EXPORT_PINNED");
     }
     const ver = this.deps.files.getVersionRow(versionId);
-    if (!ver || ver.state !== "ready") {
+    if (ver?.state !== "ready") {
       throw new AppError("NOT_FOUND", "File version is unavailable for export.", undefined, undefined, "FILES_CONTENT_MISSING");
     }
     const file = this.deps.files.getRow(ver.file_id);
@@ -224,7 +225,7 @@ export class FileBackupService {
       let foldersImported = 0;
       let filesImported = 0;
       let versionsReused = 0;
-      let versionsAwaitingBinary = 0;
+      const awaiting = new Set<string>();
       let linksImported = 0;
       const conflicts: { version_id: string; reason: string }[] = [];
       const ts = now();
@@ -316,7 +317,11 @@ export class FileBackupService {
       // 3. Immutable versions (reuse identical verified versions; report immutable collisions explicitly).
       const installationId = this.deps.getStorage()?.installationId ?? "local";
       for (const v of manifest.versions) {
-        if (!this.deps.files.getRow(v.file_id)) continue;
+        const parent = this.deps.files.getRow(v.file_id);
+        if (!parent || parent.state === "purging") {
+          conflicts.push({ version_id: v.id, reason: "file_unavailable" });
+          continue;
+        }
         const existing = this.deps.files.getVersionRow(v.id);
         if (existing) {
           if (existing.file_id !== v.file_id || existing.size_bytes !== v.size_bytes || (existing.sha256 && v.sha256 && existing.sha256 !== v.sha256)) {
@@ -324,7 +329,7 @@ export class FileBackupService {
           } else if (existing.state === "ready") {
             versionsReused++;
           } else {
-            versionsAwaitingBinary++;
+            awaiting.add(v.id);
           }
           continue;
         }
@@ -352,7 +357,7 @@ export class FileBackupService {
           policy.extractMode === "none" ? "unsupported" : "not_processed",
           ts,
         );
-        versionsAwaitingBinary++;
+        awaiting.add(v.id);
       }
 
       // If a file's current version was already reused and ready locally, ensure file state is active (unless trashed).
@@ -420,14 +425,15 @@ export class FileBackupService {
       this.deps.quota.recomputeLedger(true);
       this.deps.activity.record(
         "file.backup_imported",
-        `Staged files backup manifest (${filesImported} files, ${versionsAwaitingBinary} awaiting binary)`,
+        `Staged files backup manifest (${filesImported} files, ${awaiting.size} awaiting binary)`,
       );
 
       return {
         folders_imported: foldersImported,
         files_imported: filesImported,
         versions_reused: versionsReused,
-        versions_awaiting_binary: versionsAwaitingBinary,
+        versions_awaiting_binary: awaiting.size,
+        awaiting_version_ids: [...awaiting],
         links_imported: linksImported,
         conflicts,
       };
@@ -452,6 +458,10 @@ export class FileBackupService {
     const ver = this.deps.files.getVersionRow(versionId);
     if (!ver) throw new NotFoundError("Staged version not found. Import the manifest first.");
     const file = this.deps.files.requireRow(ver.file_id);
+
+    if (file.state === "purging" || ver.state === "purging") {
+      throw new AppError("CONFLICT", "Cannot restore a file being purged.");
+    }
 
     // Idempotent retry: already verified & ready locally.
     if (ver.state === "ready") {
@@ -488,11 +498,11 @@ export class FileBackupService {
     const detectedMime = sniffMime(inspect.prefix, ver.declared_mime, file.name);
     this.deps.quota.recordStorageOk();
 
-    this.deps.db.transaction(() => {
+    const outcome = this.deps.db.transaction(() => {
       const cur = this.deps.files.getVersionRow(versionId);
-      if (!cur || cur.state === "ready") {
-        this.deps.jobs.enqueueCleanup(freshKey, "duplicate_backup_import", storedMeta.size);
-        return;
+      if (cur?.state !== "missing" || cur.object_key !== ver.object_key) {
+        this.deps.jobs.enqueueCleanup(freshKey, "superseded_backup_import", storedMeta.size);
+        return cur?.state === "ready" && cur.sha256 === inspect.sha256 ? "reused" : "unavailable";
       }
       this.deps.db.run(
         `UPDATE tal_file_versions SET object_key = ?, detected_mime = ?, etag = ?, sha256 = ?, state = 'ready' WHERE id = ?`,
@@ -506,11 +516,13 @@ export class FileBackupService {
         this.deps.db.run(`UPDATE tal_files SET state = 'active', updated_at = ? WHERE id = ? AND state = 'missing'`, now(), file.id);
       }
       this.deps.quota.recomputeLedger(true);
+      return "restored";
     });
+    if (outcome === "unavailable") throw new AppError("CONFLICT", "Staged version changed during restore.");
 
     return {
       version_id: ver.id,
-      reused: false,
+      reused: outcome === "reused",
       sha256: inspect.sha256,
       size_bytes: storedMeta.size,
     };

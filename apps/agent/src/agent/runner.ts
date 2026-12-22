@@ -325,9 +325,15 @@ export class AgentRunner {
           titleEvent = { id: conv.id, title: conv.title };
         }
         const msg = s.conversations.addMessage({ conversation_id: conv.id, role: "user", content: input.message });
-        if (requestedAttachments.length > 0) {
-          s.files.links.attachToMessage(msg.id, requestedAttachments);
+        // Snapshot the authorized versions before the first yield. Project membership
+        // and current versions may change between acceptance and a later retry.
+        const pinned = new Map(requestedAttachments.map((att) => [att.version_id, att]));
+        if (input.projectId) {
+          for (const file of s.files.links.activeProjectFileVersions(input.projectId, 10)) {
+            pinned.set(file.version_id, { file_id: file.file_id, version_id: file.version_id });
+          }
         }
+        s.files.links.attachToMessage(msg.id, [...pinned.values()]);
         return { conv, msg, titleEvent };
       });
       conversation = created.conv;
@@ -338,9 +344,7 @@ export class AgentRunner {
     }
     if (!conversation) throw new NotFoundError("Conversation not found");
 
-    // Resolve explicitly authorized document scope for this turn:
-    // - On retry, ALWAYS read the originally persisted message attachments (never broaden or accept changed versions).
-    // - On a new turn, include persisted message attachments plus explicit `projectId` project files if provided.
+    // New turns and retries use exactly the same persisted document scope.
     const persistedAttachments = s.files.links.listForMessages([userMessage.id]).get(userMessage.id) ?? [];
     const scopedTargets: ScopedDocumentTarget[] = [];
     const seenTargetVersions = new Set<string>();
@@ -355,14 +359,6 @@ export class AgentRunner {
         unavailable: att.unavailable,
         unavailable_reason: att.unavailable_reason,
       });
-    }
-    if (!input.retry && input.projectId) {
-      for (const pf of s.files.links.activeProjectFileVersions(input.projectId, 10)) {
-        const key = `${pf.file_id}:${pf.version_id}`;
-        if (seenTargetVersions.has(key)) continue;
-        seenTargetVersions.add(key);
-        scopedTargets.push({ file_id: pf.file_id, version_id: pf.version_id, name: pf.name });
-      }
     }
     const isDocumentTurn = scopedTargets.length > 0;
     const allowedVersionIds = new Set(scopedTargets.filter((t) => !t.unavailable && t.version_id).map((t) => t.version_id));

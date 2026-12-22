@@ -259,45 +259,38 @@ export async function exportCompleteFilesBackup(
   return { manifest, manifestBlob, objects };
 }
 
-/** Imports a Files manifest and uploads any supplied `<version-id>.bin` objects with server-side SHA-256 verification. */
+interface ImportSummary {
+  files_imported: number;
+  versions_reused: number;
+  versions_awaiting_binary: number;
+  awaiting_version_ids: string[];
+  conflicts: { version_id: string; reason: string }[];
+}
+
+/** Only upload versions the server staged for this manifest. */
 export async function importCompleteFilesBackup(
   manifestJson: unknown,
   binaryFiles: File[],
   onProgress?: (done: number, total: number) => void,
-): Promise<{
-  summary: {
-    folders_imported: number;
-    files_imported: number;
-    versions_reused: number;
-    versions_awaiting_binary: number;
-    links_imported: number;
-    conflicts: { version_id: string; reason: string }[];
-  };
-  binaries_restored: number;
-  binaries_failed: string[];
-}> {
-  const { imported } = await api<{
-    imported: {
-      folders_imported: number;
-      files_imported: number;
-      versions_reused: number;
-      versions_awaiting_binary: number;
-      links_imported: number;
-      conflicts: { version_id: string; reason: string }[];
-    };
-  }>("/files/backup/import/manifest", { method: "POST", body: manifestJson });
-
+) {
+  const { imported } = await api<{ imported: ImportSummary }>("/files/backup/import/manifest", {
+    method: "POST", body: manifestJson,
+  });
+  if (!Array.isArray(imported.awaiting_version_ids)) throw new Error(i18nNow().t("common.somethingWentWrong"));
+  const pending = new Set(imported.awaiting_version_ids);
+  for (const conflict of imported.conflicts) pending.delete(conflict.version_id);
   const uuidRe = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.bin$/i;
-  const matched = binaryFiles
-    .map((f) => ({ file: f, match: uuidRe.exec(f.name) }))
-    .filter((x): x is { file: File; match: RegExpExecArray } => x.match !== null);
+  const matched = new Map<string, File>();
+  for (const file of binaryFiles) {
+    const id = uuidRe.exec(file.name)?.[1];
+    if (id && pending.has(id) && !matched.has(id)) matched.set(id, file);
+  }
 
   let restored = 0;
+  let reused = imported.versions_reused;
   const failed: string[] = [];
-
-  for (let i = 0; i < matched.length; i++) {
-    const { file, match } = matched[i]!;
-    const versionId = match[1]!;
+  let completed = 0;
+  for (const [versionId, file] of matched) {
     try {
       const res = await fetch(`/api/files/backup/import/objects/${encodeURIComponent(versionId)}`, {
         method: "PUT",
@@ -309,13 +302,26 @@ export async function importCompleteFilesBackup(
         if (res.status === 401) notifyUnauthorized();
         failed.push(file.name);
       } else {
-        restored++;
+        const { object } = await res.json() as { object: { version_id: string; reused: boolean } };
+        if (object.version_id !== versionId || typeof object.reused !== "boolean") {
+          failed.push(file.name);
+        } else {
+          pending.delete(versionId);
+          if (object.reused) reused++;
+          else restored++;
+        }
       }
     } catch {
       failed.push(file.name);
     }
-    onProgress?.(i + 1, matched.length);
+    onProgress?.(++completed, matched.size);
   }
 
-  return { summary: imported, binaries_restored: restored, binaries_failed: failed };
+  return {
+    summary: imported,
+    binaries_restored: restored,
+    binaries_reused: reused,
+    binaries_failed: failed,
+    binaries_missing: pending.size,
+  };
 }

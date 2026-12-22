@@ -26,6 +26,8 @@ export interface Manifest {
     enabled: boolean;
     bucket_name: string;
     provisioned: boolean;
+    /** Set only after the bucket was confirmed absent, immediately before creation. */
+    creation_started?: boolean;
     acknowledged_at?: string;
   };
   status: "provisioning" | "deployed" | "failed";

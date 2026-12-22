@@ -183,7 +183,7 @@ describe("Files document extraction, AI chat Q&A, tools, task plans & complete b
     expect(binProc.status).toBe(415);
   });
 
-  it("grounds chat turns in persisted attachment versions, disables outbound tools & autoMemory, validates citations, and pins retries", async () => {
+  it.each(["attachment", "project", "both"])("pins %s versions on retries and disables outbound tools", async (scope) => {
     const c = await loggedIn();
     const doc = await uploadFile(c, {
       name: "policy.md",
@@ -223,33 +223,35 @@ describe("Files document extraction, AI chat Q&A, tools, task plans & complete b
       },
     };
 
+    const fakeExternalTools: ToolDefinition[] = [
+      {
+        name: "web_search",
+        description: "Search the web",
+        permission: "read",
+        external: { source: "web_search" },
+        maxCallsPerTurn: 2,
+        input: z.object({ query: z.string() }),
+        label: () => "Web search",
+        execute: () => ({ ok: true }),
+      },
+      {
+        name: "mcp_demo_send",
+        description: "Send external",
+        permission: "read",
+        external: { source: "mcp" },
+        maxCallsPerTurn: 2,
+        input: z.object({ text: z.string() }),
+        label: () => "MCP",
+        execute: () => ({ ok: true }),
+      },
+    ];
     const { conversationId } = await inAgent(async (a) => {
       const s = a.services;
       // Enable autoMemory to verify document turns suppress it!
       s.settings.update({ autoMemory: true });
       const conv = s.conversations.create("Doc Q&A");
-      const fakeExternalTools: ToolDefinition[] = [
-        {
-          name: "web_search",
-          description: "Search the web",
-          permission: "read",
-          external: { source: "web_search" },
-          maxCallsPerTurn: 2,
-          input: z.object({ query: z.string() }),
-          label: () => "Web search",
-          execute: () => ({ ok: true }),
-        },
-        {
-          name: "mcp_demo_send",
-          description: "Send external",
-          permission: "read",
-          external: { source: "mcp" },
-          maxCallsPerTurn: 2,
-          input: z.object({ text: z.string() }),
-          label: () => "MCP",
-          execute: () => ({ ok: true }),
-        },
-      ];
+      const project = s.projects.create({ name: "Policies" });
+      s.files.links.attach("project", project.id, doc.file.id);
       const runner = new AgentRunner(s, fakeProvider, undefined, fakeExternalTools, {
         extraLocalTools: fileTools(s.files),
       });
@@ -257,7 +259,8 @@ describe("Files document extraction, AI chat Q&A, tools, task plans & complete b
       for await (const _ev of runner.chat({
         conversationId: conv.id,
         message: "How long are backups kept?",
-        attachments: [{ file_id: doc.file.id, version_id: doc.version.id }],
+        attachments: scope === "project" ? [] : [{ file_id: doc.file.id, version_id: doc.version.id }],
+        projectId: scope === "attachment" ? undefined : project.id,
         signal: new AbortController().signal,
       })) {
         // drain
@@ -307,7 +310,7 @@ describe("Files document extraction, AI chat Q&A, tools, task plans & complete b
         `UPDATE tal_messages SET status = 'error' WHERE conversation_id = ? AND role = 'assistant'`,
         conversationId,
       );
-      const runner = new AgentRunner(a.services, fakeProvider);
+      const runner = new AgentRunner(a.services, fakeProvider, undefined, fakeExternalTools);
       for await (const _ev of runner.chat({
         conversationId,
         message: "",
@@ -317,6 +320,8 @@ describe("Files document extraction, AI chat Q&A, tools, task plans & complete b
         // drain
       }
     });
+    expect(capturedToolNames).not.toContain("web_search");
+    expect(capturedToolNames).not.toContain("mcp_demo_send");
     expect(capturedSystem).toContain("90 days");
     expect(capturedSystem).not.toContain("365 days");
 
@@ -328,7 +333,7 @@ describe("Files document extraction, AI chat Q&A, tools, task plans & complete b
         `UPDATE tal_messages SET status = 'error' WHERE conversation_id = ? AND role = 'assistant'`,
         conversationId,
       );
-      const runner = new AgentRunner(a.services, fakeProvider);
+      const runner = new AgentRunner(a.services, fakeProvider, undefined, fakeExternalTools);
       for await (const _ev of runner.chat({
         conversationId,
         message: "",
@@ -507,8 +512,9 @@ describe("Files document extraction, AI chat Q&A, tools, task plans & complete b
     // Step 1: import manifest -> version starts in missing state awaiting binary
     const impManifestRes = await c.call("/api/files/backup/import/manifest", { method: "POST", body: manifest });
     expect(impManifestRes.status).toBe(200);
-    const impSummary = ((await impManifestRes.json()) as { imported: { versions_awaiting_binary: number } }).imported;
+    const impSummary = ((await impManifestRes.json()) as { imported: { versions_awaiting_binary: number; awaiting_version_ids: string[] } }).imported;
     expect(impSummary.versions_awaiting_binary).toBe(1);
+    expect(impSummary.awaiting_version_ids).toEqual([uploaded.version.id]);
 
     // Step 2: tampered bytes MUST be rejected by SHA-256 verification!
     const tampered = new Uint8Array(exportedBytes);
@@ -531,6 +537,7 @@ describe("Files document extraction, AI chat Q&A, tools, task plans & complete b
     const reImport = await c.json("/api/files/backup/import/manifest", { method: "POST", body: manifest });
     expect(reImport.imported.versions_reused).toBe(1);
     expect(reImport.imported.versions_awaiting_binary).toBe(0);
+    expect(reImport.imported.awaiting_version_ids).toEqual([]);
 
     // Metadata-only manifest import marks files/versions missing cleanly
     await resetFileAndChatTables();

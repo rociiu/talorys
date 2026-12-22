@@ -1521,7 +1521,7 @@ export const pl = {
   "files.manifestLoaded": "Manifest wczytany — wybierz pliki binarne lub przywróć same metadane",
   "files.restoreBinaries": "Przywróć z plikami binarnymi",
   "files.restoreMetadataOnly": "Przywróć same metadane",
-  "files.backupImported": "Zaimportowano pliki ({files}), przywrócono binaria ({binaries}), nadal brakuje: {missing}",
+  "files.backupImported": "Zaimportowane pliki: {files}. Przywrócone wersje: {binaries}, użyte ponownie: {reused}, brakujące: {missing}. Nieudane przesłania: {failed}, konflikty: {conflicts}.",
   "files.failedJobsHeading": "Nieudane zadania w tle",
   "files.jobRetried": "Zadanie dodane do ponownej próby",
   "files.upload": "Prześlij",

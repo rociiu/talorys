@@ -1364,7 +1364,7 @@ export const en = {
   "files.manifestLoaded": "Manifest loaded — select binary files or restore metadata only",
   "files.restoreBinaries": "Restore with binary files",
   "files.restoreMetadataOnly": "Restore metadata only",
-  "files.backupImported": "Imported {files} file(s), restored {binaries} binary(s) ({missing} still missing)",
+  "files.backupImported": "Files imported: {files}. Versions restored: {binaries}. Reused: {reused}. Still missing: {missing}. Failed uploads: {failed}. Conflicts: {conflicts}.",
   "files.failedJobsHeading": "Failed background jobs",
   "files.jobRetried": "Job queued for retry",
   "files.upload": "Upload",

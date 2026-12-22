@@ -225,6 +225,33 @@ export class FileJobsService {
     return { processedJobs, cleanedObjects };
   }
 
+  /** Called inside the same transaction as the pin and revision checks. */
+  stagePurge(fileId: string) {
+    const { db, jobs, links, quota } = this.deps;
+    const ts = now();
+    jobs.cancelExtractionsForFile(fileId);
+    db.run(
+      `UPDATE tal_file_documents SET pending_generation = NULL, status = 'cancelled', updated_at = ?
+       WHERE version_id IN (SELECT id FROM tal_file_versions WHERE file_id = ?)`,
+      ts, fileId,
+    );
+    // Stage every object, independent of the UI's version history page size.
+    db.run(
+      `INSERT OR IGNORE INTO tal_file_cleanup_queue (object_key, reason, size_bytes, next_attempt_at, created_at, updated_at)
+       SELECT object_key, 'purge_file', size_bytes, ?1, ?1, ?1 FROM tal_file_versions WHERE file_id = ?2
+       UNION ALL
+       SELECT d.object_key, 'purge_file_derivative', d.size_bytes, ?1, ?1, ?1
+       FROM tal_file_derivatives d JOIN tal_file_versions v ON v.id = d.version_id WHERE v.file_id = ?2`,
+      ts, fileId,
+    );
+    links.unlinkForPurge(fileId);
+    db.run(`UPDATE tal_files SET state = 'purging', updated_at = ? WHERE id = ?`, ts, fileId);
+    db.run(`UPDATE tal_file_derivatives SET state = 'purging' WHERE version_id IN (SELECT id FROM tal_file_versions WHERE file_id = ?)`, fileId);
+    db.run(`UPDATE tal_file_versions SET state = 'purging' WHERE file_id = ?`, fileId);
+    quota.recomputeLedger(true);
+    return jobs.enqueue({ kind: "purge_file", target_id: fileId, generation: 1, max_attempts: 6 });
+  }
+
   /**
    * Executes physical deletion for a file already marked `purging`, removing R2 originals
    * and derivatives first, and finalizing SQLite deletion ONLY once all objects are verified deleted.
@@ -240,65 +267,36 @@ export class FileJobsService {
       return { done: false, deletedObjects: 0, code: "STORAGE_UNAVAILABLE", message: "Storage binding unavailable; purge will retry later." };
     }
 
-    const versions = this.deps.files.listVersionRows(fileId, 500);
-    const derivatives = this.deps.db.all<{ id: string; object_key: string; size_bytes: number }>(
-      `SELECT d.id, d.object_key, d.size_bytes
-       FROM tal_file_derivatives d
-       JOIN tal_file_versions v ON v.id = d.version_id
-       WHERE v.file_id = ?`,
-      fileId,
-    );
-
-    let deletedObjects = 0;
-    for (const d of derivatives) {
-      try {
-        this.deps.quota.recordOp("class_a", 1, { isCleanup: true });
-        await storage.delete(d.object_key);
-        this.deps.jobs.completeCleanup(d.object_key);
-        this.deps.quota.releaseCleanupBytes(d.size_bytes);
-        deletedObjects++;
-      } catch (error) {
-        this.deps.quota.recordStorageDegraded();
-        return {
-          done: false,
-          deletedObjects,
-          code: "R2_DELETE_FAILED",
-          message: error instanceof Error ? error.message : "Failed to delete derivative",
-        };
-      }
-    }
-
-    for (const v of versions) {
-      try {
-        this.deps.quota.recordOp("class_a", 1, { isCleanup: true });
-        await storage.delete(v.object_key);
-        this.deps.jobs.completeCleanup(v.object_key);
-        this.deps.quota.releaseCleanupBytes(v.size_bytes);
-        deletedObjects++;
-      } catch (error) {
-        this.deps.quota.recordStorageDegraded();
-        return {
-          done: false,
-          deletedObjects,
-          code: "R2_DELETE_FAILED",
-          message: error instanceof Error ? error.message : "Failed to delete original object",
-        };
-      }
+    const keys = this.deps.db.all<{ object_key: string }>(
+      `SELECT object_key FROM tal_file_versions WHERE file_id = ?
+       UNION ALL
+       SELECT d.object_key FROM tal_file_derivatives d JOIN tal_file_versions v ON v.id = d.version_id WHERE v.file_id = ?`,
+      fileId, fileId,
+    ).map((row) => row.object_key);
+    try {
+      this.deps.quota.recordOp("class_a", keys.length, { isCleanup: true });
+      await storage.deleteMany(keys);
+    } catch (error) {
+      this.deps.quota.recordStorageDegraded();
+      return {
+        done: false,
+        deletedObjects: 0,
+        code: "R2_DELETE_FAILED",
+        message: error instanceof Error ? error.message : "Failed to delete file objects",
+      };
     }
 
     this.deps.quota.recordStorageOk();
-
-    // Finalize metadata cleanup ONLY after physical deletion succeeded.
     this.deps.db.transaction(() => {
-      let indexedFreed = 0;
-      for (const v of versions) {
-        const doc = this.deps.files.getDocument(v.id);
-        if (doc) indexedFreed += doc.indexed_bytes;
-        this.deps.db.run(`DELETE FROM tal_file_chunks WHERE version_id = ?`, v.id);
-        this.deps.db.run(`DELETE FROM tal_file_documents WHERE version_id = ?`, v.id);
-        this.deps.db.run(`DELETE FROM tal_file_derivatives WHERE version_id = ?`, v.id);
-      }
-      if (indexedFreed > 0) this.deps.quota.adjustIndexedBytes(-indexedFreed);
+      // Version deletion cascades to documents, chunks and derivatives.
+      this.deps.db.run(
+        `DELETE FROM tal_file_cleanup_queue WHERE object_key IN (
+           SELECT object_key FROM tal_file_versions WHERE file_id = ?
+           UNION ALL
+           SELECT d.object_key FROM tal_file_derivatives d JOIN tal_file_versions v ON v.id = d.version_id WHERE v.file_id = ?
+         )`,
+        fileId, fileId,
+      );
       this.deps.links.unlinkForPurge(fileId);
       this.deps.db.run(`UPDATE tal_files SET current_version_id = NULL WHERE id = ?`, fileId);
       this.deps.db.run(`DELETE FROM tal_file_versions WHERE file_id = ?`, fileId);
@@ -307,7 +305,7 @@ export class FileJobsService {
       this.deps.activity.record("file.purged", `Permanently deleted file ${fileId}`);
     });
 
-    return { done: true, deletedObjects };
+    return { done: true, deletedObjects: keys.length };
   }
 
   /** Drains bounded entries from `tal_file_cleanup_queue`, refusing to ever delete a live winner key. */
@@ -347,23 +345,8 @@ export class FileJobsService {
       if (this.deps.jobs.hasActiveExportPinForFile(id)) continue;
       this.deps.db.transaction(() => {
         const row = this.deps.files.getRow(id);
-        if (!row || row.state !== "trashed") return;
-        const versions = this.deps.files.listVersionRows(id, 500);
-        const derivBytes =
-          this.deps.db.one<{ b: number | null }>(
-            `SELECT sum(d.size_bytes) AS b FROM tal_file_derivatives d JOIN tal_file_versions v ON v.id = d.version_id WHERE v.file_id = ? AND d.state IN ('staging','active')`,
-            id,
-          )?.b ?? 0;
-        const origBytes = versions.reduce((s, v) => s + v.size_bytes, 0);
-        this.deps.links.unlinkForPurge(id);
-        this.deps.db.run(`UPDATE tal_files SET state = 'purging', updated_at = ? WHERE id = ?`, now(), id);
-        this.deps.db.run(`UPDATE tal_file_versions SET state = 'purging' WHERE file_id = ?`, id);
-        this.deps.quota.moveCommittedToCleanup(origBytes, {
-          filesRemoved: 1,
-          versionsRemoved: versions.length,
-          derivativeBytes: derivBytes,
-        });
-        this.deps.jobs.enqueue({ kind: "purge_file", target_id: id, generation: 1, max_attempts: 6 });
+        if (row?.state !== "trashed") return;
+        this.stagePurge(id);
         scheduled++;
       });
     }

@@ -1,9 +1,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Markdown } from "../src/components/Markdown";
-import { formatBytes } from "../src/lib/file-transfer";
+import { formatBytes, importCompleteFilesBackup } from "../src/lib/file-transfer";
 import { fileKeys } from "../src/hooks/files";
 
 const UUID = "11111111-1111-4111-8111-111111111111";
@@ -53,5 +53,37 @@ describe("Files frontend utilities and Markdown integration", () => {
     expect(html).not.toContain("javascript:");
     expect(html).not.toContain("data:text/html");
     expect(html).not.toContain("/etc/passwd");
+  });
+});
+
+describe("Complete Files restore", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("only counts newly restored versions and preserves failures and conflicts", async () => {
+    const [ready, fresh, reused, failed, conflict, absent] = Array.from({ length: 6 }, () => crypto.randomUUID());
+    const imported = {
+      files_imported: 5,
+      versions_reused: 1,
+      versions_awaiting_binary: 4,
+      awaiting_version_ids: [fresh, reused, failed, absent],
+      conflicts: [{ version_id: conflict, reason: "immutable_version_collision" }],
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ imported }))
+      .mockResolvedValueOnce(Response.json({ object: { version_id: fresh, reused: false } }))
+      .mockResolvedValueOnce(Response.json({ object: { version_id: reused, reused: true } }))
+      .mockResolvedValueOnce(new Response(null, { status: 400 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const binaries = [ready, fresh, fresh, conflict, reused, failed, crypto.randomUUID()]
+      .map((id) => new File(["data"], `${id}.bin`));
+    const result = await importCompleteFilesBackup({}, binaries);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(result).toEqual({
+      summary: imported,
+      binaries_restored: 1,
+      binaries_reused: 2,
+      binaries_failed: [`${failed}.bin`],
+      binaries_missing: 2,
+    });
   });
 });

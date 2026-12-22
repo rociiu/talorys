@@ -1356,7 +1356,7 @@ export const zhCN = {
   "files.manifestLoaded": "清单已加载 — 请选择对应的二进制文件或仅恢复元数据",
   "files.restoreBinaries": "连同原始文件恢复",
   "files.restoreMetadataOnly": "仅恢复元数据",
-  "files.backupImported": "已导入 {files} 个文件，恢复 {binaries} 个原始文件（仍有 {missing} 个缺失）",
+  "files.backupImported": "已导入 {files} 个文件。已恢复 {binaries} 个版本，复用 {reused} 个，仍缺少 {missing} 个。上传失败 {failed} 个，冲突 {conflicts} 个。",
   "files.failedJobsHeading": "失败的后台任务",
   "files.jobRetried": "任务已重新加入队列",
   "files.upload": "上传",

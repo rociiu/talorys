@@ -365,9 +365,9 @@ export class DocumentProcessor {
     const versionId = job.version_id ?? job.target_id;
     const initialCheck = this.deps.db.transaction(() => {
       const version = this.deps.files.getVersionRow(versionId);
-      if (!version || version.state !== "ready") return null;
+      if (version?.state !== "ready") return null;
       const file = this.deps.files.getRow(version.file_id);
-      if (!file || file.state !== "active") return null;
+      if (file?.state !== "active") return null;
       const doc = this.deps.files.getDocument(version.id);
       if (!doc || doc.pending_generation !== job.generation) return null;
       this.deps.db.run(

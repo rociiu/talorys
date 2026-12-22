@@ -61,7 +61,7 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
 
   // Case 3: Enabling Files for the first time (or resuming an interrupted bucket creation).
   const bucket = manifest.files?.bucket_name || filesBucketName(manifest.installation_id);
-  const alreadyRecordedForResume = manifest.files?.bucket_name === bucket;
+  const creationStarted = manifest.files?.bucket_name === bucket && manifest.files.creation_started;
 
   if (!manifest.files?.acknowledged_at) {
     ui.note(R2_BILLING_DISCLOSURE, "Cloudflare R2 disclosure");
@@ -80,18 +80,6 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
     }
   }
 
-  // Persist intended stable bucket name BEFORE calling Cloudflare so an interrupted run can resume safely.
-  manifest = {
-    ...manifest,
-    files: {
-      enabled: true,
-      bucket_name: bucket,
-      provisioned: false,
-      acknowledged_at: manifest.files?.acknowledged_at ?? new Date().toISOString(),
-    },
-  };
-  writeManifest(dir, manifest);
-
   const existsBefore = await ui.step(
     `Checking R2 bucket (${bucket})`,
     () => wrangler.r2BucketExists(bucket),
@@ -99,7 +87,7 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
   );
 
   if (existsBefore) {
-    if (!alreadyRecordedForResume) {
+    if (!creationStarted) {
       throw new CliError(
         `An R2 bucket named "${bucket}" already exists in this Cloudflare account, but was not created by this installation.`,
         "Refusing to adopt an existing bucket automatically to avoid mixing unrelated data.",
@@ -107,6 +95,19 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
     }
     ui.success(`Resuming with previously recorded R2 bucket ${bucket}`);
   } else {
+    // Only a confirmed absence permits a subsequent retry to resume creation.
+    manifest = {
+      ...manifest,
+      files: {
+        enabled: true,
+        bucket_name: bucket,
+        provisioned: false,
+        creation_started: true,
+        acknowledged_at: manifest.files?.acknowledged_at ?? new Date().toISOString(),
+      },
+    };
+    writeManifest(dir, manifest);
+
     await ui.step(
       `Creating private R2 bucket (${bucket})`,
       () => wrangler.createR2Bucket(bucket),
@@ -119,7 +120,7 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
     {
       ...manifest,
       files: {
-        ...manifest.files!,
+        acknowledged_at: manifest.files!.acknowledged_at,
         enabled: true,
         bucket_name: bucket,
         provisioned: true,

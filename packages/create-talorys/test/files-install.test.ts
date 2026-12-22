@@ -149,12 +149,15 @@ describe("installer: optional Files (R2) provisioning", () => {
       s.r2 = { acc1: { [collidingBucket]: { created_at: new Date().toISOString() } } };
     });
 
-    await expect(
-      install(
-        { dir: sb.dir, yes: true, files: true, acceptR2Billing: true, mode: "update", ...FAST },
-        { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
-      ),
-    ).rejects.toThrow(/already exists in this Cloudflare account/);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(
+        install(
+          { dir: sb.dir, yes: true, files: true, acceptR2Billing: true, mode: "update", ...FAST },
+          { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
+        ),
+      ).rejects.toThrow(/already exists in this Cloudflare account/);
+      expect(readManifest(sb.dir)?.files).toBeUndefined();
+    }
   });
 
   it("preserves Files config on update and fails closed if the provisioned R2 bucket is missing", async () => {

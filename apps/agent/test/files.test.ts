@@ -148,8 +148,10 @@ describe("Files storage adapter & migration checks", () => {
           }),
         };
       },
-      async delete(key: string) {
-        map.delete(key);
+      async delete(key: string | string[]) {
+        const keys = Array.isArray(key) ? key : [key];
+        expect(keys.length).toBeLessThanOrEqual(1000);
+        for (const k of keys) map.delete(k);
       },
       async list(opts?: R2ListOptions) {
         const prefix = opts?.prefix ?? "";
@@ -175,7 +177,9 @@ describe("Files storage adapter & migration checks", () => {
     expect(await new Response(partial!.body).text()).toBe("world");
     const listed = await storage.list();
     expect(listed.objects.map((o) => o.key)).toEqual([validKey]);
-    await storage.delete(validKey);
+    await expect(storage.deleteMany([validKey, "foreign/key.bin"])).rejects.toThrow();
+    expect(await storage.head(validKey)).not.toBeNull();
+    await storage.deleteMany([...Array.from({ length: 1000 }, (_, i) => validKey + i), validKey]);
     expect(await storage.head(validKey)).toBeNull();
   });
 
@@ -201,6 +205,19 @@ describe("Files storage adapter & migration checks", () => {
 });
 
 describe("Files no-binding default mode", () => {
+  it("opens long conversations without a Files binding", async () => {
+    const c = await loggedIn();
+    const id = await inAgent(({ services: s }) => {
+      s.files.setStorageForTest(null);
+      const conv = s.conversations.create("Long history");
+      for (let i = 0; i < 101; i++) {
+        s.conversations.addMessage({ conversation_id: conv.id, role: "user", content: String(i) });
+      }
+      return conv.id;
+    });
+    expect((await c.json(`/api/conversations/${id}`)).messages).toHaveLength(101);
+  });
+
   it("reports configured:false, rejects uploads with 503 FILES_NOT_CONFIGURED, and keeps non-file routes unaffected", async () => {
     await inAgent((a) => a.services.files.setStorageForTest(null));
     const c = await loggedIn();
@@ -237,6 +254,60 @@ describe("Files API security, storage, uploads, folders, links & reconciliation"
   afterEach(async () => {
     await inAgent((a) => {
       a.services.files.setStorageForTest(null);
+    });
+  });
+
+  it("counts links and pinned versions beyond 25 IDs", async () => {
+    const c = await loggedIn();
+    const { file, version } = await uploadFile(c, { name: "linked.txt", content: "linked" });
+    await inAgent(({ services: s }) => {
+      const project = s.projects.create({ name: "Linked files" });
+      s.files.links.attach("project", project.id, file.id, version.id);
+      const ids = Array.from({ length: 99 }, () => crypto.randomUUID());
+      expect(s.files.files.batchLinkCounts([...ids, file.id]).get(file.id)).toBe(1);
+      expect(s.files.files.batchPinnedCountsByVersion([...ids, version.id]).get(version.id)).toBe(1);
+    });
+  });
+
+  it.each(["manual", "expired"])("purges every version beyond the first page (%s)", async (mode) => {
+    await inAgent(async ({ services: { db, files } }) => {
+      const id = crypto.randomUUID();
+      const ts = "2020-01-01T00:00:00.000Z";
+      db.run(
+        `INSERT INTO tal_files(id,name,name_key,state,created_at,updated_at,trashed_at) VALUES (?,'a','a','trashed',?,?,?)`,
+        id, ts, ts, ts,
+      );
+      for (let n = 1; n <= 101; n++) {
+        const v = crypto.randomUUID();
+        const key = `talorys/test-inst/originals/${id}/${v}/${crypto.randomUUID()}`;
+        await storage.put(key, "a");
+        db.run(
+          `INSERT INTO tal_file_versions(id,file_id,version_number,object_key,size_bytes,declared_mime,detected_mime,state,created_at)
+           VALUES(?,?,?,?,1,'text/plain','text/plain','ready',?)`,
+          v, id, n, key, ts,
+        );
+        if (n === 1) {
+          const derivative = `talorys/test-inst/derived/${v}/1/${crypto.randomUUID()}`;
+          await storage.put(derivative, "b");
+          db.run(
+            `INSERT INTO tal_file_derivatives(id,version_id,generation,kind,object_key,size_bytes,state,created_at,updated_at)
+             VALUES(?,?,1,'extracted_markdown',?,1,'active',?,?)`,
+            crypto.randomUUID(), v, derivative, ts, ts,
+          );
+        }
+      }
+      files.quota.recomputeLedger();
+      if (mode === "expired") expect(files.jobs.expireOldTrash()).toBe(1);
+      else await files.purge(id, { expected_revision: 1 });
+      expect(files.jobRepo.pendingCleanupStats()).toEqual({ count: 102, bytes: 102 });
+      storage.faults.failNextDelete = new Error("Transient failure");
+      expect((await files.jobs.executePurgeJob(id)).done).toBe(false);
+      expect(files.files.getRow(id)?.state).toBe("purging");
+      await files.jobs.processBatch();
+      expect(files.files.getRow(id)).toBeNull();
+      expect(storage.objects.size).toBe(0);
+      expect(db.one(`SELECT 1 FROM tal_file_derivatives LIMIT 1`)).toBeNull();
+      expect(files.quota.totalManagedBytes()).toBe(0);
     });
   });
 

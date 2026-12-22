@@ -35,6 +35,7 @@ export interface FileStorage {
   head(key: string): Promise<StoredObjectMeta | null>;
   get(key: string, opts?: StorageGetOptions): Promise<StoredObjectBody | null>;
   delete(key: string): Promise<void>;
+  deleteMany(keys: string[]): Promise<void>;
   list(opts?: { cursor?: string; limit?: number; subprefix?: string }): Promise<StorageListResult>;
 }
 
@@ -81,7 +82,7 @@ export class R2FileStorage implements FileStorage {
   async get(key: string, opts: StorageGetOptions = {}): Promise<StoredObjectBody | null> {
     assertManagedKey(this.installationId, key);
     const obj = await this.bucket.get(key, opts.range ? { range: opts.range } : undefined);
-    if (!obj || !obj.body) return null;
+    if (!obj?.body) return null;
     return {
       key: obj.key,
       size: obj.size,
@@ -94,6 +95,13 @@ export class R2FileStorage implements FileStorage {
   async delete(key: string): Promise<void> {
     assertManagedKey(this.installationId, key);
     await this.bucket.delete(key);
+  }
+
+  async deleteMany(keys: string[]): Promise<void> {
+    for (const key of keys) assertManagedKey(this.installationId, key);
+    for (let i = 0; i < keys.length; i += 1000) {
+      await this.bucket.delete(keys.slice(i, i + 1000));
+    }
   }
 
   async list(opts: { cursor?: string; limit?: number; subprefix?: string } = {}): Promise<StorageListResult> {
@@ -222,6 +230,11 @@ export class MemoryFileStorage implements FileStorage {
       throw err;
     }
     this.objects.delete(key);
+  }
+
+  async deleteMany(keys: string[]): Promise<void> {
+    for (const key of keys) assertManagedKey(this.installationId, key);
+    for (const key of keys) await this.delete(key);
   }
 
   async list(opts: { cursor?: string; limit?: number; subprefix?: string } = {}): Promise<StorageListResult> {

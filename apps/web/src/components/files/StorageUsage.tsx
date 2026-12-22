@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Download, ExternalLink, HardDrive, RefreshCw, ShieldCheck, Upload } from "lucide-react";
 import type { Settings } from "@talorys/shared";
@@ -27,6 +28,7 @@ function triggerBlobDownload(blob: Blob, filename: string) {
 export function StorageUsage({ settings }: { settings?: Settings }) {
   const { t, locale } = useI18n();
   const toast = useToast();
+  const qc = useQueryClient();
   const cap = useFileCapability();
   const usage = useFileUsage(!!cap.data?.configured);
   const jobs = useFileJobs(!!cap.data?.configured);
@@ -128,15 +130,26 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
     setImporting(true);
     try {
       const res = await importCompleteFilesBackup(stagedManifest, binaryFiles);
+      const failed = res.binaries_failed.length;
+      const conflicts = res.summary.conflicts.length;
+      const incomplete = failed > 0 || conflicts > 0 || (binaryFiles.length > 0 && res.binaries_missing > 0);
       toast(
         t("files.backupImported", {
           files: res.summary.files_imported,
           binaries: res.binaries_restored,
-          missing: Math.max(0, res.summary.versions_awaiting_binary - res.binaries_restored),
+          reused: res.binaries_reused,
+          missing: res.binaries_missing,
+          failed,
+          conflicts,
         }),
+        incomplete ? "error" : "success",
       );
-      setStagedManifest(null);
-      setStagedManifestName(null);
+      void qc.invalidateQueries({ queryKey: fileKeys.all });
+      void qc.invalidateQueries({ queryKey: ["folders"] });
+      if (!incomplete) {
+        setStagedManifest(null);
+        setStagedManifestName(null);
+      }
     } catch (error) {
       toast(errorMessage(error, t("common.somethingWentWrong")), "error");
     } finally {
