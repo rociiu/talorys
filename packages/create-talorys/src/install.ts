@@ -7,7 +7,7 @@ import { type Manifest, markStep, readManifest, writeManifest } from "./manifest
 import { checkNodeVersion, detectGlobalClis } from "./requirements";
 import { assertSafeTarget, readTemplateInfo, scaffoldProject, templatesDir } from "./scaffold";
 import { buildOwnerSecrets, EVENT_SECRET, generatePushKeys, generateSessionSecret, MCP_SECRET, PASSWORD_SECRET, PUSH_SECRETS, REQUIRED_SECRETS, SESSION_SECRET, validatePassword } from "./secrets";
-import { reconcileFilesCapability } from "./capabilities/files";
+import { R2_BILLING_DISCLOSURE, reconcileFilesCapability } from "./capabilities/files";
 import type { Ui } from "./ui";
 import { type FetchLike, type CheckResult, verifyDeployment } from "./verify";
 import type { CloudflareAccount, Wrangler, WhoAmI } from "./wrangler";
@@ -216,7 +216,11 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
   const needsEventKey = !existingSecrets.includes(EVENT_SECRET);
   const password = missingSecrets.includes(PASSWORD_SECRET) ? await askPassword(ui, opts.password) : null;
 
-  const filesEnabledRequested = Boolean(opts.files || manifest?.files?.enabled);
+  const updating = opts.mode === "update";
+  const requestFiles = Boolean(opts.files || (updating && opts.acceptR2Billing));
+  const filesEnabledRequested = Boolean(requestFiles || manifest?.files?.enabled);
+  const offerFiles = updating && !filesEnabledRequested && !manifest?.files_declined;
+  let includeFiles = false;
 
   if (!opts.yes && ui.interactive) {
     ui.note(
@@ -227,12 +231,26 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
         `AI             Cloudflare Workers AI (${DEFAULT_MODEL})`,
         `Storage        SQLite-backed Durable Object${filesEnabledRequested ? ` + private R2 bucket (${manifest?.files?.bucket_name ?? `talorys-${names.installationId}-files`})` : ""}`,
         `Semantic recall  ${semanticDefault ? "on" : "off"}`,
-        `Files (R2)     ${filesEnabledRequested ? "enabled (requires Cloudflare R2 subscription; overages above included allowances may incur charges)" : "off (no R2 bucket provisioned)"}`,
-        ...(filesEnabledRequested ? [] : [`Plan           Works on the Workers Free plan; no paid services are enabled`]),
+        ...(offerFiles ? [] : [`Files (R2)     ${filesEnabledRequested ? "enabled (requires Cloudflare R2 subscription; overages above included allowances may incur charges)" : "off (no R2 bucket provisioned)"}`]),
+        ...(filesEnabledRequested || offerFiles ? [] : [`Plan           Works on the Workers Free plan; no paid services are enabled`]),
       ].join("\n"),
       manifest ? "Update" : "Deployment plan",
     );
-    if (!(await ui.confirm(manifest ? "Confirm update?" : "Confirm deployment?"))) throw new CliError("Deployment cancelled. Nothing was changed.");
+    if (offerFiles && manifest) {
+      ui.note(R2_BILLING_DISCLOSURE, "New in this update: private Files storage");
+      const choice = await ui.select("Confirm update?", [
+        { value: "files", label: "Update with Files", hint: "Create a private R2 bucket and accept possible overage charges" },
+        { value: "skip", label: "Update without Files", hint: "Keep Files off on future updates" },
+        { value: "cancel", label: "Cancel" },
+      ]);
+      if (choice === "cancel") throw new CliError("Update cancelled. Nothing was changed.");
+      includeFiles = choice === "files";
+      if (!includeFiles) manifest.files_declined = true;
+    } else if (!(await ui.confirm(manifest ? "Confirm update?" : "Confirm deployment?"))) {
+      throw new CliError("Deployment cancelled. Nothing was changed.");
+    }
+  } else if (offerFiles) {
+    ui.info("Keeping Files off. To include R2 storage in an unattended update, pass --accept-r2-billing.");
   }
 
   const timezone = manifest?.timezone ?? detectTimezone();
@@ -268,7 +286,8 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
       manifest,
       wrangler,
       ui,
-      requestEnable: Boolean(opts.files),
+      requestEnable: requestFiles || includeFiles,
+      acceptedDuringUpdate: includeFiles,
       acceptR2Billing: opts.acceptR2Billing,
     });
     manifest = filesResult.manifest;

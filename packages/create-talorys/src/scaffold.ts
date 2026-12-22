@@ -99,7 +99,7 @@ installer uses \`talorys.json\` to find your Cloudflare resources.
 
 Commands (run inside this directory):
 
-- \`npx create-talorys@latest update\` — update to the latest version (keeps all data)
+- \`npx create-talorys@latest update\` — update in place, including Files with R2 approval
 - \`npx create-talorys@latest enable files\` — enable optional R2-backed Files library
 - \`npx create-talorys@latest status\` — show deployment status
 - \`npx create-talorys@latest doctor\` — diagnose problems

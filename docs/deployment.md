@@ -181,10 +181,11 @@ re-verifies. Schema migrations run transactionally inside the Durable Object.
 
 ## Optional Files library (Cloudflare R2)
 
-Standard deployments do not require R2 and create no bucket. To opt into the private Files
-library, run `npx create-talorys@latest --files` on a fresh install or
-`npx create-talorys@latest enable files` inside an existing installation directory (pass
-`--accept-r2-billing` alongside `--yes` for non-interactive runs). Enabling Files displays a
+Fresh installs skip R2 unless you pass `--files`. For existing installations, the normal
+`npx create-talorys@latest update` confirmation defaults to **Update with Files**. Accept the
+R2 disclosure to get Files immediately, or choose **Update without Files** to keep it off.
+Use `update --yes --accept-r2-billing` to include Files in an unattended upgrade.
+Enabling Files displays a
 Cloudflare R2 subscription and account-wide overage disclosure, creates one private R2 Standard
 bucket bound only to the agent Worker (`FILES`), persists the bucket name before creation for
 crash-safe resume, refuses to adopt unexpected pre-existing buckets, and fails closed on future
@@ -194,7 +195,7 @@ updates if a provisioned bucket goes missing. See [docs/files.md](files.md).
 
 OAuth login (default) uses Wrangler's standard scopes. API tokens need Workers
 Scripts:Edit, Cloudflare Pages:Edit, Workers AI:Read and Account Settings:Read
-(plus `Account › Workers R2 Storage › Edit` only when opting into `--files` or `enable files`).
+(plus `Account › Workers R2 Storage › Edit` when provisioning or updating Files).
 A Global API Key is never required.
 
 ## Publishing the npm package (maintainers)

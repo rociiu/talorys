@@ -17,7 +17,7 @@ Usage
   npx create-talorys@latest [directory]     Install (or safely resume an interrupted install)
   npx create-talorys@latest --files         Install with optional private R2-backed Files library
   npx create-talorys@latest enable files    Enable optional Files library on an existing installation
-  npx create-talorys@latest update          Update an existing installation, keeping all data
+  npx create-talorys@latest update          Update in place, including Files with R2 approval
   npx create-talorys@latest status          Show deployment status and health
   npx create-talorys@latest doctor          Diagnose common problems
   npx create-talorys@latest reset-password  Set a new owner password (signs out all devices)
@@ -28,7 +28,7 @@ Options
   --name <name>         Agent name (default: Talorys)
   --semantic / --no-semantic  Turn semantic recall on or off without asking (default No; update keeps the last answer)
   --files               Opt in to optional Cloudflare R2 Files library (requires R2 subscription)
-  --accept-r2-billing   Acknowledge R2 subscription and overage disclosure non-interactively
+  --accept-r2-billing   Accept possible R2 charges and include Files on update
   -y, --yes             Skip confirmation prompts
   -h, --help            Show this help
   -v, --version         Show version

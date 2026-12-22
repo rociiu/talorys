@@ -354,7 +354,7 @@ describe("installer: semantic update", () => {
   it("never prompts on update and keeps the recorded value", async () => {
     const sb = makeSandbox();
     await install({ dir: sb.dir, yes: true, semantic: true, password: STRONG_PASSWORD, ...FAST }, { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates });
-    const ui = new ScriptedUi([true]);
+    const ui = new ScriptedUi(["Update without Files"]);
     const m = await install({ dir: sb.dir, mode: "update", ...FAST }, { ui, wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates });
     expect(ui.prompts).toEqual(["Confirm update?"]);
     expect(m.semantic).toBe(true);
@@ -364,7 +364,7 @@ describe("installer: semantic update", () => {
   it("lets a flag on update replace the recorded value", async () => {
     const sb = makeSandbox();
     await install({ dir: sb.dir, yes: true, semantic: true, password: STRONG_PASSWORD, ...FAST }, { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates });
-    const ui = new ScriptedUi([true]);
+    const ui = new ScriptedUi(["Update without Files"]);
     const m = await install({ dir: sb.dir, mode: "update", semantic: false, ...FAST }, { ui, wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates });
     expect(ui.prompts).toEqual(["Confirm update?"]);
     expect(m.semantic).toBe(false);
@@ -378,7 +378,7 @@ describe("installer: semantic update", () => {
     const path = join(sb.dir, "talorys.json");
     const { semantic: _, ...older } = JSON.parse(readFileSync(path, "utf8"));
     writeFileSync(path, JSON.stringify(older));
-    const ui = new ScriptedUi([true]);
+    const ui = new ScriptedUi(["Update without Files"]);
     await install({ dir: sb.dir, mode: "update", ...FAST }, { ui, wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates });
     expect(ui.prompts).toEqual(["Confirm update?"]);
     expect(readFileSync(join(sb.dir, "agent/wrangler.jsonc"), "utf8")).not.toContain("TALORYS_SEMANTIC_DEFAULT");

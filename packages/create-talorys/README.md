@@ -25,10 +25,14 @@ It ships its own Wrangler and prebuilt artifacts, so no build tools are needed.
 | Command | Description |
 | --- | --- |
 | `npx create-talorys@latest [dir]` | Install, or safely resume an interrupted install |
-| `npx create-talorys@latest update` | Update an existing installation (keeps all data) |
+| `npx create-talorys@latest update` | Update in place and include Files with R2 approval |
 | `npx create-talorys@latest status` | Show deployment info and health |
 | `npx create-talorys@latest doctor` | Diagnose common problems |
 | `npx create-talorys@latest reset-password` | Set a new owner password (signs out all devices) |
+
+The first interactive update offers **Update with Files** as the default choice. Confirm to create a private Cloudflare R2 bucket during the upgrade. R2 requires an active subscription and may incur overage charges. Choose **Update without Files** to keep it off on future upgrades. To change that choice, run `npx create-talorys@latest enable files`.
+
+For unattended upgrades, `update --yes` keeps existing storage and `update --yes --accept-r2-billing` includes Files. Fresh installations only provision Files with `--files`.
 
 Options: `--dir <path>`, `--account-id <id>`, `--name <agent name>`, `--yes`.
 Environment: `TALORYS_OWNER_PASSWORD` (non-interactive), `CLOUDFLARE_API_TOKEN`.

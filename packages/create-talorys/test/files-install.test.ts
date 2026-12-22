@@ -5,7 +5,7 @@ import { install } from "../src/install";
 import { readManifest, writeManifest } from "../src/manifest";
 import { filesBucketName } from "../src/config";
 import { CliError } from "../src/errors";
-import { fakeSite, makeSandbox, ScriptedUi, STRONG_PASSWORD } from "./helpers";
+import { fakeSite, makeSandbox, makeTemplates, ScriptedUi, STRONG_PASSWORD } from "./helpers";
 
 const FAST = { verifyTimeoutMs: 2000 };
 
@@ -73,6 +73,79 @@ describe("installer: optional Files (R2) provisioning", () => {
     expect(agentCfg).toContain(`"bucket_name": "${expectedBucket}"`);
     expect(pagesCfg).not.toContain("r2_buckets");
   });
+
+  it("includes Files in the normal update confirmation and reuses the bucket on later updates", async () => {
+    const sb = makeSandbox();
+    const deps = { wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates };
+    const first = await install({ dir: sb.dir, ...FAST }, { ...deps, ui: new ScriptedUi(freshAnswers()) });
+    const before = sb.state().workers.acc1![first.worker_name]!;
+    const update = { dir: sb.dir, mode: "update" as const, ...FAST };
+    const ui = new ScriptedUi(["Update with Files"]);
+    const next = await install(update, { ...deps, ui, templates: makeTemplates(sb.root, "0.2.0") });
+    expect(ui.prompts).toEqual(["Confirm update?"]);
+    expect(ui.log.filter((l) => l.includes("cannot guarantee a zero Cloudflare bill"))).toHaveLength(1);
+    expect(next.files?.acknowledged_at).toBeTruthy();
+    expect(next.files?.provisioned).toBe(true);
+    expect(next.deployment_version).toBe("0.2.0");
+    expect(next.installation_id).toBe(first.installation_id);
+    const worker = sb.state().workers.acc1![first.worker_name]!;
+    expect(worker.secrets).toEqual(before.secrets);
+    expect(worker.durableObjectData).toBe(before.durableObjectData);
+    expect(worker.r2_buckets).toEqual([{ binding: "FILES", bucket_name: filesBucketName(first.installation_id) }]);
+    expect(readFileSync(join(sb.dir, "web/wrangler.jsonc"), "utf8")).not.toContain("r2_buckets");
+    const again = await install(update, { ...deps, ui: new ScriptedUi([true]), templates: makeTemplates(sb.root, "0.3.0") });
+    expect(again.files).toEqual(next.files);
+    expect(sb.state().calls.filter((c) => c.key === "r2 bucket create")).toHaveLength(1);
+  }, 15000);
+
+  it("remembers a declined upgrade and allows explicit consent on a later unattended update", async () => {
+    const sb = makeSandbox();
+    const deps = { wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates };
+    await install({ dir: sb.dir, ...FAST }, { ...deps, ui: new ScriptedUi(freshAnswers()) });
+    const update = { dir: sb.dir, mode: "update" as const, ...FAST };
+    const skipped = await install(update, { ...deps, ui: new ScriptedUi(["Update without Files"]) });
+    expect(skipped.status).toBe("deployed");
+    expect(skipped.files_declined).toBe(true);
+    await install(update, { ...deps, ui: new ScriptedUi([true]) });
+    expect(sb.state().calls.some((c) => c.key.startsWith("r2 "))).toBe(false);
+    const enabled = await install({ ...update, yes: true, acceptR2Billing: true }, { ...deps, ui: new ScriptedUi([], false) });
+    expect(enabled.files?.provisioned).toBe(true);
+    expect(enabled.files_declined).toBeUndefined();
+  }, 15000);
+
+  it("keeps the deployment intact on cancellation and continues a first upgrade if R2 is unavailable", async () => {
+    const sb = makeSandbox();
+    const deps = { wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates };
+    const first = await install({ dir: sb.dir, ...FAST }, { ...deps, ui: new ScriptedUi(freshAnswers()) });
+    const update = { dir: sb.dir, mode: "update" as const, ...FAST };
+    const before = readManifest(sb.dir);
+    await expect(install(update, { ...deps, ui: new ScriptedUi(["Cancel"]) })).rejects.toThrow(/cancelled/);
+    expect(readManifest(sb.dir)).toEqual(before);
+    expect(sb.state().workers.acc1![first.worker_name]!.deploys).toBe(1);
+    sb.update((s) => { s.failNext["r2 bucket info"] = "R2 is not enabled on this account"; });
+    const ui = new ScriptedUi(["Update with Files"]);
+    const next = await install(update, { ...deps, ui });
+    expect(next.status).toBe("deployed");
+    expect(next.files).toBeUndefined();
+    expect(next.files_declined).toBeUndefined();
+    expect(ui.log.some((l) => l.includes("Updating without Files"))).toBe(true);
+    expect(sb.state().calls.some((c) => c.key === "r2 bucket create")).toBe(false);
+  }, 15000);
+
+  it("keeps an update retryable when R2 creation is denied after a successful lookup", async () => {
+    const sb = makeSandbox();
+    const deps = { wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates };
+    await install({ dir: sb.dir, ...FAST }, { ...deps, ui: new ScriptedUi(freshAnswers()) });
+    sb.update((s) => { s.failNext["r2 bucket create"] = "Permission denied [code: 10001]"; });
+    const update = { dir: sb.dir, mode: "update" as const, ...FAST };
+    const ui = new ScriptedUi(["Update with Files"]);
+    const skipped = await install(update, { ...deps, ui });
+    expect(skipped.status).toBe("deployed");
+    expect(readManifest(sb.dir)?.files).toBeUndefined();
+    expect(ui.log.some((l) => l.includes("Updating without Files"))).toBe(true);
+    const retry = await install(update, { ...deps, ui: new ScriptedUi(["Update with Files"]) });
+    expect(retry.files?.provisioned).toBe(true);
+  }, 15000);
 
   it("enables Files on an existing installation without touching secrets or Durable Object data", async () => {
     const sb = makeSandbox();

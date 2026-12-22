@@ -109,6 +109,21 @@ try {
   assert.equal(Object.keys(state.pages.acc1).length, 1);
   assert.equal(state.calls.filter((c) => c.key === "secret bulk").length, 1);
 
+  console.log("• Update with Files in one command");
+  const plainUpdate = await run(["update", "--yes", "--dir", "my-agent"]);
+  assert.equal(plainUpdate.code, 0, plainUpdate.out);
+  assert.ok(!JSON.parse(readFileSync(statePath, "utf8")).calls.some((c) => c.key.startsWith("r2 ")));
+  const upgrade = await run(["update", "--yes", "--accept-r2-billing", "--dir", "my-agent"]);
+  assert.equal(upgrade.code, 0, upgrade.out);
+  const upgraded = JSON.parse(readFileSync(join(work, "my-agent/talorys.json"), "utf8"));
+  assert.equal(upgraded.installation_id, manifest.installation_id);
+  assert.equal(upgraded.files.provisioned, true);
+  const deployed = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.deepEqual(deployed.workers.acc1[manifest.worker_name].r2_buckets, [
+    { binding: "FILES", bucket_name: upgraded.files.bucket_name },
+  ]);
+  assert.equal(deployed.calls.filter((c) => c.key === "secret bulk").length, 1);
+
   console.log("• status command");
   const status = await run(["status", "--dir", "my-agent"]);
   assert.match(status.out, /Installation\s+[a-z0-9]{8}/);

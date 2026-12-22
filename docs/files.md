@@ -8,7 +8,7 @@ Files are **independent workspace entities** — upload once and link across tas
 
 ## Optional by Design & Cloudflare R2 Billing Disclosure
 
-Default Talorys installations remain unchanged: **no R2 bucket is created and no R2 subscription is required** unless you explicitly opt in. Without an `FILES` R2 binding, all other Talorys features work identically, Files stays out of primary navigation, and Settings → Integrations explains how to opt in.
+Default Talorys installations remain unchanged: **no R2 bucket is created and no R2 subscription is required** unless you explicitly opt in. Without a `FILES` R2 binding, all other Talorys features work identically, Files stays out of primary navigation, and Settings → Integrations explains how to opt in.
 
 > **Important Cloudflare R2 disclosure:**
 > - Cloudflare R2 requires an **active R2 subscription** on your Cloudflare account, even when your usage stays within Cloudflare's included monthly allowances (10 GB-month storage, 1 million Class A operations, 10 million Class B operations for R2 Standard).
@@ -27,17 +27,21 @@ On a fresh installation:
 npx create-talorys@latest --files
 ```
 
-On an existing installation (keeps all Durable Object data, password, and secrets untouched):
+For an existing installation, run the normal update from the directory containing `talorys.json`.
 
 ```bash
 cd talorys
-npx create-talorys@latest enable files
+npx create-talorys@latest update
 ```
 
-For non-interactive / CI runs, acknowledge the R2 subscription and overage disclosure explicitly:
+At the upgrade confirmation, review the R2 disclosure and press Enter on **Update with Files**. The installer creates the private bucket and binds it to the existing agent in this deployment. Open Files after the update finishes. Your existing data, password and sessions stay in place.
+
+**Update without Files** saves your preference for future updates. You can change your choice later with `npx create-talorys@latest enable files`. If the initial bucket check fails or Cloudflare denies permission to create a bucket, the interactive update continues without Files and warns you. Check your R2 subscription and permissions, then retry the update.
+
+For unattended upgrades, explicitly accept the R2 disclosure to include Files. Using `--yes` alone preserves the current storage setup.
 
 ```bash
-npx create-talorys@latest enable files --yes --accept-r2-billing
+npx create-talorys@latest update --yes --accept-r2-billing
 ```
 
 What the installer does:
@@ -50,7 +54,7 @@ What the installer does:
 
 ### API token permissions (if not using browser OAuth)
 
-When using `CLOUDFLARE_API_TOKEN` with `--files` or `enable files`, add:
+When using `CLOUDFLARE_API_TOKEN` to provision or update Files, add:
 - `Account › Workers R2 Storage › Edit`
 
 ### One-Worker standalone deployment (`wrangler.standalone.jsonc`)
@@ -166,4 +170,4 @@ In **Settings → Integrations → Files & Storage**:
 - **Failed background jobs** can be inspected and manually retried.
 
 ### Verification scope
-Automated Vitest (shared schemas, Workers/Durable Object SQLite integration, security/PAT/CSRF enforcement, R2 adapter & fault injection, document extraction, AI retrieval & citation validation, complete backup/restore, `create-talorys` provisioning/recovery, web unit tests) and Playwright E2E tests validate this implementation locally. Before tagging a production release that advertises live R2 Free-tier behavior, operators should also execute a manual real-account Cloudflare Free-plan R2 smoke check (bucket creation via `enable files`, 50 MiB upload/range download, real `env.AI.toMarkdown()` PDF conversion, and cross-installation backup/restore).
+Automated Vitest (shared schemas, Workers/Durable Object SQLite integration, security/PAT/CSRF enforcement, R2 adapter & fault injection, document extraction, AI retrieval & citation validation, complete backup/restore, `create-talorys` provisioning/recovery, web unit tests) and Playwright E2E tests validate this implementation locally. Before tagging a production release that advertises live R2 Free-tier behavior, operators should also execute a manual real-account Cloudflare Free-plan R2 smoke check (bucket creation via **Update with Files**, 50 MiB upload/range download, real `env.AI.toMarkdown()` PDF conversion, and cross-installation backup/restore).

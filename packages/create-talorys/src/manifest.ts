@@ -21,6 +21,8 @@ export interface Manifest {
   timezone: string;
   /** Installer answer to "Enable semantic recall?". Missing in older manifests, read as false. */
   semantic?: boolean;
+  /** Remember an explicit choice to keep Files off during upgrades. */
+  files_declined?: boolean;
   /** Optional R2-backed Files capability state. Absent on default/older manifests (no R2 provisioned). */
   files?: {
     enabled: boolean;

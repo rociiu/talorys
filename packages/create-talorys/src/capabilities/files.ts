@@ -16,8 +16,10 @@ export interface FilesProvisioningInput {
   manifest: Manifest;
   wrangler: Wrangler;
   ui: Ui;
-  /** True when enabling Files for the first time via `--files` or `enable files`. */
+  /** Provision Files as part of this install or update. */
   requestEnable: boolean;
+  /** The owner selected the combined upgrade after seeing the R2 disclosure. */
+  acceptedDuringUpdate: boolean;
   /** Explicit non-interactive acknowledgment of R2 subscription & overage caveats. */
   acceptR2Billing?: boolean;
 }
@@ -63,7 +65,7 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
   const bucket = manifest.files?.bucket_name || filesBucketName(manifest.installation_id);
   const creationStarted = manifest.files?.bucket_name === bucket && manifest.files.creation_started;
 
-  if (!manifest.files?.acknowledged_at) {
+  if (!manifest.files?.acknowledged_at && !input.acceptedDuringUpdate) {
     ui.note(R2_BILLING_DISCLOSURE, "Cloudflare R2 disclosure");
     if (input.acceptR2Billing) {
       ui.info("Cloudflare R2 subscription and overage disclosure acknowledged via --accept-r2-billing.");
@@ -80,11 +82,20 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
     }
   }
 
-  const existsBefore = await ui.step(
-    `Checking R2 bucket (${bucket})`,
-    () => wrangler.r2BucketExists(bucket),
-    (ok) => (ok ? `R2 bucket ${bucket} exists` : `R2 bucket ${bucket} does not exist yet`),
-  );
+  let existsBefore: boolean;
+  try {
+    existsBefore = await ui.step(
+      `Checking R2 bucket (${bucket})`,
+      () => wrangler.r2BucketExists(bucket),
+      (ok) => (ok ? `R2 bucket ${bucket} exists` : `R2 bucket ${bucket} does not exist yet`),
+    );
+  } catch (error) {
+    // No creation has been attempted. Keep the core update available to accounts
+    // without R2, but never drop an existing binding or mask explicit setup errors.
+    if (!input.acceptedDuringUpdate || previouslyEnabled || !(error instanceof CliError)) throw error;
+    ui.warn(`${error.message} Updating without Files. Check your R2 subscription and permissions, then run update again.`);
+    return { manifest };
+  }
 
   if (existsBefore) {
     if (!creationStarted) {
@@ -95,6 +106,7 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
     }
     ui.success(`Resuming with previously recorded R2 bucket ${bucket}`);
   } else {
+    delete manifest.files_declined;
     // Only a confirmed absence permits a subsequent retry to resume creation.
     manifest = {
       ...manifest,
@@ -108,11 +120,23 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
     };
     writeManifest(dir, manifest);
 
-    await ui.step(
-      `Creating private R2 bucket (${bucket})`,
-      () => wrangler.createR2Bucket(bucket),
-      () => `Private R2 bucket created (${bucket})`,
-    );
+    try {
+      await ui.step(
+        `Creating private R2 bucket (${bucket})`,
+        () => wrangler.createR2Bucket(bucket),
+        () => `Private R2 bucket created (${bucket})`,
+      );
+    } catch (error) {
+      // Only a definitive rejection is safe to forget. A timeout could mean the
+      // bucket exists already, so leave its creation record intact for recovery.
+      if (!input.acceptedDuringUpdate || previouslyEnabled || !(error instanceof CliError)) throw error;
+      const denied = /permission|forbidden|unauthorized|R2 is not enabled|enable R2|R2 subscription/i.test(error.details ?? "");
+      if (!denied) throw error;
+      manifest = input.manifest;
+      writeManifest(dir, manifest);
+      ui.warn("Cloudflare rejected bucket creation. Updating without Files. Check R2 access and run update again.");
+      return { manifest };
+    }
   }
 
   manifest = markStep(
