@@ -707,12 +707,13 @@ export class FileUploadService {
 
     // Optional post-commit extraction request (failure must never roll back a valid original).
     let extractionJobId: string | null = null;
-    if (!committed.replay && upload.request_extraction === 1 && this.deps.onRequestExtraction) {
+    const autoExtract = this.deps.quota.fileSettings().autoExtract;
+    if (!committed.replay && (autoExtract || upload.request_extraction === 1) && this.deps.onRequestExtraction) {
       try {
         extractionJobId = this.deps.onRequestExtraction(
           committed.fileId,
           committed.versionId,
-          upload.acknowledged_ai_processing === 1,
+          autoExtract || upload.acknowledged_ai_processing === 1,
         );
       } catch {
         extractionJobId = null;

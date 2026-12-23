@@ -13,7 +13,7 @@ All notable changes to Talorys are listed here. Versions match the `create-talor
 
 ### Upgrading
 
-- Run `npx create-talorys@latest update` as usual. Migrations 20 and 21 add the optional Files tables, durable restore tracking, attempt fencing, reconciliation cursors, and conversation-level `doc_protected` privacy columns (conservatively backfilling existing file-linked conversations and reconciling the usage ledger) without affecting existing data or requiring R2. Interactive upgrades default to **Update without Files**; choosing **Update with Files** requires explicit affirmative R2 billing confirmation. Unattended upgrades preserve existing storage unless `--accept-r2-billing` is passed explicitly.
+- Run `npx create-talorys@latest update` as usual. Migrations 20–22 add the optional Files tables, durable restore tracking, attempt fencing, reconciliation cursors, and conversation-level `doc_protected` privacy columns (conservatively backfilling existing file-linked conversations and reconciling the usage ledger) without affecting existing data or requiring R2. Interactive upgrades default to **Update without Files**; choosing **Update with Files** requires explicit affirmative R2 billing confirmation. Unattended upgrades preserve existing storage unless `--accept-r2-billing` is passed explicitly.
 
 ## 0.5.0 — 2026-12-18
 

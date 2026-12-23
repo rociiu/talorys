@@ -287,6 +287,15 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await expect(page.getByRole("button", { name: "Check storage" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Export Files backup" })).toBeVisible();
 
+    const autoExtract = page.getByRole("switch", { name: "Automatically extract text from new uploads" });
+    await expect(autoExtract).not.toBeChecked();
+    await autoExtract.click();
+    await expect(autoExtract).toBeChecked();
+    await page.reload();
+    await expect(autoExtract).toBeChecked();
+    await autoExtract.click();
+    await expect(autoExtract).not.toBeChecked();
+
     // A partial restore reports failures and leaves the manifest selected for a retry.
     await page.route("**/api/files/backup/import/manifest", (route) =>
       route.fulfill({ json: { imported: {

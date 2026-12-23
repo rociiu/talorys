@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { FILE_BACKUP_FORMAT, FILE_BACKUP_VERSION, FILE_LIMITS } from "@talorys/shared";
+import { backupFragments, FILE_BACKUP_FORMAT, FILE_BACKUP_VERSION, FILE_LIMITS } from "@talorys/shared";
+import { MIGRATIONS } from "../src/db/migrations";
+import { exportData, importData } from "../src/services/backup";
 import { inAgent } from "./helpers";
 import { MemoryFileStorage } from "../src/files/storage";
 import { FileQuotaService } from "../src/files/quota";
@@ -129,6 +131,94 @@ describe("P1: Durable complete backup restoration lifecycle & manifest validatio
       a.services.settings.update({
         files: { ...a.services.settings.get().files, maxStorageBytes: FILE_LIMITS.maxStorageBytes, enabled: true },
       });
+    });
+  });
+
+  it("restores workspace parts even when the current version arrives after its file", async () => {
+    await inAgent(async ({ services: s }) => {
+      const fileId = crypto.randomUUID();
+      const versionId = crypto.randomUUID();
+      const manifest = makeManifest({ fileId, versionId, sizeBytes: 1, sha256: null });
+      const { data: _data, ...header } = exportData(s);
+      const parts = [...backupFragments(header, {}, {
+        files: manifest.files, file_versions: manifest.versions,
+      }, 600)].join("").trim().split("\n");
+      expect(parts.pop()).toBe("true");
+      expect(parts).toHaveLength(2);
+      expect(() => s.files.backup.importManifest({ ...manifest, metadata_only: true, versions: [] }))
+        .toThrow(/invalid current_version_id/);
+      await importData(s, JSON.parse(parts[0]!));
+      expect(s.files.files.requireRow(fileId).current_version_id).toBeNull();
+      await importData(s, JSON.parse(parts[1]!));
+      expect(s.files.files.requireRow(fileId)).toMatchObject({ current_version_id: versionId, state: "missing" });
+      expect(s.files.files.getVersionForFile(fileId, versionId)?.state).toBe("missing");
+    });
+  });
+
+  it.each([false, true])("promotes a verified newer backup unless edited during restore (edit=%s)", async (edit) => {
+    await inAgent(async ({ services: { files } }) => {
+      files.setStorageForTest(new MemoryFileStorage("restore"));
+      const fileId = crypto.randomUUID();
+      const v1 = crypto.randomUUID();
+      const v2 = crypto.randomUUID();
+      const first = new Uint8Array([1]);
+      const second = new Uint8Array([2]);
+      const manifest = makeManifest({ fileId, versionId: v1, sizeBytes: 1, sha256: sha256Hex(first) });
+      files.backup.importManifest(manifest);
+      await files.backup.importObject(v1, streamFrom(first));
+      manifest.versions.push({ ...manifest.versions[0]!, id: v2, version_number: 2, sha256: sha256Hex(second) });
+      manifest.files[0]!.current_version_id = v2;
+      manifest.files[0]!.updated_at = "2026-06-02T10:00:00.000Z";
+      expect(files.backup.importManifest(manifest)).toMatchObject({ conflicts: [], awaiting_version_ids: [v2] });
+      await expect(files.backup.importObject(v2, streamFrom(first))).rejects.toThrow(/checksum/);
+      const staged = files.files.requireRow(fileId);
+      expect(staged.current_version_id).toBe(v1);
+      if (edit) files.files.updateMetadata(fileId, { expected_revision: staged.revision, name: "local.txt" });
+      await files.backup.importObject(v2, streamFrom(second));
+      expect(files.files.requireRow(fileId).current_version_id).toBe(edit ? v1 : v2);
+      expect(files.quota.checkLedgerConsistency().ok).toBe(true);
+    });
+  });
+
+  it("purges metadata imported before R2 setup without deleting or charging for a placeholder", async () => {
+    await inAgent(async ({ services: { files } }) => {
+      const fileId = crypto.randomUUID();
+      const versionId = crypto.randomUUID();
+      files.setStorageForTest(null);
+      const manifest = makeManifest({ fileId, versionId, sizeBytes: 1024, sha256: null });
+      files.backup.importManifest({ ...manifest, metadata_only: true });
+      files.setStorageForTest(new MemoryFileStorage("new-installation"));
+      const row = files.files.requireRow(fileId);
+      const trashed = files.trash(fileId, row.revision);
+      await files.purge(fileId, { expected_revision: trashed.revision });
+      expect(files.jobRepo.pendingCleanupStats().count).toBe(0);
+      expect(files.quota.ledger().cleanup_bytes).toBe(0);
+      await files.jobs.processBatch();
+      expect(files.files.getRow(fileId)).toBeNull();
+      expect(files.quota.checkLedgerConsistency().ok).toBe(true);
+    });
+  });
+
+  it("repairs a v21 purge stalled on a local placeholder and retains unrelated cleanup", async () => {
+    await inAgent(async ({ services: { db, files } }) => {
+      files.setStorageForTest(new MemoryFileStorage("production"));
+      const fileId = crypto.randomUUID();
+      const versionId = crypto.randomUUID();
+      const manifest = makeManifest({ fileId, versionId, sizeBytes: 123, sha256: null });
+      files.backup.importManifest({ ...manifest, metadata_only: true });
+      const key = `talorys/local/originals/${fileId}/${versionId}/${crypto.randomUUID()}`;
+      db.run("UPDATE tal_file_versions SET object_key = ? WHERE id = ?", key, versionId);
+      const job = db.transaction(() => files.jobs.stagePurge(fileId));
+      files.quota.enqueueCleanup(key, "purge_file", 123);
+      files.quota.enqueueCleanup("talorys/production/originals/other", "purge_file", 9);
+      db.run("UPDATE tal_file_jobs SET status = 'failed' WHERE id = ?", job.id);
+      db.transaction(() => MIGRATIONS.find((m) => m.version === 22)!.after!(db));
+      expect(files.jobRepo.pendingCleanupStats()).toEqual({ count: 1, bytes: 9 });
+      expect(files.quota.ledger().cleanup_bytes).toBe(9);
+      expect(files.jobRepo.get(job.id)?.status).toBe("queued");
+      await files.jobs.processBatch();
+      expect(files.files.getRow(fileId)).toBeNull();
+      expect(files.quota.checkLedgerConsistency().ok).toBe(true);
     });
   });
 

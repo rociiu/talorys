@@ -1328,6 +1328,8 @@ export const ko = {
   "files.r2BillingDisclosure": "Cloudflare R2는 무료 할당량 내에서도 별도 구독이 필요하며, 계정 전체 월간 허용량을 초과하면 요금이 발생할 수 있습니다.",
   "files.openSettings": "설정 열기",
   "files.enableUploads": "새 업로드 및 문서 처리 허용",
+  "files.autoExtract": "새로 업로드한 파일에서 자동으로 텍스트 추출",
+  "files.autoExtractHint": "텍스트 파일은 로컬에서 처리됩니다. 이 옵션을 켜면 Cloudflare Workers AI가 지원되는 문서와 이미지를 처리하며 AI 사용량이 차감됩니다.",
   "files.enableUploadsHint": "끄면 새 업로드와 추출이 중단되지만 기존 파일의 다운로드, 내보내기, 영구 삭제는 계속 가능합니다.",
   "files.storageMeter": "관리 중인 스토리지 {used} / {limit} (로컬 추정치)",
   "files.degradedBadge": "성능 저하",

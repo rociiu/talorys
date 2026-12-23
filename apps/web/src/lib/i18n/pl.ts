@@ -1492,6 +1492,8 @@ export const pl = {
   "files.r2BillingDisclosure": "Cloudflare R2 wymaga własnej subskrypcji (nawet w ramach darmowego limitu). Przekroczenie miesięcznych limitów konta może wiązać się z opłatami Cloudflare.",
   "files.openSettings": "Otwórz Ustawienia",
   "files.enableUploads": "Zezwalaj na nowe przesyłanie i przetwarzanie",
+  "files.autoExtract": "Automatycznie wyodrębniaj tekst z nowych plików",
+  "files.autoExtractHint": "Pliki tekstowe są przetwarzane lokalnie. Włączenie tej opcji pozwala Cloudflare Workers AI przetwarzać obsługiwane dokumenty i obrazy oraz korzystać z limitu AI.",
   "files.enableUploadsHint": "Wyłączenie zatrzymuje nowe przesyłanie i ekstrakcję, ale pozwala nadal pobierać, eksportować i usuwać istniejące pliki.",
   "files.storageMeter": "{used} z {limit} zarządzanego miejsca (szacunek lokalny)",
   "files.degradedBadge": "Ograniczone",

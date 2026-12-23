@@ -323,7 +323,10 @@ describe("installer: optional Files (R2) provisioning", () => {
     expect(updated.files).toBeUndefined();
   });
 
-  it("streams complete Files backup & restore via CLI with SHA-256 verification, resume, and pin release", async () => {
+  it.each([
+    ["https://demo.pages.dev", "__Host-talorys_session"],
+    ["http://localhost:5173", "talorys_session"],
+  ])("authenticates, streams, resumes and restores a verified backup at %s", async (origin, cookieName) => {
     const sb = makeSandbox();
     const outDir = join(sb.root, "backup-out");
     mkdirSync(outDir, { recursive: true });
@@ -346,9 +349,10 @@ describe("installer: optional Files (R2) provisioning", () => {
       if (url.endsWith("/api/auth/login") && method === "POST") {
         return new Response(JSON.stringify({ ok: true }), {
           status: 200,
-          headers: { "set-cookie": "talorys_session=test-sess; Path=/; HttpOnly" },
+          headers: { "set-cookie": `${cookieName}=test-sess; Path=/; HttpOnly` },
         });
       }
+      expect(new Headers(init?.headers).get("cookie")).toBe(`${cookieName}=test-sess`);
       if (url.endsWith("/api/files/backup/export") && method === "POST") {
         return Response.json({
           format: "talorys-files-manifest",
@@ -401,7 +405,7 @@ describe("installer: optional Files (R2) provisioning", () => {
 
     // 1. Export streams both files and releases pin.
     const firstBackup = await backupFilesCli(
-      { dir: sb.dir, targetDir: outDir, url: "https://demo.pages.dev", password: STRONG_PASSWORD, fetch: mockFetch },
+      { dir: sb.dir, targetDir: outDir, url: origin, password: STRONG_PASSWORD, fetch: mockFetch },
       new ScriptedUi([], false),
     );
     expect(firstBackup).toEqual({ exported: 2, resumed: 0, missing: 0, failed: [] });
@@ -413,7 +417,7 @@ describe("installer: optional Files (R2) provisioning", () => {
     // 2. Re-running backup resumes without re-downloading verified files!
     const hitsBeforeResume = exportHits;
     const resumedBackup = await backupFilesCli(
-      { dir: sb.dir, targetDir: outDir, url: "https://demo.pages.dev", password: STRONG_PASSWORD, fetch: mockFetch },
+      { dir: sb.dir, targetDir: outDir, url: origin, password: STRONG_PASSWORD, fetch: mockFetch },
       new ScriptedUi([], false),
     );
     expect(resumedBackup).toEqual({ exported: 0, resumed: 2, missing: 0, failed: [] });
@@ -421,7 +425,7 @@ describe("installer: optional Files (R2) provisioning", () => {
 
     // 3. Streaming restore uploads both files byte-for-byte.
     const restored = await restoreFilesCli(
-      { dir: sb.dir, targetDir: outDir, url: "https://demo.pages.dev", password: STRONG_PASSWORD, fetch: mockFetch },
+      { dir: sb.dir, targetDir: outDir, url: origin, password: STRONG_PASSWORD, fetch: mockFetch },
       new ScriptedUi([], false),
     );
     expect(restored).toEqual({ filesImported: 2, restored: 2, reused: 0, missing: 0, failed: [], conflicts: 0 });

@@ -1327,6 +1327,8 @@ export const zhCN = {
   "files.r2BillingDisclosure": "Cloudflare R2 需要单独开通订阅（即使使用量在免费额度内）。超出账户级月度免费额度的用量可能会产生 Cloudflare 费用。",
   "files.openSettings": "打开设置",
   "files.enableUploads": "允许新上传与文档处理",
+  "files.autoExtract": "自动提取新上传文件中的文本",
+  "files.autoExtractHint": "文本文件在本地处理。开启后，您将允许 Cloudflare Workers AI 处理支持的文档和图像，并消耗 AI 配额。",
   "files.enableUploadsHint": "关闭后将停止新上传和提取，但现有文件仍可下载、导出或永久删除。",
   "files.storageMeter": "已管理存储 {used} / {limit}（本地估算）",
   "files.degradedBadge": "降级",

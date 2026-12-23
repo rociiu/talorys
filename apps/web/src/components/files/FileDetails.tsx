@@ -393,6 +393,7 @@ export function FileDetails({
                         size="icon"
                         variant="ghost"
                         className="h-7 w-7"
+                        disabled={isTrash}
                         onClick={() => onPreview(file.id, v.id, `${file.name} (v${v.version_number})`)}
                         aria-label={t("files.preview")}
                       >
@@ -402,6 +403,7 @@ export function FileDetails({
                         size="icon"
                         variant="ghost"
                         className="h-7 w-7"
+                        disabled={isTrash}
                         onClick={() => void downloadVersion(v.id)}
                         aria-label={t("files.download")}
                       >

@@ -1095,6 +1095,47 @@ export const MIGRATIONS: Migration[] = [
       );
     },
   },
+  {
+    version: 22,
+    name: "defer restored current versions across backup parts and binary transfers",
+    statements: [
+      // The version may arrive in a later workspace part, so only the file exists at staging time.
+      `CREATE TABLE IF NOT EXISTS tal_file_restore_targets (
+        file_id TEXT PRIMARY KEY REFERENCES tal_files(id) ON DELETE CASCADE,
+        version_id TEXT NOT NULL,
+        file_revision INTEGER NOT NULL
+      )`,
+    ],
+    after(db) {
+      // v21 assigned local R2 paths even to metadata imported without a bucket.
+      // Repair already-queued placeholders only when no transfer ever owned the key.
+      const placeholders = db.all<{ file_id: string; object_key: string }>(
+        `SELECT v.file_id, v.object_key FROM tal_file_cleanup_queue q
+         JOIN tal_file_versions v ON v.object_key = q.object_key
+         WHERE q.reason = 'purge_file' AND v.state = 'purging' AND v.etag IS NULL
+           AND v.object_key LIKE 'talorys/local/originals/%'
+           AND NOT EXISTS (SELECT 1 FROM tal_file_upload_attempts a WHERE a.object_key = v.object_key)
+           AND NOT EXISTS (SELECT 1 FROM tal_file_restore_attempts a WHERE a.object_key = v.object_key)`,
+      );
+      if (!placeholders.length) return;
+      for (const row of placeholders) {
+        db.run("DELETE FROM tal_file_cleanup_queue WHERE object_key = ?", row.object_key);
+      }
+      db.run(`UPDATE tal_file_usage SET cleanup_bytes = (
+        SELECT coalesce(sum(size_bytes), 0) FROM tal_file_cleanup_queue
+      ) WHERE id = 1`);
+      const ts = new Date().toISOString();
+      for (const fileId of new Set(placeholders.map((row) => row.file_id))) {
+        db.run(
+          `UPDATE tal_file_jobs SET status = 'queued', attempts = 0, next_attempt_at = ?, updated_at = ?,
+             finished_at = NULL, error_message = NULL, error_code = NULL
+           WHERE rowid = (SELECT max(rowid) FROM tal_file_jobs WHERE kind = 'purge_file' AND target_id = ?)
+             AND status IN ('failed','retry_scheduled')`,
+          ts, ts, fileId,
+        );
+      }
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

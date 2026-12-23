@@ -350,6 +350,9 @@ for durable binary restore tracking, `reserved_files` / `reserved_versions` and
 `reconcile_version_cursor` / `reconcile_derivative_cursor` on `tal_file_usage` (with exact
 ledger recomputation), monotonic `last_generation` + `active_attempt_token` / `attempt_token`
 lease fencing on document extraction artifacts, and `chunk_locator` on `tal_message_citations`.
+Migration 22 adds `tal_file_restore_targets` to track the intended current version across
+workspace backup parts and binary uploads. The file revision prevents a late restore
+from replacing a newer local edit.
 
 ## Optional Files & Storage (R2)
 

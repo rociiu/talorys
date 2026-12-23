@@ -527,8 +527,8 @@ export async function exportCompleteFilesBackup(opts: {
             }
             await ws.close();
           } catch (writeErr) {
+            // Abort discards the staged write. Removing the entry could delete an earlier backup.
             await ws.abort?.(writeErr).catch(() => {});
-            await opts.directoryHandle.removeEntry?.(filename).catch(() => {});
             throw writeErr;
           }
         } else {

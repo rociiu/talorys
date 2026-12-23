@@ -241,6 +241,7 @@ describe("Bounded-memory complete Files backup export & restore", () => {
     const tamperedBytes = new TextEncoder().encode("evil bytes");
     const dir = makeMemoryDir();
     let pinDeletes = 0;
+    dir.files.set(`${vBadSha}.bin`, goodBytes);
     let failNetOnce = true;
 
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -289,7 +290,8 @@ describe("Bounded-memory complete Files backup export & restore", () => {
     expect(first.exportedCount).toBe(0);
     expect(first.missingVersions).toEqual([vMissing]);
     expect(first.failedVersions.map((f) => f.versionId)).toEqual([vBadSha, vNetFail]);
-    expect(dir.removed).toContain(`${vBadSha}.bin`); // Tampered partial file removed!
+    expect(dir.removed).toEqual([]);
+    expect(dir.files.get(`${vBadSha}.bin`)).toEqual(goodBytes);
     expect(pinDeletes).toBe(1);
 
     // Partial retry of ONLY the transiently failed version succeeds!

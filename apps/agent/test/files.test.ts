@@ -64,6 +64,7 @@ async function uploadFile(
   const compRes = await c.call(`/api/files/uploads/${upload.id}/complete`, { method: "POST", body: {} });
   expect(compRes.status, `complete failed: ${compRes.status}`).toBe(200);
   return (await compRes.json()) as {
+    extraction_job_id: string | null;
     file: { id: string; revision: number; name: string; current_version_id: string; state: string; preview_kind: string; current_version: { id: string; detected_mime: string; size_bytes: number; sha256: string } };
     version: { id: string; version_number: number; detected_mime: string; size_bytes: number; sha256: string };
   };
@@ -183,12 +184,12 @@ describe("Files storage adapter & migration checks", () => {
     expect(await storage.head(validKey)).toBeNull();
   });
 
-  it("includes migrations 20-21 and upgrades cleanly while preserving existing tables", async () => {
-    expect(MIGRATIONS.at(-1)?.version).toBe(21);
+  it("includes migrations 20-22 and upgrades cleanly while preserving existing tables", async () => {
+    expect(MIGRATIONS.at(-1)?.version).toBe(22);
     await inAgent((a) => {
       const db = a.services.db as Database;
       // Re-running migrate is idempotent
-      expect(migrate(db)).toBe(21);
+      expect(migrate(db)).toBe(22);
       const tables = db
         .all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'tal_file%' OR name LIKE 'tal_%_files'`)
         .map((r) => r.name);
@@ -196,6 +197,7 @@ describe("Files storage adapter & migration checks", () => {
       expect(tables).toContain("tal_file_versions");
       expect(tables).toContain("tal_file_uploads");
       expect(tables).toContain("tal_file_restore_attempts");
+      expect(tables).toContain("tal_file_restore_targets");
       expect(tables).toContain("tal_file_chunks_fts");
       expect(tables).toContain("tal_task_files");
       expect(tables).toContain("tal_project_files");
@@ -324,6 +326,29 @@ describe("Files API security, storage, uploads, folders, links & reconciliation"
     });
   });
 
+  it("uses owner opt-in for automatic native and cloud extraction on upload and replacement", async () => {
+    const c = await loggedIn();
+    const pdf = { name: "example.pdf", mimeType: "application/pdf", content: "%PDF-1.7\nExample" };
+    await inAgent(({ services }) => services.files.setConverterForTest(async () => ({ markdown: "Example", converter: "test" })));
+    const setAuto = (autoExtract: boolean) => c.json("/api/settings", { method: "PATCH", body: { files: { autoExtract } } });
+    try {
+      const original = await uploadFile(c, pdf);
+      expect(original.extraction_job_id).toBeNull();
+      await setAuto(true);
+      const native = await uploadFile(c, { name: "test.txt", content: "Extract me" });
+      expect(native.extraction_job_id).toBeTruthy();
+      const replaced = await uploadFile(c, {
+        ...pdf, replaceFileId: original.file.id, expectedFileRevision: original.file.revision,
+      });
+      expect(replaced.extraction_job_id).toBeTruthy();
+      await setAuto(false);
+      expect((await uploadFile(c, pdf)).extraction_job_id).toBeNull();
+    } finally {
+      await setAuto(false);
+      await inAgent(({ services }) => services.files.setConverterForTest(undefined));
+    }
+  });
+
   it("counts links and pinned versions beyond 25 IDs", async () => {
     const c = await loggedIn();
     const { file, version } = await uploadFile(c, { name: "linked.txt", content: "linked" });
@@ -333,6 +358,30 @@ describe("Files API security, storage, uploads, folders, links & reconciliation"
       const ids = Array.from({ length: 99 }, () => crypto.randomUUID());
       expect(s.files.files.batchLinkCounts([...ids, file.id]).get(file.id)).toBe(1);
       expect(s.files.files.batchPinnedCountsByVersion([...ids, version.id]).get(version.id)).toBe(1);
+    });
+  });
+
+  it("expires overdue trash between daily sweeps and waits for pinned files without spinning", async () => {
+    const c = await loggedIn();
+    const pinned = await uploadFile(c, { name: "pinned.txt", content: "pinned" });
+    const due = await uploadFile(c, { name: "due.txt", content: "due" });
+    await inAgent(async ({ services: { db, files, settings } }) => {
+      await files.jobs.runReconciliationSweep();
+      const pin = files.jobRepo.createExportPins(crypto.randomUUID(), [pinned.version.id], 60_000);
+      for (const { file } of [pinned, due]) {
+        files.trash(file.id, file.revision);
+        db.run("UPDATE tal_files SET trashed_at = ? WHERE id = ?", "2020-01-01T00:00:00.000Z", file.id);
+      }
+      await files.jobs.processBatch();
+      expect(files.files.requireRow(due.file.id).state).toBe("purging");
+      await files.jobs.processBatch();
+      expect(files.files.getRow(due.file.id)).toBeNull();
+      expect(files.files.requireRow(pinned.file.id).state).toBe("trashed");
+      const wake = settings.getJson<{ at: number }>("files.job_dispatcher_schedule");
+      expect(wake?.at).toBe(Date.parse(files.jobRepo.nextExportPinExpiryAt()!));
+      files.backup.cancelExportPin(pin);
+      await files.jobs.processBatch();
+      expect(files.files.requireRow(pinned.file.id).state).toBe("purging");
     });
   });
 
@@ -722,6 +771,13 @@ describe("Files API security, storage, uploads, folders, links & reconciliation"
     expect(trashed.state).toBe("trashed");
     expect((await c.json("/api/files")).files).toHaveLength(0);
     expect((await c.call(`/api/files/${fileId}/content`)).status).toBe(409);
+
+    const pinned = `version_id=${uploaded.version.id}`;
+    expect((await c.call(`/api/files/${fileId}/content?${pinned}`)).status).toBe(409);
+    expect((await c.call(`/api/files/${fileId}/content?${pinned}`, { method: "HEAD" })).status).toBe(409);
+    expect((await c.json(`/api/files/${fileId}/preview?${pinned}`)).preview).toMatchObject({
+      available: false, unavailable_reason: "trashed",
+    });
 
     // Restore file
     const restored = (

@@ -1,3 +1,4 @@
+import { DEV_SESSION_COOKIE, SESSION_COOKIE } from "@talorys/shared";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -59,14 +60,15 @@ async function resolveOwnerPassword(ui: Ui, provided?: string): Promise<string> 
   return ui.password("Enter your Talorys owner password");
 }
 
-function extractSessionCookie(res: Response): string | null {
+function extractSessionCookie(res: Response, origin: string): string | null {
+  const name = new URL(origin).protocol === "https:" ? SESSION_COOKIE : DEV_SESSION_COOKIE;
   const headers = res.headers as Headers & { getSetCookie?: () => string[] };
   const cookies = typeof headers.getSetCookie === "function"
     ? headers.getSetCookie()
     : (res.headers.get("set-cookie") ? [res.headers.get("set-cookie")!] : []);
   for (const raw of cookies) {
     const pair = raw.split(";")[0]?.trim();
-    if (pair?.startsWith("talorys_session=")) return pair;
+    if (pair?.startsWith(`${name}=`)) return pair;
   }
   return null;
 }
@@ -84,7 +86,7 @@ async function loginSession(origin: string, password: string, fetchImpl: typeof 
   if (!res.ok) {
     throw new CliError(`Sign-in failed (HTTP ${res.status}).`, "Verify your owner password and deployment URL.");
   }
-  const cookie = extractSessionCookie(res);
+  const cookie = extractSessionCookie(res, origin);
   if (!cookie) {
     throw new CliError("Sign-in succeeded but no session cookie was returned.");
   }

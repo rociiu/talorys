@@ -15,6 +15,13 @@ import { AppError, NotFoundError, ValidationError } from "../../api/errors";
 import { classifyFileFormat } from "../../files/security";
 import { allocateFileRevision, normalizeNameKey } from "./folders";
 
+// Pin expiry is already a dispatcher deadline. Exclude pinned files before
+// limiting the batch so they cannot block other trash or cause empty wakes.
+const UNPINNED_TRASH = `f.state = 'trashed' AND f.trashed_at IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM tal_file_versions v JOIN tal_file_export_pins p ON p.version_id = v.id
+  WHERE v.file_id = f.id AND p.expires_at > ?
+)`;
+
 export interface FileRow {
   id: string;
   folder_id: string | null;
@@ -529,11 +536,18 @@ export class FileRepository {
     });
   }
 
-  /** Lists active trashed files past retention threshold. */
-  expiredTrashIds(cutoffIso: string, limit = 25): string[] {
+  oldestUnpinnedTrash(atIso: string): string | null {
+    return this.db.one<{ oldest: string | null }>(
+      `SELECT min(f.trashed_at) AS oldest FROM tal_files f WHERE ${UNPINNED_TRASH}`,
+      atIso,
+    )?.oldest ?? null;
+  }
+
+  expiredTrashIds(cutoffIso: string, atIso: string, limit = 25): string[] {
     return this.db
       .all<{ id: string }>(
-        `SELECT id FROM tal_files WHERE state = 'trashed' AND trashed_at IS NOT NULL AND trashed_at <= ? ORDER BY trashed_at ASC LIMIT ?`,
+        `SELECT f.id FROM tal_files f WHERE ${UNPINNED_TRASH} AND f.trashed_at <= ? ORDER BY f.trashed_at ASC LIMIT ?`,
+        atIso,
         cutoffIso,
         limit,
       )

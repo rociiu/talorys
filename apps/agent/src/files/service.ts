@@ -375,7 +375,7 @@ export class FileService {
     if (file.state === "purging") {
       throw new NotFoundError("This file has been permanently deleted.");
     }
-    if (file.state === "trashed" && !opts.versionId) {
+    if (file.state === "trashed") {
       throw new AppError("CONFLICT", "Restore this file from Trash before downloading it.", undefined, undefined, "FILES_SOURCE_UNAVAILABLE");
     }
     const targetVersionId = opts.versionId ?? file.current_version_id;
@@ -472,7 +472,7 @@ export class FileService {
       available: false,
     };
 
-    if (file.state === "trashed" && !versionId) {
+    if (file.state === "trashed") {
       return { ...base, unavailable_reason: "trashed" };
     }
     if (version.state !== "ready") {

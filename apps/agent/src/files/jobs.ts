@@ -221,9 +221,7 @@ export class FileJobsService {
     const ledger = this.deps.quota.ledger();
     const lastRec = ledger.last_reconcile_at ? Date.parse(ledger.last_reconcile_at) : 0;
     const nextReconcile = lastRec > 0 ? lastRec + FILE_RECONCILE_INTERVAL_MS : nowTime + FILE_RECONCILE_INTERVAL_MS;
-    const oldestTrash = this.deps.db.one<{ min_at: string | null }>(
-      `SELECT min(trashed_at) AS min_at FROM tal_files WHERE state = 'trashed' AND trashed_at IS NOT NULL`,
-    )?.min_at;
+    const oldestTrash = this.deps.files.oldestUnpinnedTrash(new Date(nowTime).toISOString());
     if (oldestTrash) {
       const trashExpireMs = Date.parse(oldestTrash) + FILE_LIMITS.trashRetentionDays * 86_400_000;
       if (Number.isFinite(trashExpireMs)) {
@@ -332,8 +330,9 @@ export class FileJobsService {
     const storage = this.deps.getStorage();
     if (storage) {
       const lastRec = ledger.last_reconcile_at ? Date.parse(ledger.last_reconcile_at) : 0;
+      // Retention deadlines are independent of the daily R2 scan.
+      this.expireOldTrash(new Date(this.nowMs()));
       if (this.nowMs() - lastRec >= FILE_RECONCILE_INTERVAL_MS) {
-        this.expireOldTrash(new Date(this.nowMs()));
         await this.runReconciliationSweep({ maxPages: 1 }).catch(() => {
           storageHadFailure = true;
         });
@@ -367,7 +366,7 @@ export class FileJobsService {
       fileId,
     );
     for (const v of versionRows) {
-      if (v.object_key.startsWith("talorys/") && v.state !== "purging") {
+      if (v.object_key.startsWith("talorys/") && v.state === "ready") {
         quota.enqueueCleanup(v.object_key, "purge_file", v.size_bytes);
       }
     }
@@ -543,10 +542,9 @@ export class FileJobsService {
   /** Schedules permanent purge for trashed files past `trashRetentionDays` (never deleting active or pinned files). */
   expireOldTrash(at = new Date(this.nowMs())): number {
     const cutoff = new Date(at.getTime() - FILE_LIMITS.trashRetentionDays * 86_400_000).toISOString();
-    const ids = this.deps.files.expiredTrashIds(cutoff, 20);
+    const ids = this.deps.files.expiredTrashIds(cutoff, at.toISOString(), 20);
     let scheduled = 0;
     for (const id of ids) {
-      if (this.deps.jobs.hasActiveExportPinForFile(id, at.toISOString())) continue;
       this.deps.db.transaction(() => {
         const row = this.deps.files.getRow(id);
         if (row?.state !== "trashed") return;

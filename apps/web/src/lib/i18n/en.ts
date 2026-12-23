@@ -1335,6 +1335,8 @@ export const en = {
   "files.r2BillingDisclosure": "Cloudflare R2 requires its own subscription (even within included allowances). Usage exceeding account-wide monthly allowances may incur Cloudflare charges.",
   "files.openSettings": "Open Settings",
   "files.enableUploads": "Allow new uploads & processing",
+  "files.autoExtract": "Automatically extract text from new uploads",
+  "files.autoExtractHint": "Text files are processed locally. Enabling this allows Cloudflare Workers AI to process supported documents and images and use your AI quota.",
   "files.enableUploadsHint": "Turning this off stops new uploads and extraction while keeping existing files downloadable, exportable, and purgeable.",
   "files.storageMeter": "{used} of {limit} managed storage (local estimate)",
   "files.degradedBadge": "Degraded",

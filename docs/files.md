@@ -73,7 +73,7 @@ When using `CLOUDFLARE_API_TOKEN` to provision or update Files, add:
   - Originals: `talorys/<installation_id>/originals/<file_id>/<version_id>/<attempt_id>`
   - Derived extracted Markdown: `talorys/<installation_id>/derived/<version_id>/<generation>/<artifact_id>`
 - Object keys are server-generated UUID paths — never derived from user filenames or folders.
-- **Authoritative metadata** lives in your Durable Object SQLite database (Migrations 20 and 21): virtual folders, immutable versions, upload sessions/attempts, durable restore attempts (`tal_file_restore_attempts`), background jobs, cleanup queue, extracted FTS5 chunks, usage/ops ledgers, export pins, conversation document privacy flags, and typed entity links.
+- **Authoritative metadata** lives in your Durable Object SQLite database (Migrations 20–22): virtual folders, immutable versions, upload sessions/attempts, durable restore attempts (`tal_file_restore_attempts`), background jobs, cleanup queue, extracted FTS5 chunks, usage/ops ledgers, export pins, conversation document privacy flags, and typed entity links.
 
 ### Exact, idempotent storage accounting
 
@@ -150,7 +150,7 @@ MIME types are sniffed from magic bytes on the first 4 KiB during upload rather 
 
 ## Document Processing, Retries & Generation Fencing
 
-- **On-demand consent**: Native UTF-8 text/Markdown extraction runs locally without AI. Converting PDF, DOCX, XLSX, or raster images uses Cloudflare Workers AI `toMarkdown()` only after explicit owner consent (`acknowledged_ai_processing: true` or opting into `autoExtract` in Settings). Non-AI file operations continue working normally when Workers AI is unavailable.
+- **On-demand consent**: Native UTF-8 text/Markdown extraction runs locally without AI. Converting PDF, DOCX, XLSX, or raster images uses Cloudflare Workers AI `toMarkdown()` only after explicit owner consent (`acknowledged_ai_processing: true` or turning on **Automatically extract text from new uploads** in Settings → Integrations). Non-AI file operations continue working normally when Workers AI is unavailable.
 - **Explicit state machine**: `not_processed → queued → processing → ready | ready_partial`, with transient failures transitioning `processing → retry_scheduled → processing` (bounded retries with exponential backoff) and terminal failures transitioning to `failed`, `unsupported`, `cancelled`, or `unavailable`.
 - **Preserved generation & dual fencing**: Transient provider or storage failures preserve `pending_generation` (never cancelling the scheduled retry). Each extraction allocates a monotonically increasing `last_generation`, and every asynchronous I/O boundary (R2 read, Workers AI conversion, derivative write, chunk staging, final publication) revalidates **both** `pending_generation` and the active job's `attempt_token` (`lease_owner`). Expired or superseded workers cannot publish chunks or delete another attempt's staging artifacts.
 - **Continuity during reprocessing**: While a new generation is being processed, the previously published `active_generation` stays searchable until the new generation atomically commits. Original file availability is never affected if extraction fails.
@@ -244,7 +244,8 @@ Talorys clearly separates two backup types:
    - Validates manifest structure as untrusted input: rejects duplicate IDs, cross-file version pointers, folder cycles/excessive depth, and limit violations; reports immutable version collisions and unavailable link targets explicitly (`conflicts`, `skipped_links`) without silently linking unrelated objects.
    - Generates fresh installation-scoped R2 keys (never accepting foreign keys or credentials from backups) and preserves `doc_protected = 1` on restored file-linked conversations.
    - Verifies exact byte length and SHA-256 checksum on every restored binary. Newly generated complete backups always include SHA-256 checksums; legacy manifests without checksums are handled conservatively (`verified: false`, reported in `unverified_version_ids`) and are never described as cryptographically verified.
-   - Metadata-only restores cleanly mark versions `missing` without breaking workspace navigation.
+   - For a multipart workspace backup, import each part in order. Files can appear as missing until the part with their version metadata arrives. Restore the binaries separately.
+   - When a newer backup replaces an active file, the original stays available until the replacement passes verification. Editing the file locally before verification cancels the switch. The restored version remains in version history.
 
 ---
 

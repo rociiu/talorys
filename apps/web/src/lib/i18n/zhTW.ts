@@ -1327,6 +1327,8 @@ export const zhTW = {
   "files.r2BillingDisclosure": "Cloudflare R2 需要單獨啟用訂閱（即使使用量在免費額度內）。超出帳戶層級月度額度的用量可能會產生 Cloudflare 費用。",
   "files.openSettings": "開啟設定",
   "files.enableUploads": "允許新上傳與文件處理",
+  "files.autoExtract": "自動擷取新上傳檔案中的文字",
+  "files.autoExtractHint": "文字檔案會在本機處理。啟用後，您將允許 Cloudflare Workers AI 處理支援的文件和圖片，並使用 AI 配額。",
   "files.enableUploadsHint": "關閉後會停止新上傳與文字擷取，但既有檔案仍可下載、匯出及永久刪除。",
   "files.storageMeter": "已管理儲存空間 {used} / {limit}（本機估算）",
   "files.degradedBadge": "降級",

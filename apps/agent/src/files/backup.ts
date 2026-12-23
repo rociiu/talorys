@@ -206,7 +206,9 @@ export class FileBackupService {
   }
 
   cancelExportPin(pinId: string): number {
-    return this.deps.jobs.releaseExportPin(pinId);
+    const released = this.deps.jobs.releaseExportPin(pinId);
+    if (released) this.deps.onCleanupScheduled?.();
+    return released;
   }
 
   /** Streams one original version for complete backup download, checking optional export pin. */
@@ -313,6 +315,8 @@ export class FileBackupService {
         }
       } else {
         const localVer = this.deps.files.getVersionRow(f.current_version_id);
+        // Only the workspace importer splits files and versions across independent parts.
+        if (!localVer && opts.inTransaction && manifest.metadata_only) continue;
         if (!localVer || localVer.file_id !== f.id) {
           throw new ValidationError(`File ${f.id} references invalid current_version_id ${f.current_version_id}.`, undefined, "FILES_VERSION_MISMATCH");
         }
@@ -407,6 +411,17 @@ export class FileBackupService {
         foldersImported++;
       }
 
+      const stageTarget = (file: FileBackupManifest["files"][number], revision: number) => {
+        if (!file.current_version_id) {
+          this.deps.db.run("DELETE FROM tal_file_restore_targets WHERE file_id = ?", file.id);
+          return;
+        }
+        this.deps.db.run(
+          `INSERT OR REPLACE INTO tal_file_restore_targets (file_id, version_id, file_revision) VALUES (?, ?, ?)`,
+          file.id, file.current_version_id, revision,
+        );
+      };
+
       // 2. Files (metadata starts in `missing` if no verified binary exists locally yet; never overwrites purging or newer local edits).
       for (const f of manifest.files) {
         const existing = this.deps.files.getRow(f.id);
@@ -426,6 +441,7 @@ export class FileBackupService {
             f.updated_at,
             f.id,
           );
+          stageTarget(f, rev);
           filesImported++;
           continue;
         }
@@ -442,18 +458,18 @@ export class FileBackupService {
           normalizeNameKey(f.name),
           f.description,
           f.favorite ? 1 : 0,
-          f.current_version_id,
+          null,
           initialState,
           rev,
           f.created_at,
           f.updated_at,
           f.trashed_at,
         );
+        stageTarget(f, rev);
         filesImported++;
       }
 
       // 3. Immutable versions (reuse identical verified versions; report immutable & version-number collisions explicitly).
-      const installationId = this.deps.getStorage()?.installationId ?? "local";
       for (const v of manifest.versions) {
         const parent = this.deps.files.getRow(v.file_id);
         if (!parent || parent.state === "purging") {
@@ -493,8 +509,8 @@ export class FileBackupService {
           continue;
         }
 
-        // Generate a brand-new installation-scoped placeholder key; NEVER accept foreign object keys from backups.
-        const freshKey = originalObjectKey(installationId, v.file_id, v.id, newId());
+        // No R2 object exists until importObject commits a verified upload.
+        const freshKey = `missing/${v.id}`;
         this.deps.db.run(
           `INSERT INTO tal_file_versions (
             id, file_id, version_number, object_key, size_bytes, declared_mime, detected_mime, etag, sha256, state, created_at
@@ -521,15 +537,13 @@ export class FileBackupService {
         if (!v.sha256) unverified.add(v.id);
       }
 
-      // If a file's current version was already reused and ready locally, ensure file state is active (unless trashed).
-      for (const f of manifest.files) {
-        if (f.state === "active" && f.current_version_id) {
-          const curVer = this.deps.files.getVersionRow(f.current_version_id);
-          if (curVer?.state === "ready" && curVer.file_id === f.id) {
-            this.deps.db.run(`UPDATE tal_files SET state = 'active' WHERE id = ? AND state = 'missing'`, f.id);
-          }
-        }
+      // Resolve only same-file versions. Never promote a conflicting version or
+      // hide a working original while its replacement still needs a binary.
+      for (const id of conflictedVersionIds) {
+        this.deps.db.run("DELETE FROM tal_file_restore_targets WHERE version_id = ? AND file_id = ?", id, versionMap.get(id)!.file_id);
       }
+      const candidates = new Set([...fileIds, ...manifest.versions.map((v) => v.file_id)]);
+      for (const fileId of candidates) this.resolveRestoreTarget(fileId);
 
       // 4. Typed relationships (strict cross-file validation & conflict reporting; never silently link unrelated objects).
       for (const link of manifest.links) {
@@ -643,6 +657,28 @@ export class FileBackupService {
       };
     };
     return opts.inTransaction ? run() : this.deps.db.transaction(run);
+  }
+
+  /** Called inside the manifest or binary commit transaction. Local edits supersede a staged restore. */
+  private resolveRestoreTarget(fileId: string): void {
+    const { db } = this.deps;
+    const target = db.one<{ version_id: string; file_revision: number }>(
+      "SELECT version_id, file_revision FROM tal_file_restore_targets WHERE file_id = ?", fileId,
+    );
+    if (!target) return;
+    const file = this.deps.files.requireRow(fileId);
+    if (file.revision === target.file_revision && file.state !== "purging") {
+      const version = this.deps.files.getVersionForFile(fileId, target.version_id);
+      if (!version || (version.state === "missing" && file.current_version_id && file.state === "active")) return;
+      if (version.state !== "purging") {
+        const state = file.state === "trashed" ? "trashed" : version.state === "ready" ? "active" : "missing";
+        db.run(
+          "UPDATE tal_files SET current_version_id = ?, state = ?, revision = ? WHERE id = ?",
+          version.id, state, allocateFileRevision(db), fileId,
+        );
+      }
+    }
+    db.run("DELETE FROM tal_file_restore_targets WHERE file_id = ?", fileId);
   }
 
   /**
@@ -876,8 +912,10 @@ export class FileBackupService {
         }
 
         if (curFile.current_version_id === curVer.id) {
-          this.deps.db.run(`UPDATE tal_files SET state = 'active', updated_at = ? WHERE id = ? AND state = 'missing'`, ts, curFile.id);
+          // Keep the source modification time so a later backup can win the merge.
+          this.deps.db.run(`UPDATE tal_files SET state = 'active' WHERE id = ? AND state = 'missing'`, curFile.id);
         }
+        this.resolveRestoreTarget(curFile.id);
 
         const { changes: attChanges } = this.deps.db.run(
           `UPDATE tal_file_restore_attempts

@@ -43,8 +43,8 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
   const [stagedManifest, setStagedManifest] = useState<unknown>(null);
   const [stagedManifestName, setStagedManifestName] = useState<string | null>(null);
 
-  const toggleEnabled = useApiMutation(
-    (enabled: boolean) => api("/settings", { method: "PATCH", body: { files: { enabled } } }),
+  const updateFiles = useApiMutation(
+    (files: Partial<Settings["files"]>) => api("/settings", { method: "PATCH", body: { files } }),
     {
       invalidate: [keys.settings, fileKeys.capability, fileKeys.usage, fileKeys.jobs],
       success: t("settings.saved"),
@@ -241,10 +241,24 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                 <div className="flex justify-end">
                   <Switch
                     checked={filesEnabled}
-                    onChange={(v) => toggleEnabled.mutate(v)}
+                    disabled={updateFiles.isPending}
+                    onChange={(enabled) => updateFiles.mutate({ enabled })}
                     label={t("files.enableUploads")}
                   />
                 </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-5 py-4">
+                <div>
+                  <p className="text-sm font-medium">{t("files.autoExtract")}</p>
+                  <p className="mt-0.5 text-xs leading-5 text-fg-subtle">{t("files.autoExtractHint")}</p>
+                </div>
+                <Switch
+                  checked={settings?.files.autoExtract ?? false}
+                  disabled={!settings || !filesEnabled || updateFiles.isPending}
+                  onChange={(autoExtract) => updateFiles.mutate({ autoExtract })}
+                  label={t("files.autoExtract")}
+                />
               </div>
 
               {u && (
