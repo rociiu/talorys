@@ -228,20 +228,20 @@ export function Dialog({
         if (e.target === ref.current) onClose();
       }}
       className={cn(
-        "m-auto w-[calc(100%-2rem)] rounded-xl border border-border bg-surface p-0 text-fg shadow-2xl backdrop:bg-black/40 backdrop:backdrop-blur-[2px]",
+        "fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] overflow-hidden rounded-xl border border-border bg-surface p-0 text-fg shadow-2xl backdrop:bg-black/40 backdrop:backdrop-blur-[2px]",
         wide ? "max-w-2xl" : "max-w-md",
       )}
     >
       {open && (
-        <div className="animate-slide-up">
-          <div className="flex items-center justify-between border-b border-border px-5 py-4">
-            <h2 id={titleId} className="text-base font-semibold">{title}</h2>
-            <button type="button" onClick={onClose} className="cursor-pointer rounded-md p-1 text-fg-subtle hover:bg-muted hover:text-fg" aria-label={t("common.close")}>
+        <div className="flex max-h-[calc(100dvh-2rem)] flex-col animate-slide-up">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5 sm:py-4">
+            <h2 id={titleId} className="min-w-0 flex-1 break-words text-base font-semibold">{title}</h2>
+            <button type="button" onClick={onClose} className="shrink-0 cursor-pointer rounded-md p-1 text-fg-subtle hover:bg-muted hover:text-fg" aria-label={t("common.close")}>
               <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="max-h-[70vh] overflow-y-auto px-5 py-4">{children}</div>
-          {footer && <div className="flex justify-end gap-2 border-t border-border px-5 py-3">{footer}</div>}
+          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">{children}</div>
+          {footer && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3 sm:px-5">{footer}</div>}
         </div>
       )}
     </dialog>
@@ -284,10 +284,10 @@ export function Drawer({
   }, [open]);
   const position =
     side === "right"
-      ? "fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-dvh w-full max-w-md rounded-none border-l sm:rounded-l-2xl"
+      ? "fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-dvh w-full max-w-md overflow-hidden rounded-none border-l pb-[env(safe-area-inset-bottom)] sm:rounded-l-2xl"
       : side === "left"
-        ? "fixed inset-y-0 left-0 right-auto m-0 h-dvh max-h-dvh w-[86vw] max-w-sm rounded-none border-r sm:rounded-r-2xl"
-        : "fixed inset-x-0 bottom-0 top-auto m-0 max-h-[85dvh] w-full max-w-none rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)]";
+        ? "fixed inset-y-0 left-0 right-auto m-0 h-dvh max-h-dvh w-[86vw] max-w-sm overflow-hidden rounded-none border-r pb-[env(safe-area-inset-bottom)] sm:rounded-r-2xl"
+        : "fixed inset-x-0 bottom-0 top-auto m-0 max-h-[85dvh] w-full max-w-none overflow-hidden rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)]";
   const anim = side === "right" ? "animate-slide-in-right" : side === "left" ? "animate-slide-in-left" : "animate-slide-up";
   return (
     <dialog
@@ -310,14 +310,14 @@ export function Drawer({
     >
       {open && (
         <div className={cn("flex h-full max-h-[inherit] flex-col", anim)}>
-          <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-4">
-            <h2 id={titleId} className="text-base font-semibold">{title}</h2>
-            <button type="button" onClick={onClose} className="cursor-pointer rounded-md p-1 text-fg-subtle hover:bg-muted hover:text-fg" aria-label={t("common.close")}>
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5 sm:py-4">
+            <h2 id={titleId} className="min-w-0 flex-1 break-words text-base font-semibold">{title}</h2>
+            <button type="button" onClick={onClose} className="shrink-0 cursor-pointer rounded-md p-1 text-fg-subtle hover:bg-muted hover:text-fg" aria-label={t("common.close")}>
               <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
-          {footer && <div className="flex shrink-0 justify-end gap-2 border-t border-border px-5 py-3">{footer}</div>}
+          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">{children}</div>
+          {footer && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3 sm:px-5">{footer}</div>}
         </div>
       )}
     </dialog>

@@ -58,7 +58,7 @@ export function ChatUsage() {
       </Button>
       {open && (
         <div ref={panel} id={id} role="dialog" aria-modal="false" aria-labelledby={`${id}-title`} tabIndex={-1}
-          className="absolute right-0 top-full z-30 mt-2 max-h-[calc(100dvh-12rem)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-border bg-surface p-4 text-sm shadow-lg outline-none animate-fade-in md:max-h-[calc(100dvh-6rem)]">
+          className="fixed inset-x-4 top-[7rem] z-40 max-h-[calc(100dvh-11.5rem)] overflow-y-auto rounded-xl border border-border bg-surface p-4 text-sm shadow-lg outline-none animate-fade-in sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-80 sm:max-w-[calc(100vw-2rem)] sm:max-h-[calc(100dvh-7rem)]">
           <div className="mb-3 flex items-center justify-between">
             <h3 id={`${id}-title`} className="font-medium text-fg">{t("usage.titleToday")}</h3>
             <Button variant="ghost" size="icon" aria-label={t("usage.closeUsage")} className="h-6 w-6" onClick={() => {

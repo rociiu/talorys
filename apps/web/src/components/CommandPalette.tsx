@@ -21,6 +21,7 @@ import {
   Settings as SettingsIcon,
   Sun,
   Webhook,
+  X,
 } from "lucide-react";
 import { useConversations, useNotes, useProjects, useSetTheme } from "../hooks/queries";
 import { useFileCapability, useFilesSearch } from "../hooks/files";
@@ -256,14 +257,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       onClick={(e) => {
         if (e.target === dialogRef.current) onClose();
       }}
-      className="mx-auto mt-[12vh] mb-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl border border-border bg-surface p-0 text-fg shadow-2xl backdrop:bg-black/40 backdrop:backdrop-blur-[2px]"
+      className="fixed inset-x-0 top-4 bottom-auto mx-auto my-0 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg overflow-hidden rounded-2xl border border-border bg-surface p-0 text-fg shadow-2xl backdrop:bg-black/40 backdrop:backdrop-blur-[2px] sm:top-[12dvh] sm:max-h-[min(36rem,76dvh)]"
     >
       {open && (
-        <div className="animate-slide-up">
+        <div className="flex max-h-[inherit] flex-col animate-slide-up">
           <h2 id={titleId} className="sr-only">
             {t("command.trigger")}
           </h2>
-          <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
+          <div className="flex shrink-0 items-center gap-2.5 border-b border-border px-4 py-3">
             <Search className="h-4 w-4 shrink-0 text-fg-subtle" aria-hidden />
             <input
               ref={inputRef}
@@ -310,15 +311,23 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
               className="w-full bg-transparent text-[15px] text-fg placeholder:text-fg-subtle focus:outline-none"
             />
             {isSearching && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-fg-subtle" aria-label={t("common.loading")} />}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t("common.close")}
+              className="shrink-0 cursor-pointer rounded-md p-1 text-fg-subtle hover:bg-muted hover:text-fg sm:hidden"
+            >
+              <X className="h-4 w-4" />
+            </button>
             <kbd className="hidden rounded border border-border bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-fg-subtle sm:inline">ESC</kbd>
           </div>
           {hasLoadError && (
-            <div role="status" className="flex items-center gap-2 border-b border-border bg-danger-soft/50 px-4 py-2 text-xs text-danger">
+            <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border bg-danger-soft/50 px-4 py-2 text-xs text-danger">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden />
               <span>{t("command.loadError")}</span>
             </div>
           )}
-          <div id={listboxId} role="listbox" aria-label={t("command.results")} className="scrollbar-thin max-h-[55vh] overflow-y-auto p-2">
+          <div id={listboxId} role="listbox" aria-label={t("command.results")} className="scrollbar-thin min-h-0 flex-1 overflow-y-auto p-2">
             {rankedGroups.length === 0 ? (
               <p className="px-3 py-8 text-center text-sm text-fg-subtle">
                 {isSearching ? t("common.loading") : t("command.empty")}

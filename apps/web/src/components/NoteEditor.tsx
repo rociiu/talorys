@@ -379,7 +379,7 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
                   <Keyboard className="h-4 w-4" />
                 </Button>
                 {shortcutsOpen && (
-                  <div className="absolute left-0 top-full z-20 mt-1.5 w-60 rounded-xl border border-border bg-surface p-3 text-xs shadow-lg animate-fade-in">
+                  <div className="absolute right-0 top-full z-20 mt-1.5 w-60 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-3 text-xs shadow-lg animate-fade-in lg:left-0 lg:right-auto">
                     <p className="mb-2 font-semibold text-fg">{t("notes.shortcutsTitle")}</p>
                     <dl className="space-y-1.5 text-fg-muted">
                       {[

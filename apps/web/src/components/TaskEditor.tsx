@@ -109,7 +109,7 @@ export function TaskEditor({ task, onClose, tz }: { task: Task | null; onClose: 
         onClose={close}
         title={t("tasks.edit")}
         footer={
-          <div className="flex w-full justify-between">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <Button variant="ghost" className="text-danger" onClick={() => setConfirmDelete(true)}>
               <Trash2 className="h-4 w-4" /> {t("common.delete")}
             </Button>

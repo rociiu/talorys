@@ -78,9 +78,9 @@ export function FilePreview({
       title={preview.data?.name ?? fileName ?? t("files.previewTitle")}
       wide
       footer={
-        <div className="flex w-full items-center justify-between gap-2">
-          <span className="truncate text-xs text-fg-subtle">{preview.data?.mime_type ?? ""}</span>
-          <div className="flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          <span className="min-w-0 flex-1 truncate text-xs text-fg-subtle">{preview.data?.mime_type ?? ""}</span>
+          <div className="flex shrink-0 items-center gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t("common.close")}
             </Button>
