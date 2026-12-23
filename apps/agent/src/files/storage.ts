@@ -81,7 +81,17 @@ export class R2FileStorage implements FileStorage {
 
   async get(key: string, opts: StorageGetOptions = {}): Promise<StoredObjectBody | null> {
     assertManagedKey(this.installationId, key);
-    const obj = await this.bucket.get(key, opts.range ? { range: opts.range } : undefined);
+    let obj: R2ObjectBody | null;
+    try {
+      obj = await this.bucket.get(key, opts.range ? { range: opts.range } : undefined);
+    } catch (error) {
+      // Cloudflare R2 throws error (10039) when a requested byte range cannot be satisfied.
+      const msg = error instanceof Error ? error.message : String(error);
+      if (opts.range && (msg.includes("10039") || /range/i.test(msg))) {
+        throw new AppError("RANGE_NOT_SATISFIABLE", "Requested byte range cannot be satisfied.");
+      }
+      throw error;
+    }
     if (!obj?.body) return null;
     return {
       key: obj.key,
@@ -130,9 +140,13 @@ export interface MemoryStorageFaults {
   failNextHead?: Error | null;
   failNextGet?: Error | null;
   failNextDelete?: Error | null;
+  failNextList?: Error | null;
+  failDeleteKeys?: Set<string>;
   /** Runs right after storing bytes inside `put`, simulating R2 success followed by SQLite/network error. */
   failAfterPutWrite?: Error | null;
   onPut?: (key: string) => Promise<void> | void;
+  afterPutWrite?: (key: string) => Promise<void> | void;
+  onDelete?: (key: string) => Promise<void> | void;
 }
 
 /** Deterministic in-memory adapter with fault-injection hooks for unit and crash-recovery tests. */
@@ -183,6 +197,7 @@ export class MemoryFileStorage implements FileStorage {
     }
     const etag = `"mem-${this.seq++}"`;
     this.objects.set(key, { bytes, etag, contentType: opts.contentType });
+    if (this.faults.afterPutWrite) await this.faults.afterPutWrite(key);
     if (this.faults.failAfterPutWrite) {
       const err = this.faults.failAfterPutWrite;
       this.faults.failAfterPutWrite = null;
@@ -224,6 +239,10 @@ export class MemoryFileStorage implements FileStorage {
 
   async delete(key: string): Promise<void> {
     assertManagedKey(this.installationId, key);
+    if (this.faults.onDelete) await this.faults.onDelete(key);
+    if (this.faults.failDeleteKeys?.has(key)) {
+      throw new Error(`Injected delete failure for ${key}`);
+    }
     if (this.faults.failNextDelete) {
       const err = this.faults.failNextDelete;
       this.faults.failNextDelete = null;
@@ -238,6 +257,11 @@ export class MemoryFileStorage implements FileStorage {
   }
 
   async list(opts: { cursor?: string; limit?: number; subprefix?: string } = {}): Promise<StorageListResult> {
+    if (this.faults.failNextList) {
+      const err = this.faults.failNextList;
+      this.faults.failNextList = null;
+      throw err;
+    }
     const base = managedPrefix(this.installationId);
     const prefix = opts.subprefix ? `${base}${opts.subprefix.replace(/^\/+/, "")}` : base;
     const keys = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();

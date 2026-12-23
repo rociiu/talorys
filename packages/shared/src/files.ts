@@ -29,8 +29,13 @@ export const FILE_LIMITS = {
   maxUploadBytesPerDay: 500 * 1024 * 1024,
   /** Maximum explicit file attachments per new chat message. */
   maxChatAttachments: 5,
+  /** Maximum active project files included in a project-scoped chat turn. */
+  maxProjectScopedFiles: 10,
   /** Maximum folder nesting depth (root = 0). */
   maxFolderDepth: 16,
+  /** Conservative browser fallback limit when File System Access API streaming is unavailable (256 MiB / 50 files). */
+  browserFallbackExportMaxBytes: 256 * 1024 * 1024,
+  browserFallbackExportMaxFiles: 50,
   /** Days trashed files are retained before scheduled expiration. */
   trashRetentionDays: 30,
   /** Default daily document extraction jobs cap. */
@@ -78,6 +83,7 @@ export const FILE_PROCESSING_STATUSES = [
   "not_processed",
   "queued",
   "processing",
+  "retry_scheduled",
   "ready",
   "ready_partial",
   "failed",
@@ -492,6 +498,8 @@ export interface DocumentCitation {
   chunk_id: string | null;
   heading: string | null;
   page_locator: string | null;
+  /** Non-page chunk/section locator when no verified page number exists. */
+  chunk_locator?: string | null;
   unavailable: boolean;
 }
 
@@ -574,6 +582,8 @@ export interface FileUsageReport {
     max_files: number;
     version_count: number;
     max_versions: number;
+    reserved_files?: number;
+    reserved_versions?: number;
     active_uploads: number;
     max_active_uploads: number;
   };
@@ -672,5 +682,7 @@ export const fileBackupManifestSchema = z.object({
     )
     .default([]),
   missing_versions: z.array(fileUuidSchema).default([]),
+  /** Versions lacking a SHA-256 checksum (e.g. legacy manifests); never reported as cryptographically verified. */
+  unverified_versions: z.array(fileUuidSchema).default([]),
 });
 export type FileBackupManifest = z.infer<typeof fileBackupManifestSchema>;

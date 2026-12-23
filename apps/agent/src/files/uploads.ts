@@ -7,7 +7,7 @@ import {
   type fileUploadInitSchema,
 } from "@talorys/shared";
 import type { z } from "zod";
-import { type Database, newId, now } from "../db/database";
+import { type Database, newId } from "../db/database";
 import { AppError, NotFoundError, ValidationError } from "../api/errors";
 import { allocateFileRevision, normalizeNameKey } from "../db/repositories/folders";
 import { type FileRepository, presentVersion } from "../db/repositories/files";
@@ -108,17 +108,23 @@ export interface UploadServiceDeps {
   getStorage: () => FileStorage | null;
   isEnabled: () => boolean;
   onCleanupScheduled?: () => void;
+  onScheduleChanged?: () => void;
   onRequestExtraction?: (fileId: string, versionId: string, acknowledgedAi: boolean) => string | null;
   getFileDetail: (fileId: string) => FileUploadCompleteResult["file"];
+  nowMs?: () => number;
 }
 
 /**
  * Durable 3-step upload protocol (init -> PUT content -> complete) with idempotency,
- * distinct attempt keys, claim generation fencing, exact byte enforcement, and crash recovery.
- * Never holds a SQLite transaction across an `await`.
+ * distinct attempt keys, claim generation fencing, exact byte enforcement, exact & idempotent
+ * quota transitions, and crash recovery. Never holds a SQLite transaction across an `await`.
  */
 export class FileUploadService {
   constructor(private readonly deps: UploadServiceDeps) {}
+
+  private nowIso(): string {
+    return new Date((this.deps.nowMs ?? Date.now)()).toISOString();
+  }
 
   private requireWritableStorage(): FileStorage {
     const storage = this.deps.getStorage();
@@ -146,14 +152,16 @@ export class FileUploadService {
     return presentUpload(row, this.getAttempt(row.current_attempt_id));
   }
 
-  /** Step 1: Validate metadata, check idempotency, reserve bytes atomically, persist upload record. */
+  /** Step 1: Validate metadata, check idempotency, reserve bytes & counts atomically, persist upload record. */
   init(input: InitUploadInput): FileUploadSession {
     this.requireWritableStorage();
     const fp = requestFingerprint(input);
+    let expiredAny = false;
+    let createdNew = false;
 
-    return this.deps.db.transaction(() => {
-      // Sweep expired reservations first so stale slots do not block legitimate uploads.
-      this.expireStaleInternal();
+    const session = this.deps.db.transaction(() => {
+      // Sweep expired reservations & attempt leases first so stale slots do not block legitimate uploads.
+      expiredAny = this.expireStaleInternal() > 0;
 
       const existing = this.deps.db.one<UploadRow>(`SELECT * FROM tal_file_uploads WHERE idempotency_key = ?`, input.idempotency_key);
       if (existing) {
@@ -189,7 +197,7 @@ export class FileUploadService {
 
       this.deps.quota.reserveUpload(input.size_bytes, { isReplacement: !!input.replace_file_id });
 
-      const ts = now();
+      const ts = this.nowIso();
       const id = newId();
       const versionId = newId();
       const expiresAt = new Date(Date.parse(ts) + FILE_LIMITS.uploadTtlMs).toISOString();
@@ -220,9 +228,14 @@ export class FileUploadService {
         ts,
         ts,
       );
+      createdNew = true;
 
       return presentUpload(this.getRow(id)!);
     });
+
+    if (expiredAny) this.deps.onCleanupScheduled?.();
+    else if (createdNew) this.deps.onScheduleChanged?.();
+    return session;
   }
 
   /**
@@ -261,19 +274,21 @@ export class FileUploadService {
       }
     }
 
-    // Claim attempt atomically before awaiting storage.
+    let cleanupQueuedOnClaim = false;
+
+    // Claim attempt and charge Class A op atomically BEFORE awaiting storage.
     const claimed = this.deps.db.transaction(() => {
       const upload = this.getRow(uploadId);
       if (!upload) throw new NotFoundError("Upload session not found.");
-      const ts = now();
+      const ts = this.nowIso();
       if (upload.state === "completed") {
         return { alreadyDone: true as const, upload, attempt: this.getAttempt(upload.current_attempt_id) };
       }
-      if (upload.state === "cancelled" || upload.state === "expired") {
+      if (upload.state === "cancelled" || upload.state === "expired" || upload.state === "failed") {
         throw new AppError("CONFLICT", "This upload session is no longer active.", undefined, undefined, "FILES_UPLOAD_EXPIRED");
       }
       if (upload.expires_at <= ts) {
-        this.expireUploadRow(upload);
+        cleanupQueuedOnClaim = this.expireUploadRow(upload);
         throw new AppError("CONFLICT", "This upload session has expired. Start a new upload.", undefined, undefined, "FILES_UPLOAD_EXPIRED");
       }
       if (upload.state === "receiving") {
@@ -281,21 +296,24 @@ export class FileUploadService {
         if (cur && cur.state === "receiving" && cur.lease_expires_at > ts) {
           throw new AppError("CONFLICT", "This upload is already transferring.", undefined, undefined, "FILES_UPLOAD_IN_PROGRESS");
         }
-        // Expired attempt lease: mark previous attempt expired and enqueue defensive cleanup tombstone!
-        if (cur) {
+        // Expired attempt lease: mark previous attempt expired and enqueue delta-accounted cleanup tombstone.
+        if (cur && cur.state === "receiving") {
           this.deps.db.run(
-            `UPDATE tal_file_upload_attempts SET state = 'expired', updated_at = ? WHERE id = ?`,
+            `UPDATE tal_file_upload_attempts SET state = 'expired', updated_at = ? WHERE id = ? AND state = 'receiving'`,
             ts,
             cur.id,
           );
-          this.deps.jobs.enqueueCleanup(cur.object_key, "expired_attempt", upload.expected_size_bytes);
-          this.deps.quota.releaseReservation(0, upload.expected_size_bytes);
+          this.deps.quota.enqueueCleanup(cur.object_key, "expired_attempt", cur.observed_bytes ?? upload.expected_size_bytes);
+          cleanupQueuedOnClaim = true;
         }
       }
       if (upload.state === "stored") {
         // Content already verified in R2; allow idempotent retry to proceed directly to complete.
         return { alreadyDone: true as const, upload, attempt: this.getAttempt(upload.current_attempt_id) };
       }
+
+      // Check and charge Class A op inside the claim transaction so rate limits never leave dangling attempts.
+      this.deps.quota.recordOp("class_a", 1);
 
       const nextGen =
         (this.deps.db.one<{ g: number | null }>(`SELECT max(claim_generation) AS g FROM tal_file_upload_attempts WHERE upload_id = ?`, upload.id)?.g ?? 0) + 1;
@@ -329,24 +347,29 @@ export class FileUploadService {
       };
     });
 
+    if (cleanupQueuedOnClaim) this.deps.onCleanupScheduled?.();
     if (claimed.alreadyDone) {
       return presentUpload(claimed.upload, claimed.attempt);
     }
 
     const { upload, attempt } = claimed;
-    this.deps.quota.recordOp("class_a", 1);
+    this.deps.onScheduleChanged?.();
 
-    // Stream directly through verified known-length wrapper into R2 (no arrayBuffer / full buffering).
+    // Stream directly through verified known-length wrapper into R2 (no full buffering).
     const verified = createVerifiedUploadStream(body, upload.expected_size_bytes, FILE_LIMITS.maxOriginalBytes);
 
     try {
-      const [storedMeta, inspect] = await Promise.all([
-        storage.put(attempt.object_key, verified.readable, {
+      const putPromise = storage
+        .put(attempt.object_key, verified.readable, {
           contentType: upload.declared_mime,
           onlyIfAbsent: true,
-        }),
-        verified.done,
-      ]);
+        })
+        .catch(async (err) => {
+          await verified.abort(err);
+          throw err;
+        });
+
+      const [storedMeta, inspect] = await Promise.all([putPromise, verified.done]);
 
       if (storedMeta.size !== upload.expected_size_bytes) {
         throw new ValidationError(
@@ -356,9 +379,12 @@ export class FileUploadService {
         );
       }
 
-      // Re-check session validity in case the owner signed out mid-transfer.
+      // Re-check session validity and Files enabled state in case either changed mid-transfer.
       if (opts.isSessionValid && !(await opts.isSessionValid())) {
         throw new AppError("UNAUTHORIZED", "Session was revoked during upload.");
+      }
+      if (!this.deps.isEnabled()) {
+        throw new AppError("FORBIDDEN", "New file uploads were disabled during transfer.", undefined, undefined, "FILES_DISABLED");
       }
 
       const detectedMime = sniffMime(inspect.prefix, upload.declared_mime, upload.original_name);
@@ -368,31 +394,37 @@ export class FileUploadService {
       const fenced = this.deps.db.transaction(() => {
         const curUpload = this.getRow(upload.id);
         const curAttempt = this.getAttempt(attempt.id);
-        const ts = now();
+        const ts = this.nowIso();
         if (
           !curUpload
           || !curAttempt
           || curUpload.current_attempt_id !== attempt.id
           || curUpload.state !== "receiving"
           || curAttempt.state !== "receiving"
+          || curUpload.expires_at <= ts
         ) {
-          // Superseded or cancelled while in flight: enqueue cleanup for this late physical object!
+          // Superseded, cancelled, or expired while in flight: delta-enqueue cleanup for this late physical object.
           this.deps.db.run(
-            `UPDATE tal_file_upload_attempts SET state = 'expired', observed_bytes = ?, etag = ?, sha256 = ?, updated_at = ? WHERE id = ?`,
+            `UPDATE tal_file_upload_attempts
+             SET state = CASE WHEN state = 'receiving' THEN 'expired' ELSE state END,
+                 observed_bytes = ?, etag = ?, sha256 = ?, updated_at = ?
+             WHERE id = ?`,
             inspect.observedBytes,
             storedMeta.etag,
             inspect.sha256,
             ts,
             attempt.id,
           );
-          this.deps.jobs.enqueueCleanup(attempt.object_key, "late_superseded_attempt", inspect.observedBytes);
-          this.deps.quota.releaseReservation(0, inspect.observedBytes);
+          if (curUpload && curUpload.state === "receiving" && curUpload.expires_at <= ts) {
+            this.expireUploadRow(curUpload);
+          }
+          this.deps.quota.enqueueCleanup(attempt.object_key, "late_superseded_attempt", inspect.observedBytes);
           return { won: false as const, upload: curUpload };
         }
         this.deps.db.run(
           `UPDATE tal_file_upload_attempts
            SET state = 'stored', observed_bytes = ?, etag = ?, sha256 = ?, detected_mime = ?, updated_at = ?
-           WHERE id = ?`,
+           WHERE id = ? AND state = 'receiving'`,
           inspect.observedBytes,
           storedMeta.etag,
           inspect.sha256,
@@ -401,7 +433,7 @@ export class FileUploadService {
           attempt.id,
         );
         this.deps.db.run(
-          `UPDATE tal_file_uploads SET state = 'stored', updated_at = ? WHERE id = ?`,
+          `UPDATE tal_file_uploads SET state = 'stored', updated_at = ? WHERE id = ? AND state = 'receiving'`,
           ts,
           upload.id,
         );
@@ -414,38 +446,45 @@ export class FileUploadService {
       }
       return presentUpload(fenced.upload, fenced.attempt);
     } catch (error) {
+      await verified.abort(error);
       const isApp = error instanceof AppError;
       if (!isApp) this.deps.quota.recordStorageDegraded();
       const message = isApp ? error.message : "Failed to store uploaded content.";
       const code = isApp ? (error.reason ?? error.code) : "STORAGE_WRITE_FAILED";
 
       this.deps.db.transaction(() => {
-        const ts = now();
+        const ts = this.nowIso();
         this.deps.db.run(
           `UPDATE tal_file_upload_attempts SET state = 'failed', last_error = ?, updated_at = ? WHERE id = ? AND state = 'receiving'`,
           message.slice(0, 240),
           ts,
           attempt.id,
         );
-        // Always record cleanup tombstone for any failed/uncertain attempt key in case R2 actually persisted it.
-        this.deps.jobs.enqueueCleanup(attempt.object_key, "failed_attempt", upload.expected_size_bytes);
-        this.deps.quota.releaseReservation(0, upload.expected_size_bytes);
-        // Keep upload session retryable (or mark failed if size mismatch / unauthorized).
-        const terminal = error instanceof AppError && (error.code === "UNAUTHORIZED" || error.reason === "FILES_UPLOAD_SIZE_MISMATCH");
+        // Delta-accounted cleanup tombstone for any failed/uncertain attempt key (idempotent even if already cancelled).
+        this.deps.quota.enqueueCleanup(attempt.object_key, "failed_attempt", upload.expected_size_bytes);
+
+        // Keep upload session retryable on transient errors, or fail terminally on size mismatch / auth / disabled.
+        const terminal =
+          error instanceof AppError
+          && (error.code === "UNAUTHORIZED" || error.reason === "FILES_UPLOAD_SIZE_MISMATCH" || error.reason === "FILES_DISABLED");
         const cur = this.getRow(upload.id);
         if (cur && cur.current_attempt_id === attempt.id && cur.state === "receiving") {
           if (terminal) {
-            this.deps.db.run(
-              `UPDATE tal_file_uploads SET state = 'failed', reservation_bytes = 0, error_code = ?, error_message = ?, updated_at = ? WHERE id = ?`,
+            const { changes } = this.deps.db.run(
+              `UPDATE tal_file_uploads
+               SET state = 'failed', reservation_bytes = 0, error_code = ?, error_message = ?, updated_at = ?
+               WHERE id = ? AND state IN ('reserved','receiving','stored')`,
               code,
               message.slice(0, 240),
               ts,
               upload.id,
             );
-            this.deps.quota.releaseReservation(cur.reservation_bytes, 0);
+            if (changes > 0 && cur.reservation_bytes > 0) {
+              this.deps.quota.releaseUploadReservation(cur.reservation_bytes, { isNewFile: !cur.replace_file_id });
+            }
           } else {
             this.deps.db.run(
-              `UPDATE tal_file_uploads SET state = 'reserved', error_code = ?, error_message = ?, updated_at = ? WHERE id = ?`,
+              `UPDATE tal_file_uploads SET state = 'reserved', error_code = ?, error_message = ?, updated_at = ? WHERE id = ? AND state = 'receiving'`,
               code,
               message.slice(0, 240),
               ts,
@@ -461,7 +500,7 @@ export class FileUploadService {
   }
 
   /**
-   * Step 3: Idempotently verify object via HEAD and commit file + immutable version + quota in one SQLite transaction.
+   * Step 3: Idempotently verify object via HEAD and commit file + immutable version + exact quota in one SQLite transaction.
    */
   async complete(uploadId: string): Promise<FileUploadCompleteResult> {
     const upload = this.getRow(uploadId);
@@ -518,11 +557,14 @@ export class FileUploadService {
       if (curUpload.state === "completed" && curUpload.committed_file_id && curUpload.committed_version_id) {
         return { replay: true as const, fileId: curUpload.committed_file_id, versionId: curUpload.committed_version_id };
       }
+      if (!this.deps.isEnabled()) {
+        throw new AppError("FORBIDDEN", "New file uploads are currently disabled in Settings.", undefined, undefined, "FILES_DISABLED");
+      }
       if (curUpload.state !== "stored" || curUpload.current_attempt_id !== attempt.id) {
         throw new AppError("CONFLICT", "Upload state changed before completion.", undefined, undefined, "FILES_UPLOAD_EXPIRED");
       }
 
-      const ts = now();
+      const ts = this.nowIso();
       const detectedMime = attempt.detected_mime ?? curUpload.declared_mime;
       const policy = classifyFileFormat(detectedMime, curUpload.declared_mime);
       const etag = headMeta.etag ?? attempt.etag;
@@ -535,19 +577,23 @@ export class FileUploadService {
           || (existing.state !== "active" && existing.state !== "missing")
           || existing.revision !== curUpload.expected_file_revision
         ) {
-          // Stale replacement: fail upload, release reservation, and queue orphan physical cleanup.
+          // Stale replacement: fail upload atomically, release reservation once, and delta-queue cleanup.
           this.deps.db.run(
             `UPDATE tal_file_upload_attempts SET state = 'failed', last_error = 'Stale file revision on replace', updated_at = ? WHERE id = ?`,
             ts,
             attempt.id,
           );
-          this.deps.db.run(
-            `UPDATE tal_file_uploads SET state = 'failed', reservation_bytes = 0, error_code = 'FILES_REVISION_CONFLICT', error_message = 'File changed before replacement completed', updated_at = ? WHERE id = ?`,
+          const { changes } = this.deps.db.run(
+            `UPDATE tal_file_uploads
+             SET state = 'failed', reservation_bytes = 0, error_code = 'FILES_REVISION_CONFLICT', error_message = 'File changed before replacement completed', updated_at = ?
+             WHERE id = ? AND state IN ('reserved','receiving','stored')`,
             ts,
             curUpload.id,
           );
-          this.deps.jobs.enqueueCleanup(attempt.object_key, "stale_replacement", headMeta.size);
-          this.deps.quota.releaseReservation(curUpload.reservation_bytes, headMeta.size);
+          if (changes > 0 && curUpload.reservation_bytes > 0) {
+            this.deps.quota.releaseUploadReservation(curUpload.reservation_bytes, { isNewFile: false });
+          }
+          this.deps.quota.enqueueCleanup(attempt.object_key, "stale_replacement", headMeta.size);
           return { conflict: true as const };
         }
         const versionNum = this.deps.files.nextVersionNumber(existing.id);
@@ -568,7 +614,7 @@ export class FileUploadService {
           ts,
         );
         this.deps.db.run(
-          `INSERT OR IGNORE INTO tal_file_documents (version_id, active_generation, status, updated_at) VALUES (?, 0, ?, ?)`,
+          `INSERT OR IGNORE INTO tal_file_documents (version_id, active_generation, last_generation, status, updated_at) VALUES (?, 0, 0, ?, ?)`,
           curUpload.version_id,
           policy.extractMode === "none" ? "unsupported" : "not_processed",
           ts,
@@ -580,17 +626,19 @@ export class FileUploadService {
           ts,
           existing.id,
         );
-        this.deps.quota.commitUpload(curUpload.reservation_bytes, headMeta.size, { isNewFile: false });
         this.deps.db.run(`UPDATE tal_file_upload_attempts SET state = 'committed', updated_at = ? WHERE id = ?`, ts, attempt.id);
-        this.deps.db.run(
+        const { changes } = this.deps.db.run(
           `UPDATE tal_file_uploads
            SET state = 'completed', reservation_bytes = 0, committed_file_id = ?, committed_version_id = ?, updated_at = ?
-           WHERE id = ?`,
+           WHERE id = ? AND state = 'stored'`,
           existing.id,
           curUpload.version_id,
           ts,
           curUpload.id,
         );
+        if (changes > 0) {
+          this.deps.quota.commitUpload(curUpload.reservation_bytes, headMeta.size, { isNewFile: false });
+        }
         this.deps.activity.record("file.replaced", `Uploaded new version (v${versionNum}) of file ${existing.id}`);
         return { replay: false as const, fileId: existing.id, versionId: curUpload.version_id };
       }
@@ -630,22 +678,24 @@ export class FileUploadService {
         ts,
       );
       this.deps.db.run(
-        `INSERT OR IGNORE INTO tal_file_documents (version_id, active_generation, status, updated_at) VALUES (?, 0, ?, ?)`,
+        `INSERT OR IGNORE INTO tal_file_documents (version_id, active_generation, last_generation, status, updated_at) VALUES (?, 0, 0, ?, ?)`,
         curUpload.version_id,
         policy.extractMode === "none" ? "unsupported" : "not_processed",
         ts,
       );
-      this.deps.quota.commitUpload(curUpload.reservation_bytes, headMeta.size, { isNewFile: true });
       this.deps.db.run(`UPDATE tal_file_upload_attempts SET state = 'committed', updated_at = ? WHERE id = ?`, ts, attempt.id);
-      this.deps.db.run(
+      const { changes } = this.deps.db.run(
         `UPDATE tal_file_uploads
          SET state = 'completed', reservation_bytes = 0, committed_file_id = ?, committed_version_id = ?, updated_at = ?
-         WHERE id = ?`,
+         WHERE id = ? AND state = 'stored'`,
         curUpload.target_file_id,
         curUpload.version_id,
         ts,
         curUpload.id,
       );
+      if (changes > 0) {
+        this.deps.quota.commitUpload(curUpload.reservation_bytes, headMeta.size, { isNewFile: true });
+      }
       this.deps.activity.record("file.uploaded", `Uploaded file ${curUpload.target_file_id}`);
       return { replay: false as const, fileId: curUpload.target_file_id, versionId: curUpload.version_id };
     });
@@ -665,7 +715,6 @@ export class FileUploadService {
           upload.acknowledged_ai_processing === 1,
         );
       } catch {
-        // Extraction failure never invalidates the committed file.
         extractionJobId = null;
       }
     }
@@ -681,7 +730,7 @@ export class FileUploadService {
     };
   }
 
-  /** Cancels an uncommitted upload, releasing reservation or queueing physical cleanup for any attempt keys. */
+  /** Cancels an uncommitted upload idempotently, releasing reservation once and delta-queueing cleanup for attempts. */
   cancel(uploadId: string): FileUploadSession {
     let scheduledCleanup = false;
     const result = this.deps.db.transaction(() => {
@@ -690,26 +739,27 @@ export class FileUploadService {
       if (upload.state === "completed") {
         throw new AppError("CONFLICT", "Cannot cancel an already completed upload.", undefined, undefined, "FILES_REVISION_CONFLICT");
       }
-      if (upload.state === "cancelled" || upload.state === "expired") {
+      if (upload.state === "cancelled" || upload.state === "expired" || upload.state === "failed") {
         return presentUpload(upload, this.getAttempt(upload.current_attempt_id));
       }
-      const ts = now();
-      const attempts = this.deps.db.all<AttemptRow>(`SELECT * FROM tal_file_upload_attempts WHERE upload_id = ?`, upload.id);
-      let cleanupBytes = 0;
-      for (const att of attempts) {
-        if (att.state !== "committed") {
-          this.deps.db.run(`UPDATE tal_file_upload_attempts SET state = 'cancelled', updated_at = ? WHERE id = ?`, ts, att.id);
-          this.deps.jobs.enqueueCleanup(att.object_key, "cancelled_upload", att.observed_bytes ?? upload.expected_size_bytes);
-          cleanupBytes += att.observed_bytes ?? upload.expected_size_bytes;
-          scheduledCleanup = true;
-        }
-      }
-      this.deps.db.run(
-        `UPDATE tal_file_uploads SET state = 'cancelled', reservation_bytes = 0, updated_at = ? WHERE id = ?`,
+      const ts = this.nowIso();
+      const { changes } = this.deps.db.run(
+        `UPDATE tal_file_uploads SET state = 'cancelled', reservation_bytes = 0, updated_at = ?
+         WHERE id = ? AND state IN ('reserved','receiving','stored')`,
         ts,
         upload.id,
       );
-      this.deps.quota.releaseReservation(upload.reservation_bytes, cleanupBytes);
+      if (changes > 0 && upload.reservation_bytes > 0) {
+        this.deps.quota.releaseUploadReservation(upload.reservation_bytes, { isNewFile: !upload.replace_file_id });
+      }
+      const attempts = this.deps.db.all<AttemptRow>(`SELECT * FROM tal_file_upload_attempts WHERE upload_id = ?`, upload.id);
+      for (const att of attempts) {
+        if (att.state !== "committed") {
+          this.deps.db.run(`UPDATE tal_file_upload_attempts SET state = 'cancelled', updated_at = ? WHERE id = ?`, ts, att.id);
+          this.deps.quota.enqueueCleanup(att.object_key, "cancelled_upload", att.observed_bytes ?? upload.expected_size_bytes);
+          scheduledCleanup = true;
+        }
+      }
       return presentUpload(this.getRow(upload.id)!, this.getAttempt(upload.current_attempt_id));
     });
     if (scheduledCleanup) this.deps.onCleanupScheduled?.();
@@ -717,38 +767,71 @@ export class FileUploadService {
   }
 
   private expireUploadRow(upload: UploadRow): boolean {
-    const ts = now();
+    const ts = this.nowIso();
+    const { changes } = this.deps.db.run(
+      `UPDATE tal_file_uploads SET state = 'expired', reservation_bytes = 0, updated_at = ?
+       WHERE id = ? AND state IN ('reserved','receiving','stored')`,
+      ts,
+      upload.id,
+    );
+    if (changes > 0 && upload.reservation_bytes > 0) {
+      this.deps.quota.releaseUploadReservation(upload.reservation_bytes, { isNewFile: !upload.replace_file_id });
+    }
     const attempts = this.deps.db.all<AttemptRow>(`SELECT * FROM tal_file_upload_attempts WHERE upload_id = ?`, upload.id);
-    let cleanupBytes = 0;
     let hasCleanup = false;
     for (const att of attempts) {
       if (att.state !== "committed") {
         this.deps.db.run(`UPDATE tal_file_upload_attempts SET state = 'expired', updated_at = ? WHERE id = ?`, ts, att.id);
-        this.deps.jobs.enqueueCleanup(att.object_key, "expired_upload", att.observed_bytes ?? upload.expected_size_bytes);
-        cleanupBytes += att.observed_bytes ?? upload.expected_size_bytes;
+        this.deps.quota.enqueueCleanup(att.object_key, "expired_upload", att.observed_bytes ?? upload.expected_size_bytes);
         hasCleanup = true;
       }
     }
-    this.deps.db.run(
-      `UPDATE tal_file_uploads SET state = 'expired', reservation_bytes = 0, updated_at = ? WHERE id = ?`,
-      ts,
-      upload.id,
-    );
-    this.deps.quota.releaseReservation(upload.reservation_bytes, cleanupBytes);
     return hasCleanup;
   }
 
-  private expireStaleInternal(atIso = now()): number {
-    const expired = this.deps.db.all<UploadRow>(
+  private expireStaleInternal(atIso = this.nowIso()): number {
+    let count = 0;
+    const expiredUploads = this.deps.db.all<UploadRow>(
       `SELECT * FROM tal_file_uploads WHERE state IN ('reserved','receiving','stored') AND expires_at <= ? LIMIT 50`,
       atIso,
     );
-    for (const u of expired) this.expireUploadRow(u);
-    return expired.length;
+    for (const u of expiredUploads) {
+      this.expireUploadRow(u);
+      count++;
+    }
+
+    // Also recover expired in-flight attempt leases whose parent upload session has not expired yet.
+    const staleAttempts = this.deps.db.all<AttemptRow & { expected_size_bytes: number }>(
+      `SELECT a.*, u.expected_size_bytes
+       FROM tal_file_upload_attempts a
+       JOIN tal_file_uploads u ON u.id = a.upload_id
+       WHERE a.state = 'receiving' AND a.lease_expires_at <= ?
+       LIMIT 50`,
+      atIso,
+    );
+    for (const att of staleAttempts) {
+      const { changes } = this.deps.db.run(
+        `UPDATE tal_file_upload_attempts SET state = 'expired', updated_at = ? WHERE id = ? AND state = 'receiving'`,
+        atIso,
+        att.id,
+      );
+      if (changes > 0) {
+        this.deps.quota.enqueueCleanup(att.object_key, "expired_attempt_lease", att.observed_bytes ?? att.expected_size_bytes);
+        this.deps.db.run(
+          `UPDATE tal_file_uploads SET state = 'reserved', updated_at = ?
+           WHERE id = ? AND current_attempt_id = ? AND state = 'receiving'`,
+          atIso,
+          att.upload_id,
+          att.id,
+        );
+        count++;
+      }
+    }
+    return count;
   }
 
-  /** Expires abandoned upload reservations and enqueues cleanup tombstones for any attempts. */
-  expireStale(atIso = now()): number {
+  /** Expires abandoned upload reservations & attempt leases and delta-enqueues cleanup tombstones. */
+  expireStale(atIso = this.nowIso()): number {
     const count = this.deps.db.transaction(() => this.expireStaleInternal(atIso));
     if (count > 0) this.deps.onCleanupScheduled?.();
     return count;

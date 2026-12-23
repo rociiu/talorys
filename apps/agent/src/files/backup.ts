@@ -7,7 +7,7 @@ import {
   type FileBackupManifest,
   fileBackupManifestSchema,
 } from "@talorys/shared";
-import { type Database, newId, now } from "../db/database";
+import { type Database, newId } from "../db/database";
 import { AppError, NotFoundError, ValidationError } from "../api/errors";
 import { allocateFileRevision, normalizeNameKey } from "../db/repositories/folders";
 import type { FileRepository } from "../db/repositories/files";
@@ -23,8 +23,28 @@ export interface FileBackupImportSummary {
   versions_reused: number;
   versions_awaiting_binary: number;
   awaiting_version_ids: string[];
+  unverified_version_ids: string[];
   links_imported: number;
+  skipped_links: { link_id: string; reason: string }[];
   conflicts: { version_id: string; reason: string }[];
+}
+
+export interface RestoreAttemptRow {
+  id: string;
+  version_id: string;
+  file_id: string;
+  object_key: string;
+  claim_generation: number;
+  state: "reserved" | "receiving" | "stored" | "committed" | "failed" | "cancelled" | "expired";
+  reserved_bytes: number;
+  observed_bytes: number | null;
+  etag: string | null;
+  sha256: string | null;
+  detected_mime: string | null;
+  lease_expires_at: string;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface FileBackupDeps {
@@ -34,27 +54,47 @@ export interface FileBackupDeps {
   quota: FileQuotaService;
   activity: ActivityLog;
   getStorage: () => FileStorage | null;
+  isEnabled: () => boolean;
+  onCleanupScheduled?: () => void;
+  onScheduleChanged?: () => void;
+  nowMs?: () => number;
 }
 
 /**
  * Complete & metadata-only Files backup/restore with snapshot export pins,
- * SHA-256 verification, fresh server-generated R2 keys on import, and idempotent retries.
- * Never exports raw R2 object keys, credentials, or rebuildable search indexes.
+ * durable attempt tracking, quota & transfer-cap enforcement, SHA-256 verification,
+ * fresh installation-scoped R2 keys, and crash recovery.
+ * Never exports or imports raw R2 object keys, credentials, or rebuildable search indexes.
  */
 export class FileBackupService {
   constructor(private readonly deps: FileBackupDeps) {}
 
+  private nowIso(): string {
+    return new Date((this.deps.nowMs ?? Date.now)()).toISOString();
+  }
+
+  private requireWritableStorage(): FileStorage {
+    const storage = this.deps.getStorage();
+    if (!storage) {
+      throw new AppError("NOT_CONFIGURED", "Files storage is not configured.", undefined, undefined, "FILES_NOT_CONFIGURED");
+    }
+    if (!this.deps.isEnabled()) {
+      throw new AppError("FORBIDDEN", "Restoring new binary content is disabled while Files is turned off in Settings.", undefined, undefined, "FILES_DISABLED");
+    }
+    return storage;
+  }
+
   /**
-   * Builds a consistent Files manifest and optionally places bounded export pins on all
-   * ready versions so purge jobs cannot remove them mid-export.
+   * Builds a consistent Files manifest.
+   * When `createPin` is false (e.g. GET /api/files/backup/manifest), performs ZERO SQLite writes.
+   * When `createPin` is true (POST /api/files/backup/export), atomically places bounded export pins
+   * on all ready versions so concurrent purges cannot remove them mid-export.
    */
   exportManifest(opts: { createPin?: boolean; metadataOnly?: boolean } = {}): FileBackupManifest {
-    return this.deps.db.transaction(() => {
-      this.deps.jobs.expireExportPins();
+    const build = (): FileBackupManifest => {
       const snapshotId = newId();
-      const exportedAt = now();
+      const exportedAt = this.nowIso();
 
-      // Parents before children via recursive CTE.
       const folders = this.deps.db.all<{ id: string; parent_id: string | null; name: string; created_at: string; updated_at: string }>(
         `WITH RECURSIVE tree(id, depth) AS (
            SELECT id, 0 FROM tal_folders WHERE parent_id IS NULL
@@ -119,15 +159,28 @@ export class FileBackupService {
          FROM tal_message_files WHERE unavailable = 0 AND file_id IS NOT NULL`,
       );
 
-      const readyIds = versions.filter((v) => v.state === "ready").map((v) => v.id);
+      const readyVersions = versions.filter((v) => v.state === "ready");
+      const readyIds = readyVersions.map((v) => v.id);
       const missingIds = versions.filter((v) => v.state !== "ready").map((v) => v.id);
+      const unverifiedIds = readyVersions.filter((v) => !v.sha256 || !/^[0-9a-f]{64}$/i.test(v.sha256)).map((v) => v.id);
 
-      let pinId: string | undefined;
-      if (opts.createPin && readyIds.length > 0) {
-        pinId = this.deps.jobs.createExportPins(snapshotId, readyIds, FILE_LIMITS.exportPinTtlMs);
+      // Newly generated complete backups require valid SHA-256 checksums for every ready binary.
+      if (!opts.metadataOnly && opts.createPin && unverifiedIds.length > 0) {
+        throw new AppError(
+          "CONFLICT",
+          `Cannot create a verified complete backup because ${unverifiedIds.length} version(s) lack SHA-256 checksums.`,
+          { unverified_versions: unverifiedIds },
+        );
       }
 
-      this.deps.activity.record("file.backup_exported", `Exported files manifest (${files.length} files, ${versions.length} versions)`);
+      let pinId: string | undefined;
+      if (opts.createPin && !opts.metadataOnly) {
+        this.deps.jobs.expireExportPins();
+        if (readyIds.length > 0) {
+          pinId = this.deps.jobs.createExportPins(snapshotId, readyIds, FILE_LIMITS.exportPinTtlMs);
+        }
+        this.deps.activity.record("file.backup_exported", `Exported files manifest (${files.length} files, ${versions.length} versions)`);
+      }
 
       return {
         format: FILE_BACKUP_FORMAT,
@@ -142,8 +195,14 @@ export class FileBackupService {
         versions,
         links,
         missing_versions: missingIds,
+        unverified_versions: unverifiedIds,
       };
-    });
+    };
+
+    if (!opts.createPin) return build();
+    const manifest = this.deps.db.transaction(build);
+    if (manifest.pin_id) this.deps.onScheduleChanged?.();
+    return manifest;
   }
 
   cancelExportPin(pinId: string): number {
@@ -185,17 +244,85 @@ export class FileBackupService {
   }
 
   /**
-   * Stage 1 of restore: validates manifest, folders, files, versions, and typed links.
-   * Reuses identical already-present ready versions; creates missing versions in `missing` state
-   * until their verified binaries are uploaded via `importObject()`. Never enables AI processing automatically.
+   * Stage 1 of restore: strictly validates manifest integrity (duplicates, pointer consistency,
+   * cross-file references, folder cycles/depth including local ancestry, file/version/quota limits),
+   * stages missing versions, reuses identical verified versions, and reports conflicts explicitly.
    */
   importManifest(raw: unknown, opts: { inTransaction?: boolean } = {}): FileBackupImportSummary {
     const parsed = fileBackupManifestSchema.safeParse(raw);
     if (!parsed.success) throw ValidationError.fromZod(parsed.error);
     const manifest = parsed.data;
 
-    // Validate folder parent graph has no cycles and respects max depth before writing.
-    const folderMap = new Map(manifest.folders.map((f) => [f.id, f]));
+    // Restoring binary backups requires R2 configured and Files enabled; metadata-only workspace imports stay allowed.
+    if (!manifest.metadata_only && !opts.inTransaction) {
+      this.requireWritableStorage();
+    }
+
+    // 1. Structural manifest integrity validation (reject malformed/hostile duplicates & cross-file pointers).
+    const folderIds = new Set<string>();
+    const folderMap = new Map<string, FileBackupManifest["folders"][number]>();
+    for (const folder of manifest.folders) {
+      if (folderIds.has(folder.id)) {
+        throw new ValidationError(`Backup manifest contains duplicate folder ID (${folder.id}).`);
+      }
+      folderIds.add(folder.id);
+      folderMap.set(folder.id, folder);
+    }
+
+    const fileIds = new Set<string>();
+    const fileMap = new Map<string, FileBackupManifest["files"][number]>();
+    for (const file of manifest.files) {
+      if (fileIds.has(file.id)) {
+        throw new ValidationError(`Backup manifest contains duplicate file ID (${file.id}).`);
+      }
+      fileIds.add(file.id);
+      fileMap.set(file.id, file);
+    }
+
+    const versionIds = new Set<string>();
+    const versionMap = new Map<string, FileBackupManifest["versions"][number]>();
+    const fileVersionNumbers = new Set<string>();
+    for (const v of manifest.versions) {
+      if (versionIds.has(v.id)) {
+        throw new ValidationError(`Backup manifest contains duplicate version ID (${v.id}).`);
+      }
+      const numKey = `${v.file_id}:${v.version_number}`;
+      if (fileVersionNumbers.has(numKey)) {
+        throw new ValidationError(`Backup manifest contains duplicate version number (${v.version_number}) for file ${v.file_id}.`);
+      }
+      versionIds.add(v.id);
+      fileVersionNumbers.add(numKey);
+      versionMap.set(v.id, v);
+    }
+
+    const linkIds = new Set<string>();
+    for (const link of manifest.links) {
+      if (linkIds.has(link.id)) {
+        throw new ValidationError(`Backup manifest contains duplicate link ID (${link.id}).`);
+      }
+      linkIds.add(link.id);
+    }
+
+    // Validate current_version_id pointers refer to a version belonging to the SAME file (in manifest or local DB).
+    for (const f of manifest.files) {
+      if (!f.current_version_id) continue;
+      const manifestVer = versionMap.get(f.current_version_id);
+      if (manifestVer) {
+        if (manifestVer.file_id !== f.id) {
+          throw new ValidationError(`File ${f.id} points to current_version_id ${f.current_version_id} belonging to another file.`, undefined, "FILES_VERSION_MISMATCH");
+        }
+      } else {
+        const localVer = this.deps.files.getVersionRow(f.current_version_id);
+        if (!localVer || localVer.file_id !== f.id) {
+          throw new ValidationError(`File ${f.id} references invalid current_version_id ${f.current_version_id}.`, undefined, "FILES_VERSION_MISMATCH");
+        }
+      }
+    }
+
+    // Validate folder parent graph has no cycles and respects max depth (combining manifest + existing local folders).
+    const localParentOf = (id: string): string | null =>
+      this.deps.db.one<{ parent_id: string | null }>(`SELECT parent_id FROM tal_folders WHERE id = ?`, id)?.parent_id ?? null;
+
     for (const folder of manifest.folders) {
       let depth = 0;
       let cur: string | null = folder.parent_id;
@@ -207,28 +334,41 @@ export class FileBackupService {
         if (depth > FILE_LIMITS.maxFolderDepth) {
           throw new ValidationError("Backup exceeds maximum folder depth.", undefined, "FILES_FOLDER_DEPTH");
         }
-        cur = folderMap.get(cur)?.parent_id ?? null;
+        const mParent = folderMap.get(cur);
+        cur = mParent ? mParent.parent_id : localParentOf(cur);
       }
     }
 
-    // Validate quota headroom for new versions before staging.
-    const cfg = this.deps.quota.fileSettings();
-    const totalNeeded = manifest.versions.reduce((sum, v) => {
-      const existing = this.deps.files.getVersionRow(v.id);
-      return existing ? sum : sum + v.size_bytes;
-    }, 0);
-    if (this.deps.quota.totalManagedBytes() + totalNeeded > cfg.maxStorageBytes) {
-      throw new AppError("CONFLICT", "Storage quota is insufficient for this backup.", undefined, undefined, "FILES_QUOTA_EXCEEDED");
-    }
-
     const run = (): FileBackupImportSummary => {
+      this.expireStaleRestoreAttemptsInternal();
+
+      // Validate file/version count caps and storage quota headroom BEFORE writing.
+      const ledger = this.deps.quota.ledger();
+      const newFileCount = manifest.files.filter((f) => !this.deps.files.getRow(f.id)).length;
+      if (ledger.file_count + ledger.reserved_files + newFileCount > FILE_LIMITS.maxFiles) {
+        throw new AppError("CONFLICT", `Importing this backup would exceed the maximum file limit (${FILE_LIMITS.maxFiles}).`, { max: FILE_LIMITS.maxFiles }, undefined, "FILES_COUNT_LIMIT");
+      }
+      const newVersions = manifest.versions.filter((v) => !this.deps.files.getVersionRow(v.id));
+      if (ledger.version_count + ledger.reserved_versions + newVersions.length > FILE_LIMITS.maxVersions) {
+        throw new AppError("CONFLICT", `Importing this backup would exceed the maximum version limit (${FILE_LIMITS.maxVersions}).`, { max: FILE_LIMITS.maxVersions }, undefined, "FILES_COUNT_LIMIT");
+      }
+
+      const cfg = this.deps.quota.fileSettings();
+      const totalNeeded = newVersions.reduce((sum, v) => sum + v.size_bytes, 0);
+      if (this.deps.quota.totalManagedBytes(ledger) + totalNeeded > cfg.maxStorageBytes) {
+        throw new AppError("CONFLICT", "Storage quota is insufficient for this backup.", undefined, undefined, "FILES_QUOTA_EXCEEDED");
+      }
+
       let foldersImported = 0;
       let filesImported = 0;
       let versionsReused = 0;
       const awaiting = new Set<string>();
+      const unverified = new Set<string>();
       let linksImported = 0;
+      const skippedLinks: { link_id: string; reason: string }[] = [];
       const conflicts: { version_id: string; reason: string }[] = [];
-      const ts = now();
+      const conflictedVersionIds = new Set<string>();
+      const ts = this.nowIso();
 
       // 1. Folders (parents first).
       const orderedFolders = [...manifest.folders].sort((a, b) => {
@@ -237,7 +377,7 @@ export class FileBackupService {
           let c = id;
           while (c && d <= FILE_LIMITS.maxFolderDepth) {
             d++;
-            c = folderMap.get(c)?.parent_id ?? null;
+            c = folderMap.get(c)?.parent_id ?? localParentOf(c);
           }
           return d;
         };
@@ -247,7 +387,6 @@ export class FileBackupService {
         if (this.deps.db.one(`SELECT 1 FROM tal_folders WHERE id = ?`, f.id)) continue;
         const parentId = f.parent_id && this.deps.db.one(`SELECT 1 FROM tal_folders WHERE id = ?`, f.parent_id) ? f.parent_id : null;
         const nameKey = normalizeNameKey(f.name);
-        // Avoid sibling collision by skipping conflicting sibling name rather than failing partial merge.
         const dup = this.deps.db.one(
           `SELECT 1 FROM tal_folders WHERE coalesce(parent_id, '') = coalesce(?, '') AND name_key = ?`,
           parentId,
@@ -268,11 +407,11 @@ export class FileBackupService {
         foldersImported++;
       }
 
-      // 2. Files (metadata starts in `missing` if no verified binary exists locally yet; never overwrites newer local edits).
+      // 2. Files (metadata starts in `missing` if no verified binary exists locally yet; never overwrites purging or newer local edits).
       for (const f of manifest.files) {
         const existing = this.deps.files.getRow(f.id);
         if (existing) {
-          // Never overwrite a newer local edit.
+          if (existing.state === "purging") continue;
           if (existing.updated_at >= f.updated_at) continue;
           const folderId = f.folder_id && this.deps.db.one(`SELECT 1 FROM tal_folders WHERE id = ?`, f.folder_id) ? f.folder_id : null;
           const rev = allocateFileRevision(this.deps.db);
@@ -292,7 +431,6 @@ export class FileBackupService {
         }
         const folderId = f.folder_id && this.deps.db.one(`SELECT 1 FROM tal_folders WHERE id = ?`, f.folder_id) ? f.folder_id : null;
         const rev = allocateFileRevision(this.deps.db);
-        // Imported files with no verified local binary start in 'missing' (or 'trashed' if trashed in backup).
         const initialState = f.state === "trashed" ? "trashed" : "missing";
         this.deps.db.run(
           `INSERT INTO tal_files (
@@ -314,26 +452,48 @@ export class FileBackupService {
         filesImported++;
       }
 
-      // 3. Immutable versions (reuse identical verified versions; report immutable collisions explicitly).
+      // 3. Immutable versions (reuse identical verified versions; report immutable & version-number collisions explicitly).
       const installationId = this.deps.getStorage()?.installationId ?? "local";
       for (const v of manifest.versions) {
         const parent = this.deps.files.getRow(v.file_id);
         if (!parent || parent.state === "purging") {
-          conflicts.push({ version_id: v.id, reason: "file_unavailable" });
+          conflicts.push({ version_id: v.id, reason: parent?.state === "purging" ? "file_purging" : "file_unavailable" });
+          conflictedVersionIds.add(v.id);
           continue;
         }
         const existing = this.deps.files.getVersionRow(v.id);
         if (existing) {
-          if (existing.file_id !== v.file_id || existing.size_bytes !== v.size_bytes || (existing.sha256 && v.sha256 && existing.sha256 !== v.sha256)) {
+          const shaConflict =
+            (existing.sha256 && v.sha256 && existing.sha256.toLowerCase() !== v.sha256.toLowerCase())
+            || (existing.sha256 && !v.sha256 && existing.state === "ready");
+          if (existing.state === "purging") {
+            conflicts.push({ version_id: v.id, reason: "version_purging" });
+            conflictedVersionIds.add(v.id);
+          } else if (existing.file_id !== v.file_id || existing.size_bytes !== v.size_bytes || shaConflict) {
             conflicts.push({ version_id: v.id, reason: "immutable_version_collision" });
+            conflictedVersionIds.add(v.id);
           } else if (existing.state === "ready") {
             versionsReused++;
           } else {
             awaiting.add(v.id);
+            if (!v.sha256 && !existing.sha256) unverified.add(v.id);
           }
           continue;
         }
-        // Generate a brand-new installation-scoped key; NEVER accept object keys from backups.
+
+        // Check for conflicting (file_id, version_number) belonging to a different version ID.
+        const numCollision = this.deps.db.one<{ id: string }>(
+          `SELECT id FROM tal_file_versions WHERE file_id = ? AND version_number = ?`,
+          v.file_id,
+          v.version_number,
+        );
+        if (numCollision) {
+          conflicts.push({ version_id: v.id, reason: "version_number_collision" });
+          conflictedVersionIds.add(v.id);
+          continue;
+        }
+
+        // Generate a brand-new installation-scoped placeholder key; NEVER accept foreign object keys from backups.
         const freshKey = originalObjectKey(installationId, v.file_id, v.id, newId());
         this.deps.db.run(
           `INSERT INTO tal_file_versions (
@@ -346,37 +506,55 @@ export class FileBackupService {
           v.size_bytes,
           normalizeMime(v.declared_mime),
           normalizeMime(v.detected_mime),
-          v.sha256,
+          v.sha256 ? v.sha256.toLowerCase() : null,
           v.created_at,
         );
         const policy = classifyFileFormat(v.detected_mime, v.declared_mime);
         // Never automatically trigger AI processing on imported content.
         this.deps.db.run(
-          `INSERT OR IGNORE INTO tal_file_documents (version_id, active_generation, status, updated_at) VALUES (?, 0, ?, ?)`,
+          `INSERT OR IGNORE INTO tal_file_documents (version_id, active_generation, last_generation, status, updated_at) VALUES (?, 0, 0, ?, ?)`,
           v.id,
           policy.extractMode === "none" ? "unsupported" : "not_processed",
           ts,
         );
         awaiting.add(v.id);
+        if (!v.sha256) unverified.add(v.id);
       }
 
       // If a file's current version was already reused and ready locally, ensure file state is active (unless trashed).
       for (const f of manifest.files) {
         if (f.state === "active" && f.current_version_id) {
           const curVer = this.deps.files.getVersionRow(f.current_version_id);
-          if (curVer?.state === "ready") {
+          if (curVer?.state === "ready" && curVer.file_id === f.id) {
             this.deps.db.run(`UPDATE tal_files SET state = 'active' WHERE id = ? AND state = 'missing'`, f.id);
           }
         }
       }
 
-      // 4. Typed relationships (only when both parent and file/version exist; idempotent).
+      // 4. Typed relationships (strict cross-file validation & conflict reporting; never silently link unrelated objects).
       for (const link of manifest.links) {
-        if (!this.deps.files.getRow(link.file_id)) continue;
-        if (link.version_id && !this.deps.files.getVersionForFile(link.file_id, link.version_id)) continue;
+        const targetFile = this.deps.files.getRow(link.file_id);
+        if (!targetFile || targetFile.state === "purging") {
+          skippedLinks.push({ link_id: link.id, reason: "file_unavailable" });
+          continue;
+        }
+        if (link.version_id) {
+          if (conflictedVersionIds.has(link.version_id)) {
+            skippedLinks.push({ link_id: link.id, reason: "version_conflict" });
+            continue;
+          }
+          const ver = this.deps.files.getVersionForFile(link.file_id, link.version_id);
+          if (!ver || ver.state === "purging") {
+            skippedLinks.push({ link_id: link.id, reason: "version_mismatch_or_unavailable" });
+            continue;
+          }
+        }
 
         if (link.entity_type === "task") {
-          if (!this.deps.db.one(`SELECT 1 FROM tal_tasks WHERE id = ?`, link.entity_id)) continue;
+          if (!this.deps.db.one(`SELECT 1 FROM tal_tasks WHERE id = ?`, link.entity_id)) {
+            skippedLinks.push({ link_id: link.id, reason: "target_missing" });
+            continue;
+          }
           const { changes } = this.deps.db.run(
             `INSERT OR IGNORE INTO tal_task_files (id, task_id, file_id, version_id, created_at) VALUES (?, ?, ?, ?, ?)`,
             link.id,
@@ -387,7 +565,10 @@ export class FileBackupService {
           );
           if (changes > 0) linksImported++;
         } else if (link.entity_type === "project") {
-          if (!this.deps.db.one(`SELECT 1 FROM tal_projects WHERE id = ?`, link.entity_id)) continue;
+          if (!this.deps.db.one(`SELECT 1 FROM tal_projects WHERE id = ?`, link.entity_id)) {
+            skippedLinks.push({ link_id: link.id, reason: "target_missing" });
+            continue;
+          }
           const { changes } = this.deps.db.run(
             `INSERT OR IGNORE INTO tal_project_files (id, project_id, file_id, version_id, created_at) VALUES (?, ?, ?, ?, ?)`,
             link.id,
@@ -398,7 +579,10 @@ export class FileBackupService {
           );
           if (changes > 0) linksImported++;
         } else if (link.entity_type === "note") {
-          if (!this.deps.db.one(`SELECT 1 FROM tal_notes WHERE id = ?`, link.entity_id)) continue;
+          if (!this.deps.db.one(`SELECT 1 FROM tal_notes WHERE id = ?`, link.entity_id)) {
+            skippedLinks.push({ link_id: link.id, reason: "target_missing" });
+            continue;
+          }
           const { changes } = this.deps.db.run(
             `INSERT OR IGNORE INTO tal_note_files (id, note_id, file_id, version_id, created_at) VALUES (?, ?, ?, ?, ?)`,
             link.id,
@@ -408,8 +592,16 @@ export class FileBackupService {
             link.created_at,
           );
           if (changes > 0) linksImported++;
-        } else if (link.entity_type === "message" && link.version_id) {
-          if (!this.deps.db.one(`SELECT 1 FROM tal_messages WHERE id = ?`, link.entity_id)) continue;
+        } else if (link.entity_type === "message") {
+          if (!link.version_id) {
+            skippedLinks.push({ link_id: link.id, reason: "message_link_missing_version" });
+            continue;
+          }
+          const msg = this.deps.db.one<{ conversation_id: string }>(`SELECT conversation_id FROM tal_messages WHERE id = ?`, link.entity_id);
+          if (!msg) {
+            skippedLinks.push({ link_id: link.id, reason: "target_missing" });
+            continue;
+          }
           const { changes } = this.deps.db.run(
             `INSERT OR IGNORE INTO tal_message_files (id, message_id, file_id, version_id, unavailable, created_at) VALUES (?, ?, ?, ?, 0, ?)`,
             link.id,
@@ -419,6 +611,16 @@ export class FileBackupService {
             link.created_at,
           );
           if (changes > 0) linksImported++;
+          // Any restored conversation with message file attachments stays durably document-protected.
+          this.deps.db.run(
+            `UPDATE tal_conversations
+             SET doc_protected = 1,
+                 doc_protected_at = coalesce(doc_protected_at, ?),
+                 doc_protected_reason = coalesce(doc_protected_reason, 'backup_restore')
+             WHERE id = ? AND doc_protected = 0`,
+            ts,
+            msg.conversation_id,
+          );
         }
       }
 
@@ -434,7 +636,9 @@ export class FileBackupService {
         versions_reused: versionsReused,
         versions_awaiting_binary: awaiting.size,
         awaiting_version_ids: [...awaiting],
+        unverified_version_ids: [...unverified],
         links_imported: linksImported,
+        skipped_links: skippedLinks,
         conflicts,
       };
     };
@@ -442,90 +646,354 @@ export class FileBackupService {
   }
 
   /**
-   * Stage 2 of restore: streams a binary object for a staged `missing` version, verifies exact size
-   * and expected SHA-256 digest against the manifest, writes under a fresh managed key, and activates the version.
+   * Stage 2 of restore: durable attempt lifecycle:
+   *   Reserve capacity -> Claim restore attempt -> Stream verified bytes -> Verify checksum
+   *   -> Commit immutable version -> Release reservation -> Recover/clean up failed attempts.
+   * Never holds a SQLite transaction across R2 I/O.
    */
-  async importObject(versionId: string, body: ReadableStream<Uint8Array> | null): Promise<{
+  async importObject(
+    versionId: string,
+    body: ReadableStream<Uint8Array> | null,
+    opts: { contentLengthHeader?: string | null; isSessionValid?: () => Promise<boolean> | boolean } = {},
+  ): Promise<{
     version_id: string;
     reused: boolean;
+    verified: boolean;
     sha256: string;
     size_bytes: number;
   }> {
-    const storage = this.deps.getStorage();
-    if (!storage) {
-      throw new AppError("NOT_CONFIGURED", "Files storage is not configured.", undefined, undefined, "FILES_NOT_CONFIGURED");
-    }
-    const ver = this.deps.files.getVersionRow(versionId);
-    if (!ver) throw new NotFoundError("Staged version not found. Import the manifest first.");
-    const file = this.deps.files.requireRow(ver.file_id);
+    const storage = this.requireWritableStorage();
 
-    if (file.state === "purging" || ver.state === "purging") {
-      throw new AppError("CONFLICT", "Cannot restore a file being purged.");
+    // Early Content-Length check (authoritative check still runs on actual stream bytes).
+    if (opts.contentLengthHeader) {
+      const parsedLen = Number(opts.contentLengthHeader);
+      if (!Number.isInteger(parsedLen) || parsedLen < 0) {
+        throw new ValidationError("Invalid Content-Length header.", undefined, "FILES_UPLOAD_SIZE_MISMATCH");
+      }
+      const preVer = this.deps.files.getVersionRow(versionId);
+      if (preVer && parsedLen > preVer.size_bytes) {
+        throw new AppError(
+          "PAYLOAD_TOO_LARGE",
+          `Content-Length (${parsedLen}) exceeds manifest version size (${preVer.size_bytes}).`,
+          { expected_bytes: preVer.size_bytes, observed_bytes: parsedLen },
+          undefined,
+          "FILES_UPLOAD_SIZE_MISMATCH",
+        );
+      }
+      if (preVer && parsedLen < preVer.size_bytes) {
+        throw new ValidationError(
+          `Content-Length (${parsedLen}) does not match manifest version size (${preVer.size_bytes}).`,
+          { expected_bytes: preVer.size_bytes, observed_bytes: parsedLen },
+          "FILES_UPLOAD_SIZE_MISMATCH",
+        );
+      }
     }
 
-    // Idempotent retry: already verified & ready locally.
-    if (ver.state === "ready") {
-      return { version_id: ver.id, reused: true, sha256: ver.sha256 ?? "", size_bytes: ver.size_bytes };
+    let expiredCleanup = false;
+
+    // Step 1: Atomically validate, fence concurrent restores, reserve quota/transfer/op budgets, and persist attempt BEFORE R2 I/O.
+    const claimed = this.deps.db.transaction(() => {
+      expiredCleanup = this.expireStaleRestoreAttemptsInternal() > 0;
+
+      const ver = this.deps.files.getVersionRow(versionId);
+      if (!ver) throw new NotFoundError("Staged version not found. Import the manifest first.");
+      const file = this.deps.files.requireRow(ver.file_id);
+
+      if (file.state === "purging" || ver.state === "purging") {
+        throw new AppError("CONFLICT", "Cannot restore a file being purged.", undefined, undefined, "FILES_SOURCE_UNAVAILABLE");
+      }
+
+      // Ready versions are immutable and can never be overwritten.
+      if (ver.state === "ready") {
+        return {
+          alreadyReady: true as const,
+          ver,
+          file,
+        };
+      }
+
+      const ts = this.nowIso();
+      // Fence concurrent restore attempts targeting the same version.
+      const active = this.deps.db.one<RestoreAttemptRow>(
+        `SELECT * FROM tal_file_restore_attempts
+         WHERE version_id = ? AND state IN ('reserved','receiving','stored') AND lease_expires_at > ?
+         LIMIT 1`,
+        versionId,
+        ts,
+      );
+      if (active) {
+        throw new AppError("CONFLICT", "A restore transfer is already in progress for this version.", undefined, undefined, "FILES_UPLOAD_IN_PROGRESS");
+      }
+
+      // Enforce total storage quota, active transfer cap, daily upload volume, and daily Class A op budget atomically.
+      this.deps.quota.reserveRestore(ver.size_bytes);
+      this.deps.quota.recordOp("class_a", 1);
+
+      const nextGen =
+        (this.deps.db.one<{ g: number | null }>(`SELECT max(claim_generation) AS g FROM tal_file_restore_attempts WHERE version_id = ?`, ver.id)?.g ?? 0) + 1;
+      const attemptId = newId();
+      const freshKey = originalObjectKey(storage.installationId, ver.file_id, ver.id, attemptId);
+      const leaseExpiresAt = new Date(Date.parse(ts) + FILE_LIMITS.attemptLeaseMs).toISOString();
+
+      this.deps.db.run(
+        `INSERT INTO tal_file_restore_attempts (
+          id, version_id, file_id, object_key, claim_generation, state, reserved_bytes, lease_expires_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'receiving', ?, ?, ?, ?)`,
+        attemptId,
+        ver.id,
+        ver.file_id,
+        freshKey,
+        nextGen,
+        ver.size_bytes,
+        leaseExpiresAt,
+        ts,
+        ts,
+      );
+
+      return {
+        alreadyReady: false as const,
+        ver,
+        file,
+        attempt: this.deps.db.one<RestoreAttemptRow>(`SELECT * FROM tal_file_restore_attempts WHERE id = ?`, attemptId)!,
+      };
+    });
+
+    if (expiredCleanup) this.deps.onCleanupScheduled?.();
+    if (claimed.alreadyReady) {
+      return {
+        version_id: claimed.ver.id,
+        reused: true,
+        verified: Boolean(claimed.ver.sha256),
+        sha256: claimed.ver.sha256 ?? "",
+        size_bytes: claimed.ver.size_bytes,
+      };
     }
 
-    const freshKey = originalObjectKey(storage.installationId, ver.file_id, ver.id, newId());
+    const { ver, file, attempt } = claimed;
+    this.deps.onScheduleChanged?.();
+
     const verified = createVerifiedUploadStream(body, ver.size_bytes, FILE_LIMITS.maxOriginalBytes);
 
-    this.deps.quota.recordOp("class_a", 1);
-    let storedMeta: Awaited<ReturnType<FileStorage["put"]>>;
-    let inspect: Awaited<typeof verified.done>;
     try {
-      [storedMeta, inspect] = await Promise.all([
-        storage.put(freshKey, verified.readable, { contentType: ver.declared_mime, onlyIfAbsent: true }),
-        verified.done,
-      ]);
-    } catch (error) {
-      this.deps.jobs.enqueueCleanup(freshKey, "failed_backup_import", ver.size_bytes);
-      throw error;
-    }
+      const putPromise = storage
+        .put(attempt.object_key, verified.readable, {
+          contentType: ver.declared_mime,
+          onlyIfAbsent: true,
+        })
+        .catch(async (err) => {
+          await verified.abort(err);
+          throw err;
+        });
 
-    // Verify cryptographic SHA-256 checksum if the manifest supplied one.
-    if (ver.sha256 && inspect.sha256.toLowerCase() !== ver.sha256.toLowerCase()) {
-      await storage.delete(freshKey).catch(() => {
-        this.deps.jobs.enqueueCleanup(freshKey, "checksum_mismatch_import", storedMeta.size);
+      const [storedMeta, inspect] = await Promise.all([putPromise, verified.done]);
+
+      if (storedMeta.size !== ver.size_bytes) {
+        throw new ValidationError(
+          `Stored byte count (${storedMeta.size}) did not match expected version size (${ver.size_bytes}).`,
+          { expected_bytes: ver.size_bytes, observed_bytes: storedMeta.size },
+          "FILES_UPLOAD_SIZE_MISMATCH",
+        );
+      }
+
+      // Verify cryptographic SHA-256 checksum when supplied by the manifest.
+      const hasExpectedChecksum = Boolean(ver.sha256);
+      if (ver.sha256 && inspect.sha256.toLowerCase() !== ver.sha256.toLowerCase()) {
+        throw new ValidationError(
+          "Imported file binary failed SHA-256 checksum verification.",
+          { expected: ver.sha256, actual: inspect.sha256 },
+        );
+      }
+
+      // Revalidate owner session and Files enabled state before committing.
+      if (opts.isSessionValid && !(await opts.isSessionValid())) {
+        throw new AppError("UNAUTHORIZED", "Session was revoked during restore.");
+      }
+      if (!this.deps.isEnabled()) {
+        throw new AppError("FORBIDDEN", "Restoring binary content was disabled during transfer.", undefined, undefined, "FILES_DISABLED");
+      }
+
+      const detectedMime = sniffMime(inspect.prefix, ver.declared_mime, file.name);
+      this.deps.quota.recordStorageOk();
+
+      // Atomic commit with strict attempt, version, file, and capability fencing.
+      const commitOutcome = this.deps.db.transaction(() => {
+        const curAttempt = this.deps.db.one<RestoreAttemptRow>(`SELECT * FROM tal_file_restore_attempts WHERE id = ?`, attempt.id);
+        const curVer = this.deps.files.getVersionRow(versionId);
+        const curFile = this.deps.files.getRow(ver.file_id);
+        const ts = this.nowIso();
+
+        const eligible =
+          this.deps.isEnabled()
+          && curAttempt?.state === "receiving"
+          && curVer?.state === "missing"
+          && curFile !== null
+          && curFile.state !== "purging";
+
+        if (!eligible) {
+          if (curAttempt && curAttempt.state === "receiving") {
+            const { changes } = this.deps.db.run(
+              `UPDATE tal_file_restore_attempts
+               SET state = 'failed', reserved_bytes = 0, observed_bytes = ?, etag = ?, sha256 = ?, last_error = 'Restore fenced at commit', updated_at = ?
+               WHERE id = ? AND state = 'receiving'`,
+              inspect.observedBytes,
+              storedMeta.etag,
+              inspect.sha256,
+              ts,
+              attempt.id,
+            );
+            if (changes > 0 && curAttempt.reserved_bytes > 0) {
+              this.deps.quota.releaseRestoreReservation(curAttempt.reserved_bytes);
+            }
+          }
+          this.deps.quota.enqueueCleanup(attempt.object_key, "superseded_restore_attempt", storedMeta.size);
+          if (curVer?.state === "ready" && curVer.sha256 && curVer.sha256.toLowerCase() === inspect.sha256.toLowerCase()) {
+            return { kind: "reused" as const, sha256: curVer.sha256, size: curVer.size_bytes };
+          }
+          return { kind: "conflict" as const };
+        }
+
+        const { changes: verChanges } = this.deps.db.run(
+          `UPDATE tal_file_versions
+           SET object_key = ?, detected_mime = ?, etag = ?, sha256 = ?, state = 'ready'
+           WHERE id = ? AND state = 'missing'`,
+          attempt.object_key,
+          detectedMime,
+          storedMeta.etag,
+          inspect.sha256,
+          ver.id,
+        );
+        if (verChanges === 0) {
+          const { changes } = this.deps.db.run(
+            `UPDATE tal_file_restore_attempts SET state = 'failed', reserved_bytes = 0, updated_at = ? WHERE id = ? AND state = 'receiving'`,
+            ts,
+            attempt.id,
+          );
+          if (changes > 0 && curAttempt.reserved_bytes > 0) {
+            this.deps.quota.releaseRestoreReservation(curAttempt.reserved_bytes);
+          }
+          this.deps.quota.enqueueCleanup(attempt.object_key, "superseded_restore_attempt", storedMeta.size);
+          return { kind: "conflict" as const };
+        }
+
+        if (curFile.current_version_id === curVer.id) {
+          this.deps.db.run(`UPDATE tal_files SET state = 'active', updated_at = ? WHERE id = ? AND state = 'missing'`, ts, curFile.id);
+        }
+
+        const { changes: attChanges } = this.deps.db.run(
+          `UPDATE tal_file_restore_attempts
+           SET state = 'committed', reserved_bytes = 0, observed_bytes = ?, etag = ?, sha256 = ?, detected_mime = ?, updated_at = ?
+           WHERE id = ? AND state = 'receiving'`,
+          inspect.observedBytes,
+          storedMeta.etag,
+          inspect.sha256,
+          detectedMime,
+          ts,
+          attempt.id,
+        );
+        if (attChanges > 0) {
+          this.deps.quota.commitRestore(curAttempt.reserved_bytes, storedMeta.size);
+        }
+        return { kind: "restored" as const, sha256: inspect.sha256, size: storedMeta.size };
       });
-      throw new ValidationError(
-        "Imported file binary failed SHA-256 checksum verification.",
-        { expected: ver.sha256, actual: inspect.sha256 },
-      );
+
+      if (commitOutcome.kind === "conflict") {
+        this.deps.onCleanupScheduled?.();
+        throw new AppError("CONFLICT", "Staged version changed or became unavailable during restore.", undefined, undefined, "FILES_SOURCE_UNAVAILABLE");
+      }
+      if (commitOutcome.kind === "reused") {
+        this.deps.onCleanupScheduled?.();
+      }
+      return {
+        version_id: ver.id,
+        reused: commitOutcome.kind === "reused",
+        verified: hasExpectedChecksum,
+        sha256: commitOutcome.sha256,
+        size_bytes: commitOutcome.size,
+      };
+    } catch (error) {
+      await verified.abort(error);
+      const isApp = error instanceof AppError;
+      if (!isApp) this.deps.quota.recordStorageDegraded();
+      const message = isApp ? error.message : "Failed to restore file binary.";
+
+      this.deps.db.transaction(() => {
+        const curAttempt = this.deps.db.one<RestoreAttemptRow>(`SELECT * FROM tal_file_restore_attempts WHERE id = ?`, attempt.id);
+        const ts = this.nowIso();
+        if (curAttempt && curAttempt.state === "receiving") {
+          const { changes } = this.deps.db.run(
+            `UPDATE tal_file_restore_attempts SET state = 'failed', reserved_bytes = 0, last_error = ?, updated_at = ? WHERE id = ? AND state = 'receiving'`,
+            message.slice(0, 240),
+            ts,
+            attempt.id,
+          );
+          if (changes > 0 && curAttempt.reserved_bytes > 0) {
+            this.deps.quota.releaseRestoreReservation(curAttempt.reserved_bytes);
+          }
+        }
+        // Durably schedule cleanup for every failed or uncertain physical restore object (never rely only on fire-and-forget delete).
+        this.deps.quota.enqueueCleanup(attempt.object_key, "failed_restore_attempt", ver.size_bytes);
+      });
+      this.deps.onCleanupScheduled?.();
+      if (isApp) throw error;
+      throw new AppError("SERVICE_UNAVAILABLE", "Storage transfer failed during restore. Retry this file.", undefined, undefined, "FILES_STORAGE_UNAVAILABLE");
     }
+  }
 
-    const detectedMime = sniffMime(inspect.prefix, ver.declared_mime, file.name);
-    this.deps.quota.recordStorageOk();
-
-    const outcome = this.deps.db.transaction(() => {
-      const cur = this.deps.files.getVersionRow(versionId);
-      if (cur?.state !== "missing" || cur.object_key !== ver.object_key) {
-        this.deps.jobs.enqueueCleanup(freshKey, "superseded_backup_import", storedMeta.size);
-        return cur?.state === "ready" && cur.sha256 === inspect.sha256 ? "reused" : "unavailable";
-      }
-      this.deps.db.run(
-        `UPDATE tal_file_versions SET object_key = ?, detected_mime = ?, etag = ?, sha256 = ?, state = 'ready' WHERE id = ?`,
-        freshKey,
-        detectedMime,
-        storedMeta.etag,
-        inspect.sha256,
-        ver.id,
+  /** Cancels active restore attempts for a file being purged, releasing reservations and queueing cleanup. */
+  cancelRestoresForFile(fileId: string): number {
+    const ts = this.nowIso();
+    const active = this.deps.db.all<RestoreAttemptRow>(
+      `SELECT * FROM tal_file_restore_attempts WHERE file_id = ? AND state IN ('reserved','receiving','stored')`,
+      fileId,
+    );
+    let count = 0;
+    for (const att of active) {
+      const { changes } = this.deps.db.run(
+        `UPDATE tal_file_restore_attempts SET state = 'cancelled', reserved_bytes = 0, updated_at = ?
+         WHERE id = ? AND state IN ('reserved','receiving','stored')`,
+        ts,
+        att.id,
       );
-      if (file.current_version_id === ver.id) {
-        this.deps.db.run(`UPDATE tal_files SET state = 'active', updated_at = ? WHERE id = ? AND state = 'missing'`, now(), file.id);
+      if (changes > 0) {
+        if (att.reserved_bytes > 0) this.deps.quota.releaseRestoreReservation(att.reserved_bytes);
+        this.deps.quota.enqueueCleanup(att.object_key, "purge_cancelled_restore", att.observed_bytes ?? att.reserved_bytes);
+        count++;
       }
-      this.deps.quota.recomputeLedger(true);
-      return "restored";
-    });
-    if (outcome === "unavailable") throw new AppError("CONFLICT", "Staged version changed during restore.");
+    }
+    return count;
+  }
 
-    return {
-      version_id: ver.id,
-      reused: outcome === "reused",
-      sha256: inspect.sha256,
-      size_bytes: storedMeta.size,
-    };
+  private expireStaleRestoreAttemptsInternal(atIso = this.nowIso()): number {
+    const expired = this.deps.db.all<RestoreAttemptRow>(
+      `SELECT * FROM tal_file_restore_attempts
+       WHERE state IN ('reserved','receiving','stored') AND lease_expires_at <= ?
+       LIMIT 50`,
+      atIso,
+    );
+    let count = 0;
+    for (const att of expired) {
+      const { changes } = this.deps.db.run(
+        `UPDATE tal_file_restore_attempts SET state = 'expired', reserved_bytes = 0, updated_at = ?
+         WHERE id = ? AND state IN ('reserved','receiving','stored')`,
+        atIso,
+        att.id,
+      );
+      if (changes > 0) {
+        if (att.reserved_bytes > 0) this.deps.quota.releaseRestoreReservation(att.reserved_bytes);
+        if (att.state !== "reserved") {
+          this.deps.quota.enqueueCleanup(att.object_key, "expired_restore_attempt", att.observed_bytes ?? att.reserved_bytes);
+        }
+        count++;
+      }
+    }
+    return count;
+  }
+
+  /** Expires abandoned restore attempts and schedules cleanup for any uncertain physical objects. */
+  expireStaleRestoreAttempts(atIso = this.nowIso()): number {
+    const count = this.deps.db.transaction(() => this.expireStaleRestoreAttemptsInternal(atIso));
+    if (count > 0) this.deps.onCleanupScheduled?.();
+    return count;
   }
 }
 

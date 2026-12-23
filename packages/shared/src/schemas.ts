@@ -134,6 +134,8 @@ export interface Conversation {
   created_at: string;
   updated_at: string;
   message_count?: number;
+  /** True once this conversation has consumed protected document content or file metadata. */
+  doc_protected?: boolean;
 }
 
 export type PendingActionStatus = "pending" | "executing" | "approved" | "cancelled" | "expired" | "failed";
@@ -544,7 +546,8 @@ export type ApiErrorReason =
   | "FILES_INDEX_FULL"
   | "FILES_PURGE_IMPACT_CHANGED"
   | "FILES_VERSION_MISMATCH"
-  | "FILES_EXPORT_PINNED";
+  | "FILES_EXPORT_PINNED"
+  | "FILES_EMPTY_NOT_SUPPORTED";
 
 export interface ApiErrorBody {
   error: { code: ApiErrorCode; reason?: ApiErrorReason; message: string; details?: unknown };

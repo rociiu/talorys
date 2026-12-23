@@ -811,7 +811,7 @@ export const MIGRATIONS: Migration[] = [
         active_generation INTEGER NOT NULL DEFAULT 0,
         pending_generation INTEGER,
         converter TEXT,
-        status TEXT NOT NULL CHECK (status IN ('not_processed','queued','processing','ready','ready_partial','failed','unsupported','unavailable','cancelled')),
+        status TEXT NOT NULL CHECK (status IN ('not_processed','queued','processing','retry_scheduled','ready','ready_partial','failed','unsupported','unavailable','cancelled')),
         source_digest TEXT,
         truncated INTEGER NOT NULL DEFAULT 0,
         truncation_reason TEXT,
@@ -978,6 +978,122 @@ export const MIGRATIONS: Migration[] = [
         ),
       ),
     ],
+  },
+  {
+    version: 21,
+    name: "durable conversation document privacy, exact quota reservations, restore attempts, processing attempt fencing and reconciliation cursors",
+    statements: [
+      // Durable conversation-level document privacy state (monotonically set once protected document content/metadata enters context).
+      `ALTER TABLE tal_conversations ADD COLUMN doc_protected INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE tal_conversations ADD COLUMN doc_protected_at TEXT`,
+      `ALTER TABLE tal_conversations ADD COLUMN doc_protected_reason TEXT`,
+
+      // Atomic file/version count reservations & independent reconciliation cursors for versions and derivatives.
+      `ALTER TABLE tal_file_usage ADD COLUMN reserved_files INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE tal_file_usage ADD COLUMN reserved_versions INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE tal_file_usage ADD COLUMN reconcile_version_cursor TEXT`,
+      `ALTER TABLE tal_file_usage ADD COLUMN reconcile_derivative_cursor TEXT`,
+
+      // Durable backup binary restore attempts with unique keys, claim generation fencing, leases, and quota reservations.
+      `CREATE TABLE IF NOT EXISTS tal_file_restore_attempts (
+        id TEXT PRIMARY KEY,
+        version_id TEXT NOT NULL REFERENCES tal_file_versions(id) ON DELETE CASCADE,
+        file_id TEXT NOT NULL REFERENCES tal_files(id) ON DELETE CASCADE,
+        object_key TEXT NOT NULL UNIQUE,
+        claim_generation INTEGER NOT NULL CHECK (claim_generation >= 1),
+        state TEXT NOT NULL CHECK (state IN ('reserved','receiving','stored','committed','failed','cancelled','expired')),
+        reserved_bytes INTEGER NOT NULL DEFAULT 0,
+        observed_bytes INTEGER,
+        etag TEXT,
+        sha256 TEXT,
+        detected_mime TEXT,
+        lease_expires_at TEXT NOT NULL,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (version_id, claim_generation)
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_restore_attempts_ver ON tal_file_restore_attempts(version_id, state, lease_expires_at)`,
+      `CREATE INDEX IF NOT EXISTS tal_file_restore_attempts_exp ON tal_file_restore_attempts(state, lease_expires_at)`,
+
+      // Attempt-scoped fencing for document derivatives and staged chunks.
+      `ALTER TABLE tal_file_derivatives ADD COLUMN attempt_token TEXT`,
+      `ALTER TABLE tal_file_chunks ADD COLUMN attempt_token TEXT`,
+      `CREATE INDEX IF NOT EXISTS tal_file_chunks_ver_gen_att ON tal_file_chunks(version_id, generation, attempt_token)`,
+
+      // Monotonic generation & active attempt ownership fencing on tal_file_documents.
+      `ALTER TABLE tal_file_documents ADD COLUMN last_generation INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE tal_file_documents ADD COLUMN active_attempt_token TEXT`,
+
+      // Explicit section/chunk locator distinct from verified page numbers on citations.
+      `ALTER TABLE tal_message_citations ADD COLUMN chunk_locator TEXT`,
+    ],
+    after(db) {
+      const ts = new Date().toISOString();
+      db.run(
+        `UPDATE tal_file_documents
+         SET last_generation = max(last_generation, active_generation, coalesce(pending_generation, 0))`,
+      );
+      // Conservatively backfill doc_protected on conversations that already consumed files/citations or file tools.
+      db.run(
+        `UPDATE tal_conversations
+         SET doc_protected = 1,
+             doc_protected_at = coalesce(doc_protected_at, ?),
+             doc_protected_reason = coalesce(doc_protected_reason, 'migration_backfill')
+         WHERE doc_protected = 0 AND (
+           id IN (SELECT DISTINCT m.conversation_id FROM tal_messages m JOIN tal_message_files mf ON mf.message_id = m.id)
+           OR id IN (SELECT DISTINCT m.conversation_id FROM tal_messages m JOIN tal_message_citations mc ON mc.message_id = m.id)
+           OR id IN (
+             SELECT DISTINCT conversation_id FROM tal_messages
+             WHERE tools LIKE '%"search_document_content"%'
+                OR tools LIKE '%"read_document_excerpt"%'
+                OR tools LIKE '%"search_files"%'
+                OR tools LIKE '%"get_file_info"%'
+           )
+         )`,
+        ts,
+      );
+
+      // Recompute usage ledger with exact semantics (committed_bytes = ready versions only; active upload reservations counted).
+      db.run(`INSERT OR IGNORE INTO tal_file_usage (id) VALUES (1)`);
+      const committed =
+        db.one<{ b: number | null }>(`SELECT sum(size_bytes) AS b FROM tal_file_versions WHERE state = 'ready'`)?.b ?? 0;
+      const versionCount =
+        db.one<{ c: number }>(`SELECT count(*) AS c FROM tal_file_versions WHERE state IN ('ready','missing')`)?.c ?? 0;
+      const fileCount =
+        db.one<{ c: number }>(`SELECT count(*) AS c FROM tal_files WHERE state IN ('active','trashed','missing')`)?.c ?? 0;
+      const reserved =
+        db.one<{ b: number | null; f: number; v: number }>(
+          `SELECT sum(reservation_bytes) AS b,
+                  sum(CASE WHEN replace_file_id IS NULL THEN 1 ELSE 0 END) AS f,
+                  count(*) AS v
+           FROM tal_file_uploads WHERE state IN ('reserved','receiving','stored')`,
+        ) ?? { b: 0, f: 0, v: 0 };
+      const cleanup = db.one<{ b: number | null }>(`SELECT sum(size_bytes) AS b FROM tal_file_cleanup_queue`)?.b ?? 0;
+      const derivatives =
+        db.one<{ b: number | null }>(`SELECT sum(size_bytes) AS b FROM tal_file_derivatives WHERE state IN ('staging','active')`)?.b ?? 0;
+      const indexed =
+        db.one<{ b: number | null }>(`SELECT sum(byte_length) AS b FROM tal_file_chunks WHERE published = 1`)?.b ?? 0;
+      const missing = db.one<{ c: number }>(`SELECT count(*) AS c FROM tal_file_versions WHERE state = 'missing'`)?.c ?? 0;
+
+      db.run(
+        `UPDATE tal_file_usage
+         SET committed_bytes = ?, reserved_bytes = ?, reserved_files = ?, reserved_versions = ?,
+             cleanup_bytes = ?, derivative_bytes = ?, indexed_bytes = ?,
+             file_count = ?, version_count = ?, missing_count = ?
+         WHERE id = 1`,
+        committed,
+        reserved.b ?? 0,
+        reserved.f ?? 0,
+        reserved.v ?? 0,
+        cleanup,
+        derivatives,
+        indexed,
+        fileCount,
+        versionCount,
+        missing,
+      );
+    },
   },
 ];
 

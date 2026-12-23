@@ -27,10 +27,9 @@ const OFFICE_DOC_MIMES = new Set([
   "application/pdf",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  "application/vnd.oasis.opendocument.text",
-  "application/vnd.oasis.opendocument.spreadsheet",
 ]);
+
+const MACRO_OR_UNSUPPORTED_OFFICE_EXTS = new Set(["docm", "xlsm", "pptm", "pptx", "odt", "ods", "doc", "xls", "ppt"]);
 
 const UNSAFE_INLINE_MIMES = new Set([
   "text/html",
@@ -129,17 +128,29 @@ export function sniffMime(prefix: Uint8Array, declaredMime: string, fileName: st
   ) {
     return "application/octet-stream";
   }
-  // ZIP / OOXML containers: only classify as Office when declared MIME + extension conservatively agree.
+  // ZIP / OOXML containers: only classify as DOCX/XLSX when ZIP magic, extension, and container signatures conservatively agree.
+  // Macro-enabled formats (.docm/.xlsm/.pptm) and unsupported Office containers (.pptx/.odt/.ods) remain download-only application/zip.
   if (startsWithBytes(prefix, [0x50, 0x4b, 0x03, 0x04])) {
+    if (MACRO_OR_UNSUPPORTED_OFFICE_EXTS.has(ext)) {
+      return "application/zip";
+    }
+    const asciiSample = new TextDecoder("latin1").decode(prefix);
+    const looksLikeOoxml =
+      asciiSample.includes("[Content_Types].xml")
+      || asciiSample.includes("_rels/")
+      || asciiSample.includes("word/")
+      || asciiSample.includes("xl/");
     if (
-      (declared === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || ext === "docx")
-      && ext === "docx"
+      ext === "docx"
+      && (declared === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || declared === "application/octet-stream" || declared === "application/zip")
+      && (looksLikeOoxml || prefix.byteLength < 64)
     ) {
       return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     }
     if (
-      (declared === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" || ext === "xlsx")
-      && ext === "xlsx"
+      ext === "xlsx"
+      && (declared === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" || declared === "application/octet-stream" || declared === "application/zip")
+      && (looksLikeOoxml || prefix.byteLength < 64)
     ) {
       return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     }
@@ -315,6 +326,7 @@ export function fileDownloadHeaders(opts: {
     "content-length": String(opts.contentLength),
     "cache-control": "private, no-store",
     "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; sandbox",
     "referrer-policy": "same-origin",
     "accept-ranges": "bytes",
     "content-disposition": opts.inline && classifyFileFormat(safeMime).safeInline ? "inline" : contentDispositionAttachment(opts.filename),
@@ -330,6 +342,8 @@ export function fileDownloadHeaders(opts: {
 export interface StreamInspectResult {
   readable: ReadableStream<Uint8Array>;
   done: Promise<{ observedBytes: number; sha256: string; prefix: Uint8Array }>;
+  /** Aborts the pump and releases reader/writer if the consumer fails before draining `readable`. */
+  abort: (reason?: unknown) => Promise<void>;
 }
 
 const SNIFF_PREFIX_BYTES = 4096;
@@ -347,7 +361,10 @@ export function createVerifiedUploadStream(
   if (!source) {
     throw new ValidationError("Upload body is required.", undefined, "FILES_UPLOAD_SIZE_MISMATCH");
   }
-  if (!Number.isInteger(expectedBytes) || expectedBytes < 1 || expectedBytes > maxBytes) {
+  if (!Number.isInteger(expectedBytes) || expectedBytes < 1) {
+    throw new ValidationError("Empty files (0 bytes) are not supported.", { min_bytes: 1 }, "FILES_EMPTY_NOT_SUPPORTED");
+  }
+  if (expectedBytes > maxBytes) {
     throw new AppError("PAYLOAD_TOO_LARGE", "File exceeds the maximum allowed size.", { max_bytes: maxBytes }, undefined, "FILES_FILE_TOO_LARGE");
   }
 
@@ -356,6 +373,13 @@ export function createVerifiedUploadStream(
   const pipe = FixedStreamCtor ? new FixedStreamCtor(expectedBytes) : new TransformStream<Uint8Array, Uint8Array>();
   const writer = pipe.writable.getWriter();
   const reader = source.getReader();
+  let aborted = false;
+
+  const abort = async (reason?: unknown): Promise<void> => {
+    aborted = true;
+    await reader.cancel(reason).catch(() => {});
+    await writer.abort(reason).catch(() => {});
+  };
 
   const done = (async () => {
     const hash = createHash("sha256");
@@ -365,6 +389,7 @@ export function createVerifiedUploadStream(
 
     try {
       for (;;) {
+        if (aborted) throw new Error("Upload stream aborted");
         const { done: eof, value } = await reader.read();
         if (eof) break;
         if (!value || value.byteLength === 0) continue;
@@ -413,7 +438,10 @@ export function createVerifiedUploadStream(
     }
   })();
 
-  return { readable: pipe.readable, done };
+  // Prevent unhandled rejections if the consumer rejects before `done` is awaited.
+  done.catch(() => {});
+
+  return { readable: pipe.readable, done, abort };
 }
 
 /** Installation-scoped object key generators. Never derive keys from filenames or user paths. */
