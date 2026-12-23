@@ -385,7 +385,9 @@ test.describe("Talorys Files & Connected Workspace", () => {
     const restore = page.getByRole("button", { name: "Restore with binary files" });
     await restore.click();
     await (await binaryChooser).setFiles({ name: `${VERSION_ID}.bin`, mimeType: "application/octet-stream", buffer: Buffer.from("bad") });
-    await expect(page.getByText(/Still missing: 1. Failed uploads: 1. Conflicts: 1/)).toBeVisible();
+    const statusBox = page.getByRole("main").getByRole("status").filter({ hasText: /Still missing: 1\. Failed uploads: 1\. Conflicts: 1/ });
+    await expect(statusBox).toBeVisible();
+    await expect(statusBox).toContainText(/partial/i);
     await expect(restore).toBeEnabled();
   });
 
