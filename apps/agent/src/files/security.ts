@@ -389,7 +389,7 @@ export function createVerifiedUploadStream(
   }
 
   let aborted = false;
-  let abortReason: unknown = undefined;
+  let abortReason: unknown;
 
   const abort = async (reason?: unknown): Promise<void> => {
     if (!aborted) {

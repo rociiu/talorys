@@ -449,8 +449,9 @@ export function exportPart(
     let partFull = false;
 
     while (cur && !partFull) {
-      if (cur.phase === "folders") {
-        const rows = ctx.db.all<FileBackupFolder & { depth: number }>(
+      const activeCur: ExportCursor = cur;
+      if (activeCur.phase === "folders") {
+        const rows: (FileBackupFolder & { depth: number })[] = ctx.db.all<FileBackupFolder & { depth: number }>(
           `WITH RECURSIVE tree(id, depth) AS (
              SELECT id, 0 FROM tal_folders WHERE parent_id IS NULL
              UNION ALL
@@ -464,12 +465,12 @@ export function exportPart(
            ORDER BY coalesce(t.depth, 999) ASC, f.created_at ASC, f.id ASC
            LIMIT ?`,
           FILE_LIMITS.maxFolderDepth + 2,
-          cur.depth,
-          cur.depth,
-          cur.created_at,
-          cur.depth,
-          cur.created_at,
-          cur.id,
+          activeCur.depth,
+          activeCur.depth,
+          activeCur.created_at,
+          activeCur.depth,
+          activeCur.created_at,
+          activeCur.id,
           SQL_BATCH_SIZE,
         );
         for (const row of rows) {
@@ -495,8 +496,19 @@ export function exportPart(
         if (!partFull && rows.length < SQL_BATCH_SIZE) {
           cur = { phase: "files", part_index: partIndex, created_at: "", id: "" };
         }
-      } else if (cur.phase === "files") {
-        const rows = ctx.db.all<{
+      } else if (activeCur.phase === "files") {
+        const rows: {
+          id: string;
+          folder_id: string | null;
+          name: string;
+          description: string;
+          favorite: number;
+          current_version_id: string | null;
+          state: "active" | "trashed" | "missing";
+          created_at: string;
+          updated_at: string;
+          trashed_at: string | null;
+        }[] = ctx.db.all<{
           id: string;
           folder_id: string | null;
           name: string;
@@ -514,9 +526,9 @@ export function exportPart(
              AND (created_at > ? OR (created_at = ? AND id > ?))
            ORDER BY created_at ASC, id ASC
            LIMIT ?`,
-          cur.created_at,
-          cur.created_at,
-          cur.id,
+          activeCur.created_at,
+          activeCur.created_at,
+          activeCur.id,
           SQL_BATCH_SIZE,
         );
         for (const row of rows) {
@@ -541,8 +553,8 @@ export function exportPart(
         if (!partFull && rows.length < SQL_BATCH_SIZE) {
           cur = { phase: "versions", part_index: partIndex, created_at: "", id: "" };
         }
-      } else if (cur.phase === "versions") {
-        const rows = ctx.db.all<FileBackupVersion>(
+      } else if (activeCur.phase === "versions") {
+        const rows: FileBackupVersion[] = ctx.db.all<FileBackupVersion>(
           `SELECT v.id, v.file_id, v.version_number, v.size_bytes, v.declared_mime, v.detected_mime, v.sha256, v.state, v.created_at
            FROM tal_file_versions v
            JOIN tal_files f ON f.id = v.file_id
@@ -550,9 +562,9 @@ export function exportPart(
              AND (v.created_at > ? OR (v.created_at = ? AND v.id > ?))
            ORDER BY v.created_at ASC, v.id ASC
            LIMIT ?`,
-          cur.created_at,
-          cur.created_at,
-          cur.id,
+          activeCur.created_at,
+          activeCur.created_at,
+          activeCur.id,
           SQL_BATCH_SIZE,
         );
         for (const row of rows) {
@@ -565,17 +577,17 @@ export function exportPart(
         if (!partFull && rows.length < SQL_BATCH_SIZE) {
           cur = { phase: "links", part_index: partIndex, table: "task", created_at: "", id: "" };
         }
-      } else if (cur.phase === "links") {
-        const rows = queryLinksPage(ctx.db, cur.table, cur.created_at, cur.id, SQL_BATCH_SIZE);
+      } else if (activeCur.phase === "links") {
+        const rows = queryLinksPage(ctx.db, activeCur.table, activeCur.created_at, activeCur.id, SQL_BATCH_SIZE);
         for (const row of rows) {
           if (!tryPush(records.links, row)) {
             partFull = true;
             break;
           }
-          cur = { phase: "links", part_index: partIndex, table: cur.table, created_at: row.created_at, id: row.id };
+          cur = { phase: "links", part_index: partIndex, table: activeCur.table, created_at: row.created_at, id: row.id };
         }
         if (!partFull && rows.length < SQL_BATCH_SIZE) {
-          const nextIdx = LINK_PHASES.indexOf(cur.table) + 1;
+          const nextIdx: number = LINK_PHASES.indexOf(activeCur.table) + 1;
           if (nextIdx < LINK_PHASES.length) {
             cur = {
               phase: "links",
@@ -848,7 +860,7 @@ export function uploadImportPart(
   const actualBytes = rawBytes.byteLength;
   let parsedRaw: unknown;
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes);
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(rawBytes);
     parsedRaw = JSON.parse(text);
   } catch {
     throw new ValidationError("Backup part is not valid UTF-8 JSON.", undefined, "FILES_BACKUP_INTEGRITY_ERROR");

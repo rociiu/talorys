@@ -94,7 +94,7 @@ describe("P2: Deterministic upload and restore attempt settlement (no dangling r
     await inAgent(async (a) => {
       const db = a.services.db;
       const storage = new MemoryFileStorage("upload-attempt-test");
-      let fakeNow = Date.parse("2026-06-01T12:00:00.000Z");
+      const fakeNow = Date.parse("2026-06-01T12:00:00.000Z");
       const nowMs = () => fakeNow;
 
       let failStreamInitOnce: Error | null = null;

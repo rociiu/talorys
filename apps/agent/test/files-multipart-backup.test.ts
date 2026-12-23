@@ -419,7 +419,8 @@ describe("P1: Bounded multipart Files backup & resumable staged restore", () => 
       // 3. Corrupted part (1 byte flipped) is rejected immediately without losing previously uploaded parts!
       const part1Bytes = exported.rawParts.get(1)!;
       const corruptedPart1 = new Uint8Array(part1Bytes);
-      corruptedPart1[corruptedPart1.length - 5] ^= 0xff;
+      const flipIdx = corruptedPart1.length - 5;
+      corruptedPart1[flipIdx] = (corruptedPart1[flipIdx] ?? 0) ^ 0xff;
       expect(() => backup.uploadImportPart(s1.session_id, 1, corruptedPart1)).toThrow();
       expect(db.one<{ n: number }>(`SELECT count(*) AS n FROM tal_files`)?.n).toBe(0);
 
