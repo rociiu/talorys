@@ -14,8 +14,8 @@ import { type FileRepository, presentVersion } from "../db/repositories/files";
 import type { FileJobRepository } from "../db/repositories/file-jobs";
 import type { ActivityLog } from "../services/usage";
 import type { FileQuotaService } from "./quota";
-import type { FileStorage } from "./storage";
-import { classifyFileFormat, createVerifiedUploadStream, normalizeMime, originalObjectKey, sniffMime } from "./security";
+import type { FileStorage, StoredObjectMeta } from "./storage";
+import { classifyFileFormat, createVerifiedUploadStream, normalizeMime, originalObjectKey, sniffMime, type StreamInspectResult } from "./security";
 
 export interface UploadRow {
   id: string;
@@ -111,6 +111,7 @@ export interface UploadServiceDeps {
   onScheduleChanged?: () => void;
   onRequestExtraction?: (fileId: string, versionId: string, acknowledgedAi: boolean) => string | null;
   getFileDetail: (fileId: string) => FileUploadCompleteResult["file"];
+  createUploadStream?: typeof createVerifiedUploadStream;
   nowMs?: () => number;
 }
 
@@ -250,9 +251,13 @@ export class FileUploadService {
     const storage = this.requireWritableStorage();
 
     // Validate Content-Length header early when present, while still enforcing exact stream bytes below.
-    if (opts.contentLengthHeader) {
-      const parsedLen = Number(opts.contentLengthHeader);
-      if (!Number.isInteger(parsedLen) || parsedLen < 0) {
+    if (opts.contentLengthHeader !== undefined && opts.contentLengthHeader !== null && opts.contentLengthHeader !== "") {
+      const trimmedLen = opts.contentLengthHeader.trim();
+      if (!/^\d+$/.test(trimmedLen)) {
+        throw new ValidationError("Invalid Content-Length header.", undefined, "FILES_UPLOAD_SIZE_MISMATCH");
+      }
+      const parsedLen = Number(trimmedLen);
+      if (!Number.isSafeInteger(parsedLen) || parsedLen < 0) {
         throw new ValidationError("Invalid Content-Length header.", undefined, "FILES_UPLOAD_SIZE_MISMATCH");
       }
       const pre = this.getRow(uploadId);
@@ -312,6 +317,15 @@ export class FileUploadService {
         return { alreadyDone: true as const, upload, attempt: this.getAttempt(upload.current_attempt_id) };
       }
 
+      // Validate request-body preconditions BEFORE claiming an attempt or charging Class A ops
+      // so invalid/missing/locked streams never leave dangling attempts and remain retryable.
+      if (!body || typeof body.getReader !== "function") {
+        throw new ValidationError("Upload body is required.", undefined, "FILES_UPLOAD_INVALID_STREAM");
+      }
+      if (body.locked) {
+        throw new ValidationError("Upload body stream is already locked.", undefined, "FILES_UPLOAD_INVALID_STREAM");
+      }
+
       // Check and charge Class A op inside the claim transaction so rate limits never leave dangling attempts.
       this.deps.quota.recordOp("class_a", 1);
 
@@ -355,21 +369,32 @@ export class FileUploadService {
     const { upload, attempt } = claimed;
     this.deps.onScheduleChanged?.();
 
-    // Stream directly through verified known-length wrapper into R2 (no full buffering).
-    const verified = createVerifiedUploadStream(body, upload.expected_size_bytes, FILE_LIMITS.maxOriginalBytes);
+    let verified: StreamInspectResult | null = null;
+    let putStarted = false;
+    let putPromise: Promise<StoredObjectMeta> | null = null;
 
     try {
-      const putPromise = storage
-        .put(attempt.object_key, verified.readable, {
+      // Stream directly through verified known-length wrapper into R2 (no full buffering).
+      // Included inside the protected lifecycle so any initialization error settles the claimed attempt deterministically.
+      verified = (this.deps.createUploadStream ?? createVerifiedUploadStream)(
+        body,
+        upload.expected_size_bytes,
+        FILE_LIMITS.maxOriginalBytes,
+      );
+
+      putStarted = true;
+      const activeVerified = verified;
+      putPromise = storage
+        .put(attempt.object_key, activeVerified.readable, {
           contentType: upload.declared_mime,
           onlyIfAbsent: true,
         })
         .catch(async (err) => {
-          await verified.abort(err);
+          await activeVerified.abort(err);
           throw err;
         });
 
-      const [storedMeta, inspect] = await Promise.all([putPromise, verified.done]);
+      const [storedMeta, inspect] = await Promise.all([putPromise, activeVerified.done]);
 
       if (storedMeta.size !== upload.expected_size_bytes) {
         throw new ValidationError(
@@ -446,11 +471,12 @@ export class FileUploadService {
       }
       return presentUpload(fenced.upload, fenced.attempt);
     } catch (error) {
-      await verified.abort(error);
+      if (verified) await verified.abort(error);
+      if (putPromise) await putPromise.catch(() => {});
       const isApp = error instanceof AppError;
-      if (!isApp) this.deps.quota.recordStorageDegraded();
-      const message = isApp ? error.message : "Failed to store uploaded content.";
-      const code = isApp ? (error.reason ?? error.code) : "STORAGE_WRITE_FAILED";
+      if (putStarted && !isApp) this.deps.quota.recordStorageDegraded();
+      const message = isApp ? error.message : putStarted ? "Failed to store uploaded content." : "Failed to initialize upload stream.";
+      const code = isApp ? (error.reason ?? error.code) : putStarted ? "STORAGE_WRITE_FAILED" : "FILES_UPLOAD_INVALID_STREAM";
 
       this.deps.db.transaction(() => {
         const ts = this.nowIso();
@@ -460,10 +486,12 @@ export class FileUploadService {
           ts,
           attempt.id,
         );
-        // Delta-accounted cleanup tombstone for any failed/uncertain attempt key (idempotent even if already cancelled).
-        this.deps.quota.enqueueCleanup(attempt.object_key, "failed_attempt", upload.expected_size_bytes);
+        // Only enqueue cleanup for physical objects that may actually exist (storage.put was started).
+        if (putStarted) {
+          this.deps.quota.enqueueCleanup(attempt.object_key, "failed_attempt", upload.expected_size_bytes);
+        }
 
-        // Keep upload session retryable on transient errors, or fail terminally on size mismatch / auth / disabled.
+        // Keep upload session retryable on transient/stream-init errors, or fail terminally on size mismatch / auth / disabled.
         const terminal =
           error instanceof AppError
           && (error.code === "UNAUTHORIZED" || error.reason === "FILES_UPLOAD_SIZE_MISMATCH" || error.reason === "FILES_DISABLED");
@@ -493,8 +521,11 @@ export class FileUploadService {
           }
         }
       });
-      this.deps.onCleanupScheduled?.();
+      if (putStarted) this.deps.onCleanupScheduled?.();
       if (isApp) throw error;
+      if (!putStarted) {
+        throw new ValidationError("Upload stream could not be initialized. Retry the upload.", undefined, "FILES_UPLOAD_INVALID_STREAM");
+      }
       throw new AppError("SERVICE_UNAVAILABLE", "Storage transfer failed. You can retry the upload.", undefined, undefined, "FILES_STORAGE_UNAVAILABLE");
     }
   }

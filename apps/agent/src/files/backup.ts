@@ -14,8 +14,8 @@ import type { FileRepository } from "../db/repositories/files";
 import type { FileJobRepository } from "../db/repositories/file-jobs";
 import type { ActivityLog } from "../services/usage";
 import type { FileQuotaService } from "./quota";
-import type { FileStorage } from "./storage";
-import { classifyFileFormat, createVerifiedUploadStream, normalizeMime, originalObjectKey, sniffMime } from "./security";
+import type { FileStorage, StoredObjectMeta } from "./storage";
+import { classifyFileFormat, createVerifiedUploadStream, normalizeMime, originalObjectKey, sniffMime, type StreamInspectResult } from "./security";
 
 export interface FileBackupImportSummary {
   folders_imported: number;
@@ -57,6 +57,7 @@ export interface FileBackupDeps {
   isEnabled: () => boolean;
   onCleanupScheduled?: () => void;
   onScheduleChanged?: () => void;
+  createUploadStream?: typeof createVerifiedUploadStream;
   nowMs?: () => number;
 }
 
@@ -701,9 +702,13 @@ export class FileBackupService {
     const storage = this.requireWritableStorage();
 
     // Early Content-Length check (authoritative check still runs on actual stream bytes).
-    if (opts.contentLengthHeader) {
-      const parsedLen = Number(opts.contentLengthHeader);
-      if (!Number.isInteger(parsedLen) || parsedLen < 0) {
+    if (opts.contentLengthHeader !== undefined && opts.contentLengthHeader !== null && opts.contentLengthHeader !== "") {
+      const trimmedLen = opts.contentLengthHeader.trim();
+      if (!/^\d+$/.test(trimmedLen)) {
+        throw new ValidationError("Invalid Content-Length header.", undefined, "FILES_UPLOAD_SIZE_MISMATCH");
+      }
+      const parsedLen = Number(trimmedLen);
+      if (!Number.isSafeInteger(parsedLen) || parsedLen < 0) {
         throw new ValidationError("Invalid Content-Length header.", undefined, "FILES_UPLOAD_SIZE_MISMATCH");
       }
       const preVer = this.deps.files.getVersionRow(versionId);
@@ -761,6 +766,14 @@ export class FileBackupService {
         throw new AppError("CONFLICT", "A restore transfer is already in progress for this version.", undefined, undefined, "FILES_UPLOAD_IN_PROGRESS");
       }
 
+      // Validate request-body preconditions BEFORE claiming a restore attempt or reserving quota.
+      if (!body || typeof body.getReader !== "function") {
+        throw new ValidationError("Restore body is required.", undefined, "FILES_UPLOAD_INVALID_STREAM");
+      }
+      if (body.locked) {
+        throw new ValidationError("Restore body stream is already locked.", undefined, "FILES_UPLOAD_INVALID_STREAM");
+      }
+
       // Enforce total storage quota, active transfer cap, daily upload volume, and daily Class A op budget atomically.
       this.deps.quota.reserveRestore(ver.size_bytes);
       this.deps.quota.recordOp("class_a", 1);
@@ -808,20 +821,30 @@ export class FileBackupService {
     const { ver, file, attempt } = claimed;
     this.deps.onScheduleChanged?.();
 
-    const verified = createVerifiedUploadStream(body, ver.size_bytes, FILE_LIMITS.maxOriginalBytes);
+    let verified: StreamInspectResult | null = null;
+    let putStarted = false;
+    let putPromise: Promise<StoredObjectMeta> | null = null;
 
     try {
-      const putPromise = storage
-        .put(attempt.object_key, verified.readable, {
+      verified = (this.deps.createUploadStream ?? createVerifiedUploadStream)(
+        body,
+        ver.size_bytes,
+        FILE_LIMITS.maxOriginalBytes,
+      );
+
+      putStarted = true;
+      const activeVerified = verified;
+      putPromise = storage
+        .put(attempt.object_key, activeVerified.readable, {
           contentType: ver.declared_mime,
           onlyIfAbsent: true,
         })
         .catch(async (err) => {
-          await verified.abort(err);
+          await activeVerified.abort(err);
           throw err;
         });
 
-      const [storedMeta, inspect] = await Promise.all([putPromise, verified.done]);
+      const [storedMeta, inspect] = await Promise.all([putPromise, activeVerified.done]);
 
       if (storedMeta.size !== ver.size_bytes) {
         throw new ValidationError(
@@ -837,6 +860,7 @@ export class FileBackupService {
         throw new ValidationError(
           "Imported file binary failed SHA-256 checksum verification.",
           { expected: ver.sha256, actual: inspect.sha256 },
+          "FILES_CHECKSUM_MISMATCH",
         );
       }
 
@@ -949,10 +973,11 @@ export class FileBackupService {
         size_bytes: commitOutcome.size,
       };
     } catch (error) {
-      await verified.abort(error);
+      if (verified) await verified.abort(error);
+      if (putPromise) await putPromise.catch(() => {});
       const isApp = error instanceof AppError;
-      if (!isApp) this.deps.quota.recordStorageDegraded();
-      const message = isApp ? error.message : "Failed to restore file binary.";
+      if (putStarted && !isApp) this.deps.quota.recordStorageDegraded();
+      const message = isApp ? error.message : putStarted ? "Failed to restore file binary." : "Failed to initialize restore stream.";
 
       this.deps.db.transaction(() => {
         const curAttempt = this.deps.db.one<RestoreAttemptRow>(`SELECT * FROM tal_file_restore_attempts WHERE id = ?`, attempt.id);
@@ -968,11 +993,16 @@ export class FileBackupService {
             this.deps.quota.releaseRestoreReservation(curAttempt.reserved_bytes);
           }
         }
-        // Durably schedule cleanup for every failed or uncertain physical restore object (never rely only on fire-and-forget delete).
-        this.deps.quota.enqueueCleanup(attempt.object_key, "failed_restore_attempt", ver.size_bytes);
+        // Only enqueue cleanup for physical objects that may actually exist (storage.put was started).
+        if (putStarted) {
+          this.deps.quota.enqueueCleanup(attempt.object_key, "failed_restore_attempt", ver.size_bytes);
+        }
       });
-      this.deps.onCleanupScheduled?.();
+      if (putStarted) this.deps.onCleanupScheduled?.();
       if (isApp) throw error;
+      if (!putStarted) {
+        throw new ValidationError("Restore stream could not be initialized. Retry this file.", undefined, "FILES_UPLOAD_INVALID_STREAM");
+      }
       throw new AppError("SERVICE_UNAVAILABLE", "Storage transfer failed during restore. Retry this file.", undefined, undefined, "FILES_STORAGE_UNAVAILABLE");
     }
   }

@@ -358,8 +358,11 @@ export function createVerifiedUploadStream(
   expectedBytes: number,
   maxBytes = FILE_LIMITS.maxOriginalBytes,
 ): StreamInspectResult {
-  if (!source) {
-    throw new ValidationError("Upload body is required.", undefined, "FILES_UPLOAD_SIZE_MISMATCH");
+  if (!source || typeof source.getReader !== "function") {
+    throw new ValidationError("Upload body is required.", undefined, "FILES_UPLOAD_INVALID_STREAM");
+  }
+  if (source.locked) {
+    throw new ValidationError("Upload body stream is already locked.", undefined, "FILES_UPLOAD_INVALID_STREAM");
   }
   if (!Number.isInteger(expectedBytes) || expectedBytes < 1) {
     throw new ValidationError("Empty files (0 bytes) are not supported.", { min_bytes: 1 }, "FILES_EMPTY_NOT_SUPPORTED");
@@ -372,13 +375,39 @@ export function createVerifiedUploadStream(
     .FixedLengthStream;
   const pipe = FixedStreamCtor ? new FixedStreamCtor(expectedBytes) : new TransformStream<Uint8Array, Uint8Array>();
   const writer = pipe.writable.getWriter();
-  const reader = source.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = source.getReader();
+  } catch (err) {
+    void writer.abort(err).catch(() => {});
+    try {
+      writer.releaseLock();
+    } catch {
+      /* ignore */
+    }
+    throw err;
+  }
+
   let aborted = false;
+  let abortReason: unknown = undefined;
 
   const abort = async (reason?: unknown): Promise<void> => {
-    aborted = true;
+    if (!aborted) {
+      aborted = true;
+      abortReason = reason;
+    }
     await reader.cancel(reason).catch(() => {});
     await writer.abort(reason).catch(() => {});
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+    try {
+      writer.releaseLock();
+    } catch {
+      /* ignore */
+    }
   };
 
   const done = (async () => {
@@ -389,7 +418,7 @@ export function createVerifiedUploadStream(
 
     try {
       for (;;) {
-        if (aborted) throw new Error("Upload stream aborted");
+        if (aborted) throw abortReason ?? new Error("Upload stream aborted");
         const { done: eof, value } = await reader.read();
         if (eof) break;
         if (!value || value.byteLength === 0) continue;
@@ -415,6 +444,8 @@ export function createVerifiedUploadStream(
         await writer.write(value);
       }
 
+      if (aborted) throw abortReason ?? new Error("Upload stream aborted");
+
       if (observedBytes !== expectedBytes) {
         const err = new ValidationError(
           `Uploaded stream ended early (${observedBytes} of ${expectedBytes} bytes).`,
@@ -432,9 +463,20 @@ export function createVerifiedUploadStream(
         prefix: prefixBuf.subarray(0, prefixLen),
       };
     } catch (error) {
-      await reader.cancel().catch(() => {});
+      await reader.cancel(error).catch(() => {});
       await writer.abort(error).catch(() => {});
       throw error;
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        /* ignore */
+      }
+      try {
+        writer.releaseLock();
+      } catch {
+        /* ignore */
+      }
     }
   })();
 
