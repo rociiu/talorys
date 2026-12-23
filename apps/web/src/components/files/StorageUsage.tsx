@@ -212,7 +212,6 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
   }
 
   const configured = !!cap.data?.configured;
-  const filesEnabled = settings?.files.enabled ?? cap.data?.enabled ?? true;
   const u = usage.data;
   const storagePct = u ? Math.min(100, Math.round((u.storage.total_managed_bytes / Math.max(1, u.storage.limit_bytes)) * 100)) : 0;
 
@@ -228,26 +227,11 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                 <span>{t("files.notConfiguredTitle")}</span>
               </div>
               <p className="text-xs leading-5 text-fg-muted">{t("files.notConfiguredSetupHint")}</p>
-              <CopyCode>npx create-talorys@latest enable files</CopyCode>
+              <CopyCode>npx create-talorys@latest update</CopyCode>
               <p className="text-xs leading-5 text-fg-subtle">{t("files.r2BillingDisclosure")}</p>
             </div>
           ) : (
             <>
-              <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium">{t("files.enableUploads")}</p>
-                  <p className="mt-0.5 text-xs leading-5 text-fg-subtle">{t("files.enableUploadsHint")}</p>
-                </div>
-                <div className="flex justify-end">
-                  <Switch
-                    checked={filesEnabled}
-                    disabled={updateFiles.isPending}
-                    onChange={(enabled) => updateFiles.mutate({ enabled })}
-                    label={t("files.enableUploads")}
-                  />
-                </div>
-              </div>
-
               <div className="flex items-center justify-between gap-3 px-5 py-4">
                 <div>
                   <p className="text-sm font-medium">{t("files.autoExtract")}</p>
@@ -255,7 +239,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                 </div>
                 <Switch
                   checked={settings?.files.autoExtract ?? false}
-                  disabled={!settings || !filesEnabled || updateFiles.isPending}
+                  disabled={!settings || updateFiles.isPending}
                   onChange={(autoExtract) => updateFiles.mutate({ autoExtract })}
                   label={t("files.autoExtract")}
                 />
@@ -397,8 +381,6 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                       <Button
                         size="sm"
                         loading={importing}
-                        disabled={!filesEnabled}
-                        title={!filesEnabled ? t("files.uploadsDisabledBanner") : undefined}
                         onClick={() => objectsInputRef.current?.click()}
                       >
                         {t("files.restoreBinaries")}

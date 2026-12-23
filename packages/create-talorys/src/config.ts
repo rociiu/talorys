@@ -54,7 +54,7 @@ export interface AgentConfigInput {
   main?: string;
   /** Emits TALORYS_SEMANTIC_DEFAULT "on" so the agent seeds semantic recall once on first boot. */
   semanticDefault?: boolean;
-  /** When set, emits the optional private R2 Standard binding `FILES` on the agent Worker only. */
+  /** Override the installation-specific bucket name when reusing an existing bucket. */
   filesBucketName?: string;
 }
 
@@ -71,9 +71,7 @@ export function generateAgentConfig(input: AgentConfigInput): Record<string, unk
     preview_urls: false,
     ai: { binding: "AI" },
     durable_objects: { bindings: [{ name: DO_BINDING, class_name: "TalorysAgent" }] },
-    ...(input.filesBucketName
-      ? { r2_buckets: [{ binding: FILES_R2_BINDING, bucket_name: input.filesBucketName }] }
-      : {}),
+    r2_buckets: [{ binding: FILES_R2_BINDING, bucket_name: input.filesBucketName ?? filesBucketName(input.installationId) }],
     migrations: DO_MIGRATIONS,
     vars: {
       TALORYS_INSTALLATION_ID: input.installationId,

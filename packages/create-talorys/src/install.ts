@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DEFAULT_MODEL } from "@talorys/shared/constants";
 import { CliError } from "./errors";
-import { COMPATIBILITY_DATE, detectTimezone, generateInstallationId, type ResourceNames, resourceNames } from "./config";
+import { COMPATIBILITY_DATE, detectTimezone, filesBucketName, generateInstallationId, type ResourceNames, resourceNames } from "./config";
 import { type Manifest, markStep, readManifest, writeManifest } from "./manifest";
 import { checkNodeVersion, detectGlobalClis } from "./requirements";
 import { assertSafeTarget, readTemplateInfo, scaffoldProject, templatesDir } from "./scaffold";
@@ -22,8 +22,6 @@ export interface InstallOptions {
   password?: string;
   /** `--semantic` / `--no-semantic`; unset asks interactively (default No). */
   semantic?: boolean;
-  /** `--files`: explicitly opt into optional R2-backed Files storage. Default false (no R2 provisioned). */
-  files?: boolean;
   /** `--accept-r2-billing`: explicit non-interactive acknowledgment of R2 subscription & overage caveats. */
   acceptR2Billing?: boolean;
   /** "install" accepts new or existing directories; "update" requires an existing installation. */
@@ -216,11 +214,22 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
   const needsEventKey = !existingSecrets.includes(EVENT_SECRET);
   const password = missingSecrets.includes(PASSWORD_SECRET) ? await askPassword(ui, opts.password) : null;
 
-  const updating = opts.mode === "update";
-  const requestFiles = Boolean(opts.files || (updating && opts.acceptR2Billing));
-  const filesEnabledRequested = Boolean(requestFiles || manifest?.files?.enabled);
-  const offerFiles = updating && !filesEnabledRequested && !manifest?.files_declined;
-  let includeFiles = false;
+  if (!manifest?.files?.acknowledged_at && !manifest?.files?.provisioned) {
+    ui.note(R2_BILLING_DISCLOSURE, "Cloudflare R2 disclosure");
+    if (opts.acceptR2Billing) {
+      ui.info("Cloudflare R2 subscription and overage disclosure acknowledged via --accept-r2-billing.");
+    } else if (opts.yes || !ui.interactive) {
+      throw new CliError(
+        "Enabling Files requires acknowledging the Cloudflare R2 subscription and overage disclosure.",
+        "Re-run interactively, or pass `--accept-r2-billing` to confirm non-interactively.",
+      );
+    } else {
+      const ok = await ui.confirm("I understand R2 requires a Cloudflare R2 subscription and may incur overage charges. Continue with deployment?", false);
+      if (!ok) {
+        throw new CliError("Files setup cancelled. No R2 bucket was created and nothing was changed.");
+      }
+    }
+  }
 
   if (!opts.yes && ui.interactive) {
     ui.note(
@@ -229,39 +238,14 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
         `Agent Worker   ${names.workerName} (private, no public URL)`,
         `Pages project  ${names.pagesProjectName}`,
         `AI             Cloudflare Workers AI (${DEFAULT_MODEL})`,
-        `Storage        SQLite-backed Durable Object${filesEnabledRequested ? ` + private R2 bucket (${manifest?.files?.bucket_name ?? `talorys-${names.installationId}-files`})` : ""}`,
+        `Storage        SQLite-backed Durable Object + private R2 bucket (${manifest?.files?.bucket_name ?? filesBucketName(names.installationId)})`,
         `Semantic recall  ${semanticDefault ? "on" : "off"}`,
-        ...(offerFiles ? [] : [`Files (R2)     ${filesEnabledRequested ? "enabled (requires separate Cloudflare R2 subscription; account-wide overages above included allowances may incur charges)" : "off (no R2 bucket provisioned)"}`]),
-        ...(filesEnabledRequested || offerFiles ? [] : [`Plan           Core Talorys runs on the Workers Free plan; no optional R2 storage is enabled`]),
       ].join("\n"),
       manifest ? "Update" : "Deployment plan",
     );
-    if (offerFiles && manifest) {
-      ui.note(R2_BILLING_DISCLOSURE, "Optional capability: private Files storage (Cloudflare R2)");
-      const choice = await ui.select("Confirm update?", [
-        { value: "skip", label: "Update without Files", hint: "Default — keep Files off (no R2 bucket created)" },
-        { value: "files", label: "Update with Files", hint: "Create a private R2 bucket (requires R2 subscription)" },
-        { value: "cancel", label: "Cancel" },
-      ]);
-      if (choice === "cancel") throw new CliError("Update cancelled. Nothing was changed.");
-      if (choice === "files") {
-        const acknowledged = await ui.confirm(
-          "I understand Cloudflare R2 requires an R2 subscription and account-wide usage above included allowances may incur charges. Enable Files during this update?",
-          false,
-        );
-        if (!acknowledged) {
-          throw new CliError("Update cancelled. No R2 bucket was created and nothing was changed.");
-        }
-        includeFiles = true;
-      } else {
-        includeFiles = false;
-        manifest.files_declined = true;
-      }
-    } else if (!(await ui.confirm(manifest ? "Confirm update?" : "Confirm deployment?"))) {
+    if (!(await ui.confirm(manifest ? "Confirm update?" : "Confirm deployment?"))) {
       throw new CliError("Deployment cancelled. Nothing was changed.");
     }
-  } else if (offerFiles) {
-    ui.info("Keeping Files off. To include R2 storage in an unattended update, pass --accept-r2-billing.");
   }
 
   const timezone = manifest?.timezone ?? detectTimezone();
@@ -297,9 +281,6 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
       manifest,
       wrangler,
       ui,
-      requestEnable: requestFiles || includeFiles,
-      acceptedDuringUpdate: includeFiles,
-      acceptR2Billing: opts.acceptR2Billing,
     });
     manifest = filesResult.manifest;
     const filesBucket = filesResult.bucketName;
@@ -390,9 +371,9 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
       "",
       "Owner: Single-user mode",
       "AI Provider: Cloudflare Workers AI",
-      `Storage: Cloudflare Durable Objects${manifest.files?.enabled ? ` + R2 (${manifest.files.bucket_name})` : ""}`,
+      `Storage: Cloudflare Durable Objects + R2 (${manifest.files!.bucket_name})`,
       "",
-      manifest.files?.enabled ? "Files: Enabled (private R2 Standard bucket)" : "Default mode: Free",
+      "Files: Enabled (private R2 Standard bucket)",
       "",
       `Project directory: ${dir}`,
     ].join("\n"),

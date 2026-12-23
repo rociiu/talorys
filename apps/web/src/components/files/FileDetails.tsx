@@ -170,7 +170,7 @@ export function FileDetails({
   const canExtract =
     file
     && file.state === "active"
-    && !!cap.data?.enabled
+    && !!cap.data?.configured
     && file.extract_mode !== "none"
     && (file.extract_mode === "native_text" || cap.data?.ai_conversion_available);
 
@@ -324,9 +324,7 @@ export function FileDetails({
                           ? (file.processing?.diagnostic ?? t("files.analysisRetryScheduled"))
                           : file.processing_status === "failed"
                             ? (file.processing?.diagnostic ?? t("files.analysisFailed"))
-                            : !cap.data?.enabled
-                              ? t("files.uploadsDisabledBanner")
-                              : t("files.analysisHint")}
+                            : t("files.analysisHint")}
                 </p>
                 {canExtract && (
                   <Button
@@ -356,7 +354,7 @@ export function FileDetails({
                   <History className="h-3.5 w-3.5" />
                   {t("files.versionsHeading", { count: file.version_count })}
                 </h3>
-                {!isTrash && cap.data?.enabled && (
+                {!isTrash && cap.data?.configured && (
                   <>
                     <input ref={replaceInputRef} type="file" className="hidden" onChange={(e) => handleReplaceFile(e.target.files)} />
                     <Button size="sm" variant="outline" onClick={() => replaceInputRef.current?.click()}>

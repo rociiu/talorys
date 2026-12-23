@@ -17,6 +17,7 @@ npx create-talorys@latest
 | Allocate collision-free names | `install.ts › allocateNames` |
 | Prompt for password (hidden, strength-checked) | `ui.ts`, `secrets.ts` |
 | Write manifest `talorys.json` (no secrets) | `manifest.ts` |
+| Verify or create the private R2 bucket | `capabilities/files.ts` |
 | Write Worker bundle, frontend, generated `wrangler.jsonc` files | `scaffold.ts`, `config.ts` |
 | Check the Workers AI model exists (no inference) | `wrangler ai models schema` |
 | Deploy the private Worker (creates the SQLite DO on first deploy) | `wrangler deploy` |
@@ -38,6 +39,7 @@ refers to it.
   "workers_dev": false,
   "preview_urls": false,
   "ai": { "binding": "AI" },
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "talorys-<id>-files" }],
   "durable_objects": { "bindings": [{ "name": "TalorysAgent", "class_name": "TalorysAgent" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TalorysAgent"] }],
   "vars": { "TALORYS_INSTALLATION_ID": "…", "TALORYS_DEPLOYED_VERSION": "…", "TALORYS_DEFAULT_TIMEZONE": "…", "TALORYS_AGENT_NAME": "…" }
@@ -66,6 +68,7 @@ npm run build -w @talorys/web
 cd apps/agent
 npx wrangler secret put OWNER_PASSWORD -c wrangler.standalone.jsonc
 npx wrangler secret put SESSION_SECRET -c wrangler.standalone.jsonc   # 32+ random characters
+npx wrangler r2 bucket create talorys-files  # first deployment only
 npx wrangler deploy -c wrangler.standalone.jsonc
 ```
 
@@ -75,9 +78,7 @@ to add the keys. To connect MCP servers that need a token, also set
 GitHub webhook sources with encrypted signing secrets, set `EVENT_CREDENTIAL_KEY`
 (see [Event Ingestion Pipeline](event-ingestion.md)). For web
 search, set `TAVILY_API_KEY` or `EXA_API_KEY`, or optionally `YDC_API_KEY` for
-You.com, which also works without a key (see [Web search](web-search.md)). To enable the optional
-private Files library, create a private R2 bucket and uncomment the `r2_buckets` (`FILES`) block
-in `wrangler.standalone.jsonc` (see [Files](files.md)).
+You.com, which also works without a key (see [Web search](web-search.md)). Use a dedicated private bucket matching the `FILES` binding in `wrangler.standalone.jsonc` (see [Files](files.md)).
 
 `OWNER_PASSWORD` is the plain password, for deploys that cannot hash it
 beforehand. It must pass the installer's strength check (10+ characters, mixed
@@ -179,14 +180,10 @@ device limit. Existing production keys should not be rotated for this test.
 and Durable Object class, appends (never edits) migrations, keeps secrets, and
 re-verifies. Schema migrations run transactionally inside the Durable Object.
 
-## Optional Files library (Cloudflare R2)
+## Files library (Cloudflare R2)
 
-Fresh installs skip R2 unless you pass `--files` (plus `--accept-r2-billing` with `--yes`). For
-existing installations, the interactive `npx create-talorys@latest update` prompt defaults to
-**Update without Files**. Selecting **Update with Files** displays the Cloudflare R2 subscription,
-included allowance, and account-wide overage disclosure and requires an explicit affirmative
-billing confirmation before provisioning. Use `update --yes --accept-r2-billing` to include Files
-in an unattended upgrade, or `npx create-talorys@latest enable files` later.
+Files is always enabled. New installs and upgrades without storage require an active Cloudflare R2 subscription and billing acknowledgment. For unattended setup, pass `--yes --accept-r2-billing`. Later updates reuse the existing bucket. If R2 setup or verification fails, deployment stops.
+
 Provisioning creates one private R2 Standard bucket bound only to the agent Worker (`FILES`),
 persists the bucket name before creation for crash-safe resume, refuses to adopt unexpected
 pre-existing buckets, preserves previously provisioned buckets and installation prefixes, and
@@ -197,8 +194,8 @@ See [docs/files.md](files.md).
 ## Permissions
 
 OAuth login (default) uses Wrangler's standard scopes. API tokens need Workers
-Scripts:Edit, Cloudflare Pages:Edit, Workers AI:Read and Account Settings:Read
-(plus `Account › Workers R2 Storage › Edit` when provisioning or updating Files).
+Scripts:Edit, Cloudflare Pages:Edit, Workers AI:Read, Account Settings:Read
+and `Account › Workers R2 Storage › Edit`.
 A Global API Key is never required.
 
 ## Publishing the npm package (maintainers)
@@ -214,7 +211,7 @@ cd packages/create-talorys && npm publish
 ## Real-account smoke test
 
 ```bash
-CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=… npm run test:smoke
+CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=… TALORYS_SMOKE_FILES=1 npm run test:smoke
 # add TALORYS_SMOKE_AI=1 to include one streamed Workers AI chat turn
-# add TALORYS_SMOKE_FILES=1 (and TALORYS_SMOKE_CLEANUP=1) to run the live Files & R2 suite
+# TALORYS_SMOKE_FILES=1 acknowledges possible R2 charges
 ```

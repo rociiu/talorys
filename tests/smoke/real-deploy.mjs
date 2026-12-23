@@ -3,13 +3,10 @@
 // Creates a disposable Talorys deployment with the locally built create-talorys CLI,
 // then exercises it over HTTPS: login, private API, task CRUD, and optionally:
 //   - TALORYS_SMOKE_AI=1    : runs Workers AI chat turns & PDF conversion (uses Neurons)
-//   - TALORYS_SMOKE_FILES=1 : enables optional R2 Files capability (requires Cloudflare R2
-//                             subscription & explicit opt-in), exercises upload, download,
-//                             byte-range, replacement, attachments, extraction, scoped chat,
-//                             trash/restore, purge, accounting, and complete backup/restore.
+// TALORYS_SMOKE_FILES=1 acknowledges R2 setup and possible charges.
 //
-// Required: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
-// Optional: TALORYS_SMOKE_AI=1, TALORYS_SMOKE_FILES=1, TALORYS_SMOKE_CLEANUP=1
+// Required: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, TALORYS_SMOKE_FILES=1
+// Optional: TALORYS_SMOKE_AI=1, TALORYS_SMOKE_CLEANUP=1
 //
 // Resources are uniquely named and cleanup instructions (or automatic cleanup when
 // TALORYS_SMOKE_CLEANUP=1) are always printed.
@@ -22,8 +19,8 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 
 const { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID } = process.env;
-if (!CLOUDFLARE_API_TOKEN || !CLOUDFLARE_ACCOUNT_ID) {
-  console.log("Skipping real-account smoke test: set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to run it.");
+if (process.env.TALORYS_SMOKE_FILES !== "1" || !CLOUDFLARE_API_TOKEN || !CLOUDFLARE_ACCOUNT_ID) {
+  console.log("Skipping real-account smoke test: set TALORYS_SMOKE_FILES=1 to acknowledge R2 charges and supply CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to run it.");
   process.exit(0);
 }
 
@@ -42,10 +39,8 @@ function runCli(args, label) {
   assert.equal(res.status, 0, `${label} failed`);
 }
 
-// 1. Fresh installation without Files (default Workers Free plan mode)
-runCli(["--yes", "--dir", installDir, "--account-id", CLOUDFLARE_ACCOUNT_ID, "--name", "Smoke"], "Fresh install without Files");
-let manifest = JSON.parse(readFileSync(join(installDir, "talorys.json"), "utf8"));
-assert.equal(manifest.files, undefined, "Fresh default install must not provision R2");
+runCli(["--yes", "--accept-r2-billing", "--dir", installDir, "--account-id", CLOUDFLARE_ACCOUNT_ID, "--name", "Smoke"], "Fresh install with Files");
+const manifest = JSON.parse(readFileSync(join(installDir, "talorys.json"), "utf8"));
 const base = manifest.public_url;
 console.log(`• Deployed at ${base}`);
 
@@ -82,22 +77,16 @@ const login = await call("/api/auth/login", { method: "POST", body: JSON.stringi
 assert.equal(login.status, 200, "login failed");
 assert.match(login.headers.get("set-cookie") ?? "", /__Host-talorys_session=.*HttpOnly.*SameSite=Strict/i);
 
-// Without R2 configured, capability reports configured: false and non-file APIs work normally.
 const capBefore = await (await call("/api/files/capability")).json();
-assert.equal(capBefore.configured, false, "Fresh install must report files.configured=false");
+assert.equal(capBefore.configured, true);
+assert.equal(capBefore.enabled, true);
 
 const created = await (await call("/api/tasks", { method: "POST", body: JSON.stringify({ title: "Smoke test task" }) })).json();
 assert.equal(created.task.title, "Smoke test task");
 assert.equal((await call(`/api/tasks/${created.task.id}`, { method: "DELETE" })).status, 200);
-console.log("✓ Auth, private API, non-Files default mode, and Durable Object storage work");
+console.log("✓ Auth, private API, Files, and Durable Object storage work");
 
-if (process.env.TALORYS_SMOKE_FILES === "1") {
-  // 2. Optional R2 provisioning via explicit consent (`enable files --accept-r2-billing`)
-  runCli(
-    ["enable", "files", "--yes", "--accept-r2-billing", "--dir", installDir, "--account-id", CLOUDFLARE_ACCOUNT_ID],
-    "Enable optional R2 Files capability",
-  );
-  manifest = JSON.parse(readFileSync(join(installDir, "talorys.json"), "utf8"));
+{
   assert.equal(manifest.files?.provisioned, true, "R2 bucket must be provisioned");
   const bucketName = manifest.files.bucket_name;
 

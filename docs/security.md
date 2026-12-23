@@ -296,9 +296,9 @@ Optional external webhook ingestion. Full details: [Event Ingestion Pipeline](ev
   index) and cannot be replayed; imported action runs may only attach to imported
   events (`is_imported = 1`) and use namespaced `import:` idempotency keys.
 
-## Files (optional R2 storage)
+## Files (R2 storage)
 
-Optional private file storage backed by Cloudflare R2 Standard. Full details: [Files](files.md).
+Private file storage backed by Cloudflare R2 Standard. Full details: [Files](files.md).
 
 - **Owner session only**: every `/api/files/*`, `/api/folders/*`, and `/api/{tasks,projects,notes}/:id/files*` route requires a valid owner cookie session plus CSRF (`x-talorys-request: 1`) and `Origin` checks. Personal access tokens (`tal_`) and external webhook sources are explicitly refused (`403`), including `POST /api/tasks` with `file_ids` and `POST /api/chat` with `attachments`. `GET /api/files/backup/manifest` is strictly read-only; creating export pins requires CSRF-protected `POST /api/files/backup/export`.
 - **Private bucket & prefix isolation**: the `FILES` binding lives only on the private agent Worker (never Pages), with no public bucket access or presigned URLs. All keys are server-generated UUID paths under `talorys/<installation_id>/` and validated before every storage call; reconciliation never deletes keys outside that prefix and never blindly adopts unknown objects.

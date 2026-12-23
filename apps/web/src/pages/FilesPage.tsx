@@ -198,7 +198,7 @@ export default function FilesPage() {
   function onDrop(e: DragEvent) {
     e.preventDefault();
     setDragging(false);
-    if (!cap.data?.enabled || !configured) return;
+    if (!configured) return;
     handleUploadList(e.dataTransfer.files);
   }
 
@@ -228,7 +228,7 @@ export default function FilesPage() {
             <h2 className="text-base font-semibold">{t("files.notConfiguredTitle")}</h2>
           </div>
           <p className="text-sm leading-6 text-fg-muted">{t("files.notConfiguredSetupHint")}</p>
-          <CopyCode>npx create-talorys@latest enable files</CopyCode>
+          <CopyCode>npx create-talorys@latest update</CopyCode>
           <p className="text-xs leading-5 text-fg-subtle">{t("files.r2BillingDisclosure")}</p>
           <div className="pt-1">
             <Link to="/settings?tab=Integrations" className="text-sm font-medium text-accent hover:underline">
@@ -256,10 +256,8 @@ export default function FilesPage() {
     <div
       className="mx-auto w-full max-w-5xl px-4 py-8 md:px-8"
       onDragOver={(e) => {
-        if (cap.data?.enabled) {
-          e.preventDefault();
-          setDragging(true);
-        }
+        e.preventDefault();
+        setDragging(true);
       }}
       onDragLeave={(e) => {
         if (e.currentTarget === e.target) setDragging(false);
@@ -285,7 +283,7 @@ export default function FilesPage() {
               </Button>
             )}
             <input ref={fileInputRef} type="file" multiple className="hidden" onChange={(e) => handleUploadList(e.target.files)} />
-            <Button size="sm" disabled={!cap.data?.enabled} onClick={() => fileInputRef.current?.click()}>
+            <Button size="sm" onClick={() => fileInputRef.current?.click()}>
               <Upload className="h-4 w-4" />
               {t("files.upload")}
             </Button>
@@ -298,14 +296,6 @@ export default function FilesPage() {
         <div role="alert" className="mb-4 flex items-center gap-2 rounded-xl border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span>{t("files.degradedBanner")}</span>
-        </div>
-      )}
-      {!cap.data?.enabled && (
-        <div role="status" className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-warning/30 bg-warning/10 px-4 py-3 text-xs text-fg">
-          <span>{t("files.uploadsDisabledBanner")}</span>
-          <Link to="/settings?tab=Integrations" className="font-medium text-accent hover:underline">
-            {t("files.openSettings")}
-          </Link>
         </div>
       )}
       {quotaNearLimit && (
@@ -470,7 +460,7 @@ export default function FilesPage() {
           icon={<HardDrive className="h-9 w-9" />}
           title={category === "trash" ? t("files.emptyTrashTitle") : debouncedQ ? t("files.emptySearchTitle") : t("files.emptyTitle")}
           action={
-            category === "all" && !debouncedQ && cap.data?.enabled ? (
+            category === "all" && !debouncedQ ? (
               <Button size="sm" onClick={() => fileInputRef.current?.click()}>
                 <Upload className="h-4 w-4" />
                 {t("files.uploadFirst")}

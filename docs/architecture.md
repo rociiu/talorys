@@ -7,6 +7,7 @@
 | Web app (React, Vite, Tailwind, TanStack Query, React Router) | `apps/web/src` | Cloudflare Pages (static) |
 | API proxy | `apps/web/functions/api/[[path]].ts` | Pages Function |
 | Agent Worker (Hono API + `TalorysAgent`) | `apps/agent/src` | Cloudflare Workers + Durable Objects |
+| Private file storage | `apps/agent/src/files` | Cloudflare R2 Standard via the Worker’s `FILES` binding |
 | Shared schemas, recurrence, crypto | `packages/shared` | Bundled into all of the above |
 | Installer | `packages/create-talorys` | The owner's machine (Node.js) |
 
@@ -311,7 +312,7 @@ confirming. A turn the owner stops withdraws any plan it proposed.
 `tal_login_attempts`, `tal_usage_daily`, `tal_model_usage_daily`,
 `tal_memory_reviews`, `tal_push_subscriptions`, `tal_event_sources`,
 `tal_events`, `tal_event_rules`, `tal_event_action_runs`, `tal_event_dedup`,
-`tal_event_daily_counts`, optional Files tables (`tal_file_revision_seq`,
+`tal_event_daily_counts`, Files tables (`tal_file_revision_seq`,
 `tal_folders`, `tal_files`, `tal_file_versions`, `tal_file_uploads`,
 `tal_file_upload_attempts`, `tal_file_jobs`, `tal_file_derivatives`,
 `tal_file_documents`, `tal_file_chunks`, `tal_file_chunks_fts`,
@@ -340,7 +341,7 @@ migration 19 adds `tal_chat_turn_uncertainty` for durable legacy retry protectio
 `tal_conversations.summary_upto_offset` for resumable Unicode-safe summary cursors,
 and `tal_mcp_servers.auth_generation` for OAuth authorization identity binding (conservatively
 invalidating unclaimed pre-migration pending MCP approvals);
-migration 20 adds the optional Files & Connected Workspace schema (folders, immutable file
+migration 20 adds the Files & Connected Workspace schema (folders, immutable file
 versions, durable 3-step upload sessions/attempts, background jobs/cleanup queue, bounded
 extracted document chunks + FTS5 index, usage/ops ledgers, export pins, and typed
 task/project/note/message file link tables) with export snapshot invalidation triggers;
@@ -354,13 +355,13 @@ Migration 22 adds `tal_file_restore_targets` to track the intended current versi
 workspace backup parts and binary uploads. The file revision prevents a late restore
 from replacing a newer local edit.
 
-## Optional Files & Storage (R2)
+## Files & Storage (R2)
 
 `apps/agent/src/files/` — see [files.md](files.md).
 
 - **Storage adapter (`files/storage.ts`)**: narrow `FileStorage` interface backed by
-  `R2FileStorage` (strictly scoped to `talorys/<installation_id>/`) when the optional `FILES`
-  R2 binding is present, or disabled cleanly when absent.
+  `R2FileStorage` (strictly scoped to `talorys/<installation_id>/`) when the `FILES`
+  R2 binding is present. If the binding is missing, Files stays visible and uploads return `503 FILES_NOT_CONFIGURED`.
 - **Quota ledger (`files/quota.ts`)**: exact, idempotent accounting upholding
   `total_managed_bytes = committed_bytes + reserved_bytes + derivative_bytes + cleanup_bytes`
   plus atomic file/version count reservations, delta-based cleanup queueing, single-release
@@ -422,8 +423,7 @@ from replacing a newer local edit.
 
 ## Free-tier choices
 
-Default installs provision no KV/D1/R2/Vectorize/Workflows — one Durable Object holds everything.
-Cloudflare R2 is strictly opt-in (`--files` / `enable files`) and carries its own Cloudflare R2
+A Durable Object holds workspace data and metadata. File contents live in a private bucket with a separate R2
 subscription and account-wide overage caveats (see [files.md](files.md)). Static
 assets are served without invoking Functions (Pages routes only `/api/*` to the
 function). Reminders and digests are deterministic. Chat context allocation

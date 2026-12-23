@@ -1,52 +1,28 @@
-# Talorys Files & Connected Workspace (Optional)
+# Talorys Files & Connected Workspace
 
-Talorys Files adds an optional, private personal file library backed by **Cloudflare R2 Standard** storage inside your own Cloudflare account.
+Talorys Files includes a private personal file library backed by **Cloudflare R2 Standard** storage inside your own Cloudflare account.
 
 Files are **independent workspace entities** — upload once and link across tasks, projects, notes, chat conversations, and AI task plans without duplicating binaries. Renaming or moving a file updates metadata only and never rewrites R2 objects. Deleting a task, note, project, or conversation removes only its link; the file stays safely in your library until you explicitly trash and permanently purge it.
 
 ---
 
-## Optional by Design & Cloudflare R2 Billing Disclosure
+## Cloudflare R2 Billing Disclosure
 
-Default Talorys installations remain unchanged: **no R2 bucket is created and no R2 subscription is required** unless you explicitly opt in. Without a `FILES` R2 binding, all other Talorys features work identically, Files stays out of primary navigation, and Settings → Integrations explains how to opt in.
+Files is always enabled. New installs and upgrades without storage require an active Cloudflare R2 subscription and billing acknowledgment. For unattended setup, pass `--yes --accept-r2-billing`. Later updates reuse the existing bucket. If R2 setup or verification fails, deployment stops.
 
 > **Important Cloudflare R2 disclosure:**
-> - **Workers Free plan vs. R2 subscription**: Talorys runs on the Cloudflare Workers Free plan, but Cloudflare R2 requires an **active R2 subscription** on your Cloudflare account, even when your usage stays within Cloudflare's included monthly allowances (10 GB-month storage, 1 million Class A operations, 10 million Class B operations for R2 Standard).
+> - **Workers Free plan vs. R2 subscription**: Talorys runs on the Cloudflare Workers Free plan, but Cloudflare R2 requires an **active R2 subscription** on your Cloudflare account, even when your usage stays within [Cloudflare’s included monthly allowances for R2 Standard](https://developers.cloudflare.com/r2/pricing/).
 > - **Account-wide allowances & overages**: Included allowances are **account-wide**, not per bucket or per Talorys installation. Usage exceeding Cloudflare's included allowances may incur Cloudflare charges. **Talorys' local storage cap does not guarantee a zero Cloudflare bill.**
 > - **Local estimates**: Storage and operation meters shown in Talorys are conservative local estimates — always check the Cloudflare R2 dashboard for authoritative account-level billing and quota usage.
 
 ---
 
-## Enabling Files & Upgrade Consent
+## Installation and upgrades
 
-### Fresh installation
-
-Fresh installations do **not** create an R2 bucket by default. Pass `--files` explicitly (and `--accept-r2-billing` when running non-interactively with `--yes`):
-
-```bash
-npx create-talorys@latest --files
-# Non-interactive:
-TALORYS_OWNER_PASSWORD=... npx create-talorys@latest --yes --files --accept-r2-billing --account-id <id>
-```
-
-### Existing installation upgrade
-
-Run the normal update from the directory containing `talorys.json`:
-
-```bash
-cd talorys
-npx create-talorys@latest update
-```
-
-- The default interactive upgrade selection is **Update without Files** so ordinary upgrades never provision R2 unintentionally.
-- Selecting **Update with Files** displays the Cloudflare R2 subscription and overage disclosure and requires an **explicit affirmative billing confirmation** (defaulting to **No**) before provisioning a bucket.
-- Previously provisioned R2 buckets, installation IDs, and object prefixes are preserved across updates. If a previously recorded bucket is missing, updates **fail closed** rather than silently creating an empty replacement or dropping a working `FILES` binding.
-- You can opt in later at any time with `npx create-talorys@latest enable files`.
-- If initial optional R2 provisioning is unavailable (for example, missing R2 subscription or permissions), interactive upgrades continue updating the application without Files and warn you so you can retry later.
-- For unattended upgrades, `update --yes` preserves the current storage configuration; pass `--accept-r2-billing` explicitly (`npx create-talorys@latest update --yes --accept-r2-billing`) to opt into Files.
+Run `npx create-talorys@latest` for a new installation or `npx create-talorys@latest update` in your installation directory to upgrade. Review the R2 disclosure before confirming. Declining cancels deployment.
 
 What the installer guarantees:
-1. Never runs delete commands against your R2 bucket or files (disabling Files in Settings never deletes your bucket).
+1. Never runs delete commands against your R2 bucket or files.
 2. Refuses to silently adopt an unrelated pre-existing bucket name.
 3. Persists the intended bucket name (`talorys-<installation-id>-files`) in `talorys.json` before requesting creation so interrupted provisioning can resume safely.
 4. Binds the single private R2 Standard bucket (`FILES`) **only** to the private agent Worker — never to Cloudflare Pages.
@@ -63,7 +39,7 @@ When using `CLOUDFLARE_API_TOKEN` to provision or update Files, add:
    ```bash
    npx wrangler r2 bucket create talorys-files
    ```
-2. Uncomment the `r2_buckets` block in `apps/agent/wrangler.standalone.jsonc` with `binding: "FILES"` and your bucket name, then redeploy the Worker.
+2. Check the `r2_buckets` block in `apps/agent/wrangler.standalone.jsonc` with `binding: "FILES"` and your bucket name, then redeploy the Worker.
 
 ---
 
@@ -181,24 +157,9 @@ Once a conversation consumes private document context or accesses file metadata 
 
 ---
 
-## Files-Disabled Behavior Matrix
+## Availability
 
-When an R2 bucket is configured (`FILES` binding present), the owner can toggle **Enable Files** off in **Settings → Integrations → Files & Storage**. Restrictions are enforced at the API, service, and AI tool execution levels (not just by hiding UI controls) so disabling Files never strands existing data or halts safety cleanup:
-
-| Operation | Files enabled | Files disabled |
-| --- | --- | --- |
-| Browse existing metadata & folders | Allowed | Allowed |
-| Download existing files | Allowed | Allowed |
-| Export existing files (complete backup) | Allowed | Allowed |
-| Upload new files | Allowed | Denied (`403 FILES_DISABLED`) |
-| Restore new binary content | Allowed | Denied (`403 FILES_DISABLED`) |
-| Replace existing file content | Allowed | Denied (`403 FILES_DISABLED`) |
-| Start document extraction | Allowed | Denied (`403 FILES_DISABLED`) |
-| New AI file-content / metadata retrieval | Allowed with scope | Denied |
-| Trash, restore from Trash, or permanently purge | Allowed | Allowed |
-| Background safety cleanup & reconciliation | Allowed | Allowed |
-
-Historical chat attachments, citations, and `doc_protected` privacy restrictions remain preserved while Files is disabled.
+Files stays visible in navigation. If the Worker lacks the `FILES` binding, the library shows setup instructions and uploads return `503 FILES_NOT_CONFIGURED`. Legacy disabled preferences are ignored. Automatic text extraction remains a separate setting under **Settings → Integrations → Files & Storage**.
 
 ---
 
@@ -269,7 +230,7 @@ In **Settings → Integrations → Files & Storage**:
 
 ### Real-account Cloudflare smoke test
 
-Real-account Cloudflare tests require explicit credentials and authorization (they never run silently in CI or unit tests). To run the end-to-end live Files smoke suite (covering fresh install without Files, optional R2 provisioning, upgrade preserving bucket, upload, byte-for-byte & byte-range download, replace, task/project links, native extraction, optional Workers AI conversion, scoped chat, trash/restore, purge, accounting, and backup/restore):
+Real-account Cloudflare tests require explicit credentials and authorization (they never run silently in CI or unit tests). To run the end-to-end live Files smoke suite (covering fresh install with R2 provisioning, upgrade preserving bucket, upload, byte-for-byte & byte-range download, replace, task/project links, native extraction, optional Workers AI conversion, scoped chat, trash/restore, purge, accounting, and backup/restore):
 
 ```bash
 CLOUDFLARE_API_TOKEN=... \

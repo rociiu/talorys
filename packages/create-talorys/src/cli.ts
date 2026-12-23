@@ -16,9 +16,7 @@ const HELP = `create-talorys — deploy Talorys, your personal AI agent, to your
 
 Usage
   npx create-talorys@latest [directory]     Install (or safely resume an interrupted install)
-  npx create-talorys@latest --files         Install with optional private R2-backed Files library
-  npx create-talorys@latest enable files    Enable optional Files library on an existing installation
-  npx create-talorys@latest update          Update in place (default: without enabling Files unless opted in)
+  npx create-talorys@latest update          Update in place with private R2 Files storage
   npx create-talorys@latest backup-files    Stream a complete verified Files backup to a local folder
   npx create-talorys@latest restore-files   Stream a local Files backup folder back to Talorys
   npx create-talorys@latest status          Show deployment status and health
@@ -33,8 +31,8 @@ Options
   --account-id <id>     Cloudflare account to use
   --name <name>         Agent name (default: Talorys)
   --semantic / --no-semantic  Turn semantic recall on or off without asking (default No; update keeps the last answer)
-  --files               Opt in to optional Cloudflare R2 Files library (requires R2 subscription)
-  --accept-r2-billing   Accept possible R2 charges and include Files on update
+  --files               Legacy flag (Files is always included)
+  --accept-r2-billing   Acknowledge possible R2 charges for unattended setup
   -y, --yes             Skip confirmation prompts
   -h, --help            Show this help
   -v, --version         Show version
@@ -135,7 +133,7 @@ async function doctor(dir: string, deps: Deps): Promise<number> {
         ui.error(problems.at(-1)!);
       }
     } else {
-      ui.info("Files (R2) not enabled — run `npx create-talorys@latest enable files` to opt in.");
+      problems.push("Files storage missing. Run `npx create-talorys@latest update` to configure R2.");
     }
   }
   if (manifest.public_url) {
@@ -207,7 +205,6 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
             accountId: values["account-id"],
             agentName: values.name,
             semantic,
-            files: values.files,
             acceptR2Billing: values["accept-r2-billing"],
             password,
             mode: command,
@@ -229,7 +226,6 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
             accountId: values["account-id"],
             agentName: values.name,
             semantic,
-            files: true,
             acceptR2Billing: values["accept-r2-billing"],
             password,
             mode: "update",

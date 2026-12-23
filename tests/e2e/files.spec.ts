@@ -14,18 +14,23 @@ const VERSION_ID = "22222222-2222-4222-8222-222222222222";
 const FOLDER_ID = "33333333-3333-4333-8333-333333333333";
 
 test.describe("Talorys Files & Connected Workspace", () => {
-  test("hides Files nav by default when R2 is not configured and shows calm setup guidance in /files and Settings", async ({ page }) => {
+  test("shows Files by default with local storage", async ({ page }) => {
     await login(page);
+    await page.getByRole("navigation", { name: "Main" }).first().getByRole("link", { name: "Files" }).click();
+    await expect(page.getByRole("heading", { name: "Files", exact: true })).toBeVisible();
+    await expect(page.getByText("Files storage is not enabled")).toHaveCount(0);
+  });
 
-    // Main sidebar hides Files when no R2 bucket is configured
-    const nav = page.getByRole("navigation", { name: "Main" }).first();
-    await expect(nav.getByRole("link", { name: "Files" })).toHaveCount(0);
+  test("keeps navigation and setup guidance available for missing storage", async ({ page }) => {
+    await page.route("**/api/files/capability", (route) => route.fulfill({ json: { configured: false, enabled: true, available: false } }));
+    await login(page);
+    await expect(page.getByRole("navigation", { name: "Main" }).first().getByRole("link", { name: "Files" })).toBeVisible();
 
-    // Direct navigation to /files shows opt-in setup guidance + R2 billing disclosure
+    // Direct navigation to /files shows setup guidance + R2 billing disclosure
     await page.goto("/files");
     await expect(page.getByRole("heading", { name: "Files", exact: true })).toBeVisible();
     await expect(page.getByText("Files storage is not enabled")).toBeVisible();
-    await expect(page.getByText(/npx create-talorys@latest enable files/)).toBeVisible();
+    await expect(page.getByText(/npx create-talorys@latest update/)).toBeVisible();
     await expect(page.getByText(/Cloudflare R2 requires its own subscription/i)).toBeVisible();
 
     // Settings -> Integrations shows Files & Storage setup card cleanly
@@ -287,6 +292,7 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await expect(page.getByRole("button", { name: "Check storage" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Export Files backup" })).toBeVisible();
 
+    await expect(page.getByRole("switch", { name: "Allow new uploads & processing" })).toHaveCount(0);
     const autoExtract = page.getByRole("switch", { name: "Automatically extract text from new uploads" });
     await expect(autoExtract).not.toBeChecked();
     await autoExtract.click();

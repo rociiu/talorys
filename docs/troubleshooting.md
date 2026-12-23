@@ -14,8 +14,8 @@ into a browser. In SSH or containers, set `CLOUDFLARE_API_TOKEN` instead.
 **"Multiple Cloudflare accounts are available."** Pass `--account-id <id>` in
 non-interactive mode.
 
-**"…lacks a required permission."** You need to be able to edit Workers and
-Pages in the chosen account (see [deployment.md](deployment.md#permissions)).
+**"…lacks a required permission."** You need to be able to edit Workers, Pages
+and R2 storage in the chosen account (see [deployment.md](deployment.md#permissions)).
 
 **"The deployment did not pass its health checks yet."** New `pages.dev` sites
 can take a few minutes to get DNS and certificates. Re-run the same command;
@@ -26,6 +26,14 @@ directory with `--dir`. The installer never overwrites unrelated folders.
 
 **"SQLite-backed Durable Objects are not available."** Check the account's
 Workers settings; SQLite Durable Objects are included on the Free plan.
+
+### Files and R2 setup
+
+**The installer stops at R2 setup.** Check that the selected account has an active R2 subscription and that your token has `Account › Workers R2 Storage › Edit`. Review the [R2 billing disclosure](files.md#cloudflare-r2-billing-disclosure). For unattended provisioning, pass `--yes --accept-r2-billing`. The flag acknowledges possible charges. It does not activate a subscription.
+
+**A previously configured bucket is missing.** Check the account and bucket name in `talorys.json` against the Cloudflare dashboard. The installer stops to protect your existing library. Restore access to the original bucket before retrying the update.
+
+**Files shows setup instructions.** Run `npx create-talorys@latest update` from your installation directory. For a standalone Worker, verify that the `FILES` binding points to your private bucket and redeploy. Then use **Settings → Integrations → Files & Storage → Check storage**.
 
 ## Using Talorys
 

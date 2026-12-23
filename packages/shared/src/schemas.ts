@@ -402,7 +402,7 @@ export const settingsSchema = z.object({
    * value (saved by a newer version, before a rollback) reads as off instead of failing validation.
    */
   webSearch: webSearchSettingsSchema.catch({ ...DEFAULT_WEB_SEARCH }),
-  /** Optional Files library preferences & local budget caps; never modified by untrusted backup imports. */
+  /** Files library preferences & local budget caps; never modified by untrusted backup imports. */
   files: fileSettingsSchema.catch({ ...DEFAULT_FILE_SETTINGS }),
 });
 export type Settings = z.infer<typeof settingsSchema>;

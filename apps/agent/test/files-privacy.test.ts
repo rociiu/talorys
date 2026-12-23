@@ -133,7 +133,7 @@ function resetState() {
   });
 }
 
-describe("P1: Durable conversation document privacy, Files-disabled matrix, and security boundaries", () => {
+describe("P1: Durable conversation document privacy, Files availability, and security boundaries", () => {
   let storage: MemoryFileStorage;
 
   beforeEach(async () => {
@@ -438,16 +438,23 @@ describe("P1: Durable conversation document privacy, Files-disabled matrix, and 
     expect(scheduledTools).not.toContain("web_search");
   });
 
-  it("enforces the consistent Files-disabled capability matrix across API, uploads, restore, extraction, chat, and cleanup", async () => {
+  it("keeps Files enabled across legacy settings and updates", async () => {
     const c = await loggedIn();
     const existing = await uploadFile(c, { name: "manual.md", content: "# Manual\nKeep working offline.", mimeType: "text/markdown" });
     await c.call(`/api/files/${existing.file.id}/process`, { method: "POST", body: {} });
     await inAgent((a) => a.services.files.jobs.processBatch());
 
-    // Disable Files in Settings while R2 binding stays configured.
+    await inAgent((a) => {
+      const settings = a.services.settings;
+      settings.setJson("app.settings", { ...settings.get(), files: { ...settings.get().files, enabled: false } });
+      expect(settings.get().files.enabled).toBe(true);
+    });
     expect((await c.call("/api/settings", { method: "PATCH", body: { files: { enabled: false } } })).status).toBe(200);
+    await inAgent((a) => {
+      expect(a.services.files.capability().enabled).toBe(true);
+      expect(fileTools(a.services.files).length).toBeGreaterThan(0);
+    });
 
-    // ALLOWED when Files disabled:
     expect((await c.call("/api/files")).status).toBe(200); // browse metadata
     expect((await c.call(`/api/files/${existing.file.id}`)).status).toBe(200);
     const dl = await c.call(`/api/files/${existing.file.id}/content`);
@@ -459,9 +466,8 @@ describe("P1: Durable conversation document privacy, Files-disabled matrix, and 
     expect((await c.call(`/api/files/backup/objects/${existing.version.id}?pin_id=${expManifest.pin_id}`)).status).toBe(200);
     expect((await c.call(`/api/files/backup/pins/${expManifest.pin_id}`, { method: "DELETE" })).status).toBe(200);
 
-    // Background safety cleanup remains ALLOWED when disabled:
     await inAgent(async (a) => {
-      const orphanKey = `talorys/priv-inst/originals/orphaned-while-disabled`;
+      const orphanKey = `talorys/priv-inst/originals/orphaned`;
       await storage.put(orphanKey, "stale");
       a.services.files.quota.enqueueCleanup(orphanKey, "test_orphan", 5);
       const res = await a.services.files.jobs.drainCleanupQueue();
@@ -469,43 +475,9 @@ describe("P1: Durable conversation document privacy, Files-disabled matrix, and 
       expect(await storage.head(orphanKey)).toBeNull();
     });
 
-    // DENIED when Files disabled:
-    const newUp = await c.call("/api/files/uploads", {
-      method: "POST",
-      body: { idempotency_key: uniq("dis"), name: "blocked.txt", size_bytes: 5 },
-    });
-    expect(newUp.status).toBe(403);
-    expect(((await newUp.json()) as { error: { reason?: string } }).error.reason).toBe("FILES_DISABLED");
+    await uploadFile(c, { name: "another.md", content: "# Another", mimeType: "text/markdown" });
+    expect((await c.call(`/api/files/${existing.file.id}/process`, { method: "POST", body: {} })).status).toBe(202);
 
-    const replaceUp = await c.call("/api/files/uploads", {
-      method: "POST",
-      body: {
-        idempotency_key: uniq("rep"),
-        name: "manual.md",
-        size_bytes: 5,
-        replace_file_id: existing.file.id,
-        expected_file_revision: existing.file.revision,
-      },
-    });
-    expect(replaceUp.status).toBe(403);
-
-    const extractRes = await c.call(`/api/files/${existing.file.id}/process`, { method: "POST", body: {} });
-    expect(extractRes.status).toBe(403);
-
-    // Chat attachment & AI file tools denied when Files disabled:
-    const chatRes = await c.call("/api/chat", {
-      method: "POST",
-      body: {
-        message: "Read this",
-        attachments: [{ file_id: existing.file.id, version_id: existing.version.id }],
-      },
-    });
-    expect(chatRes.status).toBe(403);
-    await inAgent((a) => {
-      expect(fileTools(a.services.files)).toEqual([]);
-    });
-
-    // Delete/trash/restore/purge stored data remains ALLOWED when disabled:
     const tr = await c.call(`/api/files/${existing.file.id}`, { method: "DELETE", body: { expected_revision: existing.file.revision } });
     expect(tr.status).toBe(200);
     const trRev = ((await tr.json()) as { file: { revision: number } }).file.revision;

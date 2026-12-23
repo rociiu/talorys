@@ -96,7 +96,7 @@ export function ChatPage() {
   const projectFilesQuery = useEntityFiles(
     "project",
     projectScopeId ?? null,
-    !!projectScopeId && !!fileCap.data?.configured && !!fileCap.data?.enabled,
+    !!projectScopeId && !!fileCap.data?.configured,
   );
   const activeProjectFileCount = (projectFilesQuery.data ?? []).filter((f) => !f.unavailable).length;
 
@@ -372,12 +372,12 @@ export function ChatPage() {
           onStop={stop}
           autoFocus={showEmpty}
           restoreRef={restoreDraft}
-          canAttach={!!fileCap.data?.configured && !!fileCap.data?.enabled}
+          canAttach={!!fileCap.data?.configured}
           selectedFiles={selectedFiles}
           onOpenPicker={() => setPickerOpen(true)}
           onRemoveFile={(fileId) => setSelectedFiles((prev) => prev.filter((f) => f.file_id !== fileId))}
           projectScope={
-            projectScopeId && fileCap.data?.enabled
+            projectScopeId && fileCap.data?.configured
               ? { id: projectScopeId, name: scopedProjectName ?? projectScopeId, fileCount: activeProjectFileCount }
               : null
           }

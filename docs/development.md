@@ -7,7 +7,7 @@ npm run dev
 
 | Process | Port | Purpose |
 | --- | --- | --- |
-| `wrangler dev --local` (apps/agent) | 8787 | Agent Worker + Durable Object (state in `.wrangler/state`) |
+| `wrangler dev --local` (apps/agent) | 8787 | Agent Worker + Durable Object + local R2 (state in `.wrangler/state`) |
 | `wrangler pages dev` (apps/web) | 8788 | Real Pages Function + `AGENT` service binding |
 | Vite | 5173 | UI with HMR; proxies `/api` to 8788 |
 
@@ -16,6 +16,8 @@ npm run dev
 session secret and a Web Push key pair (browsers allow push on `localhost`). Set `TALORYS_DEV_PASSWORD` before the first run to choose the
 password, or delete the file to regenerate. A file made before push existed gets a
 Web Push key pair added on the next run; nothing else in it changes.
+
+Wrangler emulates the `FILES` bucket locally. You can test uploads and downloads without a Cloudflare account. Run `npm run test:e2e -- files.spec.ts` for the desktop and mobile Files checks.
 
 ### Real Workers AI locally
 
@@ -32,7 +34,7 @@ npm run dev:remote-ai -w @talorys/agent   # instead of dev:agent
 | `npm test` | Shared, agent (inside workerd), Pages Function and installer tests |
 | `npm run test:e2e` | Playwright UI tests on an isolated local stack |
 | `npm run test:pack` | `npm pack` the installer and run it outside the monorepo |
-| `npm run test:smoke` | Optional real Cloudflare deployment test |
+| `npm run test:smoke` | [Real deployment test](deployment.md#real-account-smoke-test) requiring credentials and `TALORYS_SMOKE_FILES=1` to acknowledge possible R2 charges |
 | `npm run typecheck` | TypeScript across all workspaces |
 | `npm run lint` | Biome |
 
