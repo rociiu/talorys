@@ -242,6 +242,7 @@ export class FileJobsService {
     this.deps.jobs.expireExportPins(atIso);
     this.deps.uploads.expireStale(atIso);
     this.deps.getBackup?.()?.expireStaleRestoreAttempts(atIso);
+    this.deps.getBackup?.()?.expireStaleBackupSessions(atIso);
 
     const hasWork = this.hasRemainingWork();
     const configured = !!this.deps.getStorage();
@@ -272,6 +273,7 @@ export class FileJobsService {
     this.deps.jobs.expireExportPins(atIso);
     this.deps.uploads.expireStale(atIso);
     this.deps.getBackup?.()?.expireStaleRestoreAttempts(atIso);
+    this.deps.getBackup?.()?.expireStaleBackupSessions(atIso);
 
     const claimed = this.deps.jobs.claimDue(leaseOwner, { limit: opts.maxJobs ?? 4, atIso });
     let processedJobs = 0;

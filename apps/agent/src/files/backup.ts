@@ -1,11 +1,17 @@
 import { createHash } from "node:crypto";
 import {
+  BACKUP_MAX_BYTES,
+  FILE_BACKUP_EXPORT_MAX_LIFETIME_MS,
   FILE_BACKUP_FORMAT,
   FILE_BACKUP_VERSION,
   FILE_LIMITS,
   TALORYS_VERSION,
+  type FileBackupExportSessionInfo,
+  type FileBackupImportPendingPage,
+  type FileBackupImportSessionInfo,
   type FileBackupManifest,
   fileBackupManifestSchema,
+  utf8ByteLength,
 } from "@talorys/shared";
 import { type Database, newId } from "../db/database";
 import { AppError, NotFoundError, ValidationError } from "../api/errors";
@@ -16,6 +22,22 @@ import type { ActivityLog } from "../services/usage";
 import type { FileQuotaService } from "./quota";
 import type { FileStorage, StoredObjectMeta } from "./storage";
 import { classifyFileFormat, createVerifiedUploadStream, normalizeMime, originalObjectKey, sniffMime, type StreamInspectResult } from "./security";
+import {
+  cancelExportSession,
+  cancelImportSession,
+  commitImportSession,
+  estimateSingleManifestMinBytes,
+  expireStaleBackupSessionsInternal,
+  exportPart,
+  getImportSession,
+  listImportPending,
+  startExportSession,
+  startImportSession,
+  uploadImportPart,
+  type ExportPartResult,
+  type MultipartBackupContext,
+  type UploadImportPartResult,
+} from "./backup-multipart";
 
 export interface FileBackupImportSummary {
   folders_imported: number;
@@ -23,10 +45,16 @@ export interface FileBackupImportSummary {
   versions_reused: number;
   versions_awaiting_binary: number;
   awaiting_version_ids: string[];
+  awaiting_truncated?: boolean;
   unverified_version_ids: string[];
+  unverified_count?: number;
+  known_missing_version_ids?: string[];
+  known_missing_source_count?: number;
   links_imported: number;
   skipped_links: { link_id: string; reason: string }[];
+  skipped_links_count?: number;
   conflicts: { version_id: string; reason: string }[];
+  conflicts_count?: number;
 }
 
 export interface RestoreAttemptRow {
@@ -85,14 +113,105 @@ export class FileBackupService {
     return storage;
   }
 
+  private multipartCtx(): MultipartBackupContext {
+    return {
+      db: this.deps.db,
+      files: this.deps.files,
+      jobs: this.deps.jobs,
+      quota: this.deps.quota,
+      activity: this.deps.activity,
+      nowIso: () => this.nowIso(),
+      requireWritableStorage: () => {
+        this.requireWritableStorage();
+      },
+      expireStaleRestoreAttemptsInternal: (atIso) => this.expireStaleRestoreAttemptsInternal(atIso),
+      resolveRestoreTarget: (fileId) => this.resolveRestoreTarget(fileId),
+      onCleanupScheduled: this.deps.onCleanupScheduled,
+      onScheduleChanged: this.deps.onScheduleChanged,
+    };
+  }
+
+  // ---------- Multipart v2 Export & Resumable Staged Import ----------
+
+  startExportSession(opts: { pin?: boolean; metadataOnly?: boolean; partMaxBytes?: number } = {}): FileBackupExportSessionInfo {
+    return startExportSession(this.multipartCtx(), opts);
+  }
+
+  exportPart(snapshotId: string, cursor?: string | null): ExportPartResult {
+    return exportPart(this.multipartCtx(), snapshotId, cursor);
+  }
+
+  cancelExportSession(snapshotId: string): boolean {
+    return cancelExportSession(this.multipartCtx(), snapshotId);
+  }
+
+  renewExportPin(pinId: string): { pin_id: string; expires_at: string } {
+    const nextIso = this.deps.db.transaction(() =>
+      this.deps.jobs.renewExportPin(pinId, FILE_LIMITS.exportPinTtlMs, FILE_BACKUP_EXPORT_MAX_LIFETIME_MS),
+    );
+    if (!nextIso) {
+      throw new AppError(
+        "CONFLICT",
+        "Export snapshot pin expired or reached its maximum renewal lifetime.",
+        undefined,
+        undefined,
+        "FILES_EXPORT_PINNED",
+      );
+    }
+    this.deps.onScheduleChanged?.();
+    return { pin_id: pinId, expires_at: nextIso };
+  }
+
+  startImportSession(rawIndex: unknown): FileBackupImportSessionInfo {
+    return startImportSession(this.multipartCtx(), rawIndex);
+  }
+
+  getImportSession(sessionId: string): FileBackupImportSessionInfo & { summary?: FileBackupImportSummary } {
+    return getImportSession(this.multipartCtx(), sessionId);
+  }
+
+  uploadImportPart(sessionId: string, partIndex: number, rawBytes: Uint8Array): UploadImportPartResult {
+    return uploadImportPart(this.multipartCtx(), sessionId, partIndex, rawBytes);
+  }
+
+  commitImportSession(sessionId: string): { imported: FileBackupImportSummary; session_id: string } {
+    return commitImportSession(this.multipartCtx(), sessionId);
+  }
+
+  listImportPending(sessionId: string, opts: { cursor?: string; limit?: number } = {}): FileBackupImportPendingPage {
+    return listImportPending(this.multipartCtx(), sessionId, opts);
+  }
+
+  cancelImportSession(sessionId: string): boolean {
+    return cancelImportSession(this.multipartCtx(), sessionId);
+  }
+
+  expireStaleBackupSessions(atIso = this.nowIso()): number {
+    const count = this.deps.db.transaction(() => expireStaleBackupSessionsInternal(this.multipartCtx(), atIso));
+    if (count > 0) this.deps.onCleanupScheduled?.();
+    return count;
+  }
+
   /**
-   * Builds a consistent Files manifest.
+   * Builds a legacy v1 single-file Files manifest.
+   * Refuses to produce a single-file manifest exceeding `BACKUP_MAX_BYTES` so no valid generated
+   * backup can ever exceed the restore endpoint's body limit (directing callers to multipart export).
    * When `createPin` is false (e.g. GET /api/files/backup/manifest), performs ZERO SQLite writes.
-   * When `createPin` is true (POST /api/files/backup/export), atomically places bounded export pins
-   * on all ready versions so concurrent purges cannot remove them mid-export.
    */
   exportManifest(opts: { createPin?: boolean; metadataOnly?: boolean } = {}): FileBackupManifest {
     const build = (): FileBackupManifest => {
+      // Fast O(1) SQL lower-bound size guard BEFORE buffering full library rows in Worker memory.
+      const estimatedMinBytes = estimateSingleManifestMinBytes(this.deps.db);
+      if (estimatedMinBytes > BACKUP_MAX_BYTES) {
+        throw new AppError(
+          "PAYLOAD_TOO_LARGE",
+          "Files library manifest exceeds the single-file backup limit. Use multipart backup export instead.",
+          { max_bytes: BACKUP_MAX_BYTES, estimated_bytes: estimatedMinBytes },
+          undefined,
+          "FILES_BACKUP_TOO_LARGE",
+        );
+      }
+
       const snapshotId = newId();
       const exportedAt = this.nowIso();
 
@@ -174,20 +293,11 @@ export class FileBackupService {
         );
       }
 
-      let pinId: string | undefined;
-      if (opts.createPin && !opts.metadataOnly) {
-        this.deps.jobs.expireExportPins();
-        if (readyIds.length > 0) {
-          pinId = this.deps.jobs.createExportPins(snapshotId, readyIds, FILE_LIMITS.exportPinTtlMs);
-        }
-        this.deps.activity.record("file.backup_exported", `Exported files manifest (${files.length} files, ${versions.length} versions)`);
-      }
-
-      return {
+      const candidateManifest: FileBackupManifest = {
         format: FILE_BACKUP_FORMAT,
         version: FILE_BACKUP_VERSION,
         snapshot_id: snapshotId,
-        ...(pinId ? { pin_id: pinId } : {}),
+        ...(opts.createPin && !opts.metadataOnly && readyIds.length > 0 ? { pin_id: snapshotId } : {}),
         exported_at: exportedAt,
         app_version: TALORYS_VERSION,
         metadata_only: opts.metadataOnly ?? false,
@@ -198,6 +308,27 @@ export class FileBackupService {
         missing_versions: missingIds,
         unverified_versions: unverifiedIds,
       };
+
+      const serializedBytes = utf8ByteLength(JSON.stringify(candidateManifest));
+      if (serializedBytes > BACKUP_MAX_BYTES) {
+        throw new AppError(
+          "PAYLOAD_TOO_LARGE",
+          "Files library manifest exceeds the single-file backup limit. Use multipart backup export instead.",
+          { max_bytes: BACKUP_MAX_BYTES, actual_bytes: serializedBytes },
+          undefined,
+          "FILES_BACKUP_TOO_LARGE",
+        );
+      }
+
+      if (opts.createPin && !opts.metadataOnly) {
+        this.deps.jobs.expireExportPins();
+        if (readyIds.length > 0) {
+          this.deps.jobs.createExportPins(snapshotId, readyIds, FILE_LIMITS.exportPinTtlMs);
+        }
+        this.deps.activity.record("file.backup_exported", `Exported files manifest (${files.length} files, ${versions.length} versions)`);
+      }
+
+      return candidateManifest;
     };
 
     if (!opts.createPin) return build();
@@ -232,17 +363,29 @@ export class FileBackupService {
       throw new AppError("NOT_FOUND", "File version is unavailable for export.", undefined, undefined, "FILES_CONTENT_MISSING");
     }
     const file = this.deps.files.getRow(ver.file_id);
+    if (!file || file.state === "purging") {
+      throw new AppError("NOT_FOUND", "File version is unavailable for export.", undefined, undefined, "FILES_CONTENT_MISSING");
+    }
     this.deps.quota.recordOp("class_b", 1);
-    const obj = await storage.get(ver.object_key);
+    let obj: Awaited<ReturnType<FileStorage["get"]>>;
+    try {
+      obj = await storage.get(ver.object_key);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.deps.quota.recordStorageDegraded();
+      throw new AppError("SERVICE_UNAVAILABLE", "Storage is temporarily unreachable.", undefined, undefined, "FILES_STORAGE_UNAVAILABLE");
+    }
     if (!obj) {
+      this.deps.quota.markVersionMissing(ver.file_id, ver.id);
       throw new AppError("NOT_FOUND", "Original binary object is missing in storage.", undefined, undefined, "FILES_CONTENT_MISSING");
     }
+    this.deps.quota.recordStorageOk();
     return {
       body: obj.body,
       size: obj.size,
       mimeType: ver.detected_mime,
       sha256: ver.sha256,
-      filename: file?.name ?? `${ver.id}.bin`,
+      filename: file.name,
     };
   }
 
@@ -369,6 +512,7 @@ export class FileBackupService {
       let versionsReused = 0;
       const awaiting = new Set<string>();
       const unverified = new Set<string>();
+      const knownMissingSource = new Set<string>();
       let linksImported = 0;
       const skippedLinks: { link_id: string; reason: string }[] = [];
       const conflicts: { version_id: string; reason: string }[] = [];
@@ -494,6 +638,7 @@ export class FileBackupService {
           } else {
             awaiting.add(v.id);
             if (!v.sha256 && !existing.sha256) unverified.add(v.id);
+            if (v.state !== "ready") knownMissingSource.add(v.id);
           }
           continue;
         }
@@ -536,6 +681,7 @@ export class FileBackupService {
         );
         awaiting.add(v.id);
         if (!v.sha256) unverified.add(v.id);
+        if (v.state !== "ready") knownMissingSource.add(v.id);
       }
 
       // Resolve only same-file versions. Never promote a conflicting version or
@@ -652,9 +798,14 @@ export class FileBackupService {
         versions_awaiting_binary: awaiting.size,
         awaiting_version_ids: [...awaiting],
         unverified_version_ids: [...unverified],
+        unverified_count: unverified.size,
+        known_missing_version_ids: [...knownMissingSource],
+        known_missing_source_count: knownMissingSource.size,
         links_imported: linksImported,
         skipped_links: skippedLinks,
+        skipped_links_count: skippedLinks.length,
         conflicts,
+        conflicts_count: conflicts.length,
       };
     };
     return opts.inTransaction ? run() : this.deps.db.transaction(run);

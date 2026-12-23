@@ -294,7 +294,7 @@ export class FileUploadService {
       }
       if (upload.expires_at <= ts) {
         cleanupQueuedOnClaim = this.expireUploadRow(upload);
-        throw new AppError("CONFLICT", "This upload session has expired. Start a new upload.", undefined, undefined, "FILES_UPLOAD_EXPIRED");
+        return { expired: true as const };
       }
       if (upload.state === "receiving") {
         const cur = this.getAttempt(upload.current_attempt_id);
@@ -362,6 +362,9 @@ export class FileUploadService {
     });
 
     if (cleanupQueuedOnClaim) this.deps.onCleanupScheduled?.();
+    if ("expired" in claimed) {
+      throw new AppError("CONFLICT", "This upload session has expired. Start a new upload.", undefined, undefined, "FILES_UPLOAD_EXPIRED");
+    }
     if (claimed.alreadyDone) {
       return presentUpload(claimed.upload, claimed.attempt);
     }

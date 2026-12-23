@@ -1,5 +1,6 @@
 import {
   BACKUP_MAX_BYTES,
+  fileBackupExportSessionStartSchema,
   fileLinkCreateSchema,
   fileLinksQuerySchema,
   fileListQuerySchema,
@@ -17,7 +18,7 @@ import {
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../app";
-import { body, query, readSessionToken } from "../middleware";
+import { body, query, readLimitedBytes, readSessionToken } from "../middleware";
 import { AppError, NotFoundError, ValidationError } from "../errors";
 import { contentDispositionAttachment } from "../../files/security";
 
@@ -153,7 +154,7 @@ fileRoutes.get("/files/backup/manifest", (c) => {
   return c.json(manifest);
 });
 
-// State-changing CSRF-protected endpoint to start a pinned complete Files backup export.
+// State-changing CSRF-protected endpoint to start a pinned complete Files backup export (legacy v1 single manifest).
 fileRoutes.post("/files/backup/export", async (c) => {
   const input = await body(
     c,
@@ -168,6 +169,51 @@ fileRoutes.post("/files/backup/export", async (c) => {
     metadataOnly: input.metadata_only,
   });
   return c.json(manifest);
+});
+
+// Bounded cursor-based multipart export sessions (v2 format supporting maximum library sizes).
+fileRoutes.post("/files/backup/export/sessions", async (c) => {
+  const input = await body(c, fileBackupExportSessionStartSchema, 4096);
+  const session = c.env.agent.services.files.backup.startExportSession({
+    pin: input.pin,
+    metadataOnly: input.metadata_only,
+    partMaxBytes: input.part_max_bytes,
+  });
+  return c.json({ session }, 201);
+});
+
+fileRoutes.get("/files/backup/export/sessions/:snapshotId/part", (c) => {
+  const snapshotId = requireUuidParam(c.req.param("snapshotId"), "snapshot ID");
+  const cursor = c.req.query("cursor");
+  const out = c.env.agent.services.files.backup.exportPart(snapshotId, cursor);
+  return new Response(out.partJson, {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+      "x-backup-part-index": String(out.descriptor.part_index),
+      "x-backup-part-id": out.descriptor.part_id,
+      "x-backup-part-filename": out.descriptor.filename,
+      "x-backup-part-bytes": String(out.descriptor.byte_length),
+      "x-backup-part-sha256": out.descriptor.sha256,
+      "x-backup-records-sha256": out.descriptor.records_sha256,
+      "x-backup-done": out.done ? "true" : "false",
+      ...(out.nextCursor ? { "x-backup-next-cursor": out.nextCursor } : {}),
+    },
+  });
+});
+
+fileRoutes.delete("/files/backup/export/sessions/:snapshotId", (c) => {
+  const snapshotId = requireUuidParam(c.req.param("snapshotId"), "snapshot ID");
+  const cancelled = c.env.agent.services.files.backup.cancelExportSession(snapshotId);
+  return c.json({ cancelled });
+});
+
+fileRoutes.post("/files/backup/pins/:pinId/renew", (c) => {
+  const pinId = requireUuidParam(c.req.param("pinId"), "pin ID");
+  const renewed = c.env.agent.services.files.backup.renewExportPin(pinId);
+  return c.json(renewed);
 });
 
 fileRoutes.delete("/files/backup/pins/:pinId", (c) => {
@@ -199,6 +245,54 @@ fileRoutes.post("/files/backup/import/manifest", async (c) => {
   const raw = await body(c, z.unknown(), BACKUP_MAX_BYTES);
   const summary = c.env.agent.services.files.backup.importManifest(raw);
   return c.json({ imported: summary });
+});
+
+// Resumable staged multipart restore sessions (v2 format).
+fileRoutes.post("/files/backup/import/sessions", async (c) => {
+  const raw = await body(c, z.unknown(), BACKUP_MAX_BYTES);
+  const session = c.env.agent.services.files.backup.startImportSession(raw);
+  return c.json({ session }, session.resumed ? 200 : 201);
+});
+
+fileRoutes.get("/files/backup/import/sessions/:sessionId", (c) => {
+  const sessionId = requireUuidParam(c.req.param("sessionId"), "session ID");
+  const session = c.env.agent.services.files.backup.getImportSession(sessionId);
+  return c.json({ session });
+});
+
+fileRoutes.put("/files/backup/import/sessions/:sessionId/parts/:partIndex", async (c) => {
+  const sessionId = requireUuidParam(c.req.param("sessionId"), "session ID");
+  const rawPartIndex = c.req.param("partIndex");
+  if (!/^\d+$/.test(rawPartIndex)) throw new ValidationError("Invalid part index.");
+  const partIndex = Number(rawPartIndex);
+  const rawBytes = await readLimitedBytes(c.req.raw, BACKUP_MAX_BYTES);
+  const part = c.env.agent.services.files.backup.uploadImportPart(sessionId, partIndex, rawBytes);
+  return c.json({ part });
+});
+
+fileRoutes.post("/files/backup/import/sessions/:sessionId/commit", (c) => {
+  const sessionId = requireUuidParam(c.req.param("sessionId"), "session ID");
+  const result = c.env.agent.services.files.backup.commitImportSession(sessionId);
+  return c.json(result);
+});
+
+fileRoutes.get("/files/backup/import/sessions/:sessionId/pending", (c) => {
+  const sessionId = requireUuidParam(c.req.param("sessionId"), "session ID");
+  const q = query(
+    c,
+    z.object({
+      cursor: z.string().max(64).optional(),
+      limit: z.coerce.number().int().min(1).max(1000).optional().default(500),
+    }),
+  );
+  const page = c.env.agent.services.files.backup.listImportPending(sessionId, q);
+  return c.json(page);
+});
+
+fileRoutes.delete("/files/backup/import/sessions/:sessionId", (c) => {
+  const sessionId = requireUuidParam(c.req.param("sessionId"), "session ID");
+  const cancelled = c.env.agent.services.files.backup.cancelImportSession(sessionId);
+  return c.json({ cancelled });
 });
 
 fileRoutes.put("/files/backup/import/objects/:versionId", async (c) => {

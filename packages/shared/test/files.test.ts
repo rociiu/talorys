@@ -1,13 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
+  BACKUP_EXIT_CODES,
   DEFAULT_FILE_SETTINGS,
   FILE_BACKUP_FORMAT,
+  FILE_BACKUP_MULTIPART_VERSION,
+  FILE_BACKUP_PART_FORMAT,
   FILE_BACKUP_VERSION,
   FILE_LIMITS,
   chatAttachmentInputSchema,
   chatAttachmentsListSchema,
   chatRequestSchema,
+  evaluateBackupCompletion,
+  evaluateRestoreCompletion,
+  exitCodeForCompletion,
+  fileBackupIndexSchema,
   fileBackupManifestSchema,
+  fileBackupPartSchema,
   fileLinkCreateSchema,
   fileNameSchema,
   fileProcessRequestSchema,
@@ -21,6 +29,8 @@ import {
   proposedPlanInputSchema,
   settingsSchema,
   taskCreateSchema,
+  utf8ByteLength,
+  validateFileBackupIndexStructure,
 } from "../src";
 
 const UUID_1 = "11111111-1111-4111-8111-111111111111";
@@ -210,5 +220,128 @@ describe("shared Files schemas and contracts", () => {
     });
     expect(parsed.versions).toHaveLength(1);
     expect("object_key" in parsed.versions[0]!).toBe(false);
+  });
+
+  it("validates v2 multipart backup index/part schemas and UTF-8 byte lengths", () => {
+    expect(utf8ByteLength("abc")).toBe(3);
+    expect(utf8ByteLength("中文")).toBe(6);
+    expect(utf8ByteLength("🚀")).toBe(4);
+
+    const part = fileBackupPartSchema.parse({
+      format: FILE_BACKUP_PART_FORMAT,
+      version: FILE_BACKUP_MULTIPART_VERSION,
+      snapshot_id: "snap-mp-1",
+      part_index: 1,
+      part_id: "part-0001",
+      exported_at: "2026-12-22T10:00:00.000Z",
+      metadata_only: false,
+      records: { folders: [], files: [], versions: [], links: [] },
+      counts: { folders: 0, files: 0, versions: 0, links: 0 },
+      records_sha256: "b".repeat(64),
+    });
+    expect(part.part_index).toBe(1);
+
+    const idx = fileBackupIndexSchema.parse({
+      format: FILE_BACKUP_FORMAT,
+      version: FILE_BACKUP_MULTIPART_VERSION,
+      multipart: true,
+      snapshot_id: "snap-mp-1",
+      exported_at: "2026-12-22T10:00:00.000Z",
+      metadata_only: false,
+      part_max_bytes: 4096,
+      total_parts: 1,
+      totals: {
+        folders: 0,
+        files: 0,
+        versions: 0,
+        ready_versions: 0,
+        missing_versions: 0,
+        unverified_versions: 0,
+        links: 0,
+        total_binary_bytes: 0,
+      },
+      parts: [
+        {
+          part_index: 1,
+          part_id: "part-0001",
+          filename: "talorys-files-manifest-part-0001.json",
+          byte_length: 256,
+          sha256: "a".repeat(64),
+          records_sha256: "b".repeat(64),
+          counts: { folders: 0, files: 0, versions: 0, links: 0 },
+        },
+      ],
+      manifest_sha256: "c".repeat(64),
+    });
+    expect(validateFileBackupIndexStructure(idx)).toBeNull();
+    expect(validateFileBackupIndexStructure({ ...idx, total_parts: 2 })).toMatch(/total_parts/);
+  });
+
+  it("evaluates backup and restore completion statuses and exit codes consistently", () => {
+    const cleanBackup = evaluateBackupCompletion({
+      metadataPartsExported: 2,
+      metadataPartsTotal: 2,
+      exported: 3,
+      reused: 1,
+      knownMissingSource: 0,
+      unexpectedMissingR2: 0,
+      integrityMismatches: 0,
+      failedTransfers: 0,
+      unverified: 0,
+      cancelled: false,
+    });
+    expect(cleanBackup.status).toBe("complete");
+    expect(exitCodeForCompletion(cleanBackup.status)).toBe(BACKUP_EXIT_CODES.COMPLETE);
+
+    const partialKnownMissing = evaluateBackupCompletion({
+      metadataPartsExported: 1,
+      metadataPartsTotal: 1,
+      exported: 2,
+      reused: 0,
+      knownMissingSource: 1,
+      unexpectedMissingR2: 0,
+      integrityMismatches: 0,
+      failedTransfers: 0,
+      unverified: 0,
+      cancelled: false,
+    });
+    expect(partialKnownMissing.status).toBe("partial");
+    expect(exitCodeForCompletion(partialKnownMissing.status)).toBe(BACKUP_EXIT_CODES.PARTIAL);
+    expect(exitCodeForCompletion(partialKnownMissing.status, { allowPartial: true })).toBe(BACKUP_EXIT_CODES.COMPLETE);
+
+    const failedShaBackup = evaluateBackupCompletion({
+      metadataPartsExported: 1,
+      metadataPartsTotal: 1,
+      exported: 0,
+      reused: 0,
+      knownMissingSource: 0,
+      unexpectedMissingR2: 0,
+      integrityMismatches: 1,
+      failedTransfers: 0,
+      unverified: 0,
+      cancelled: false,
+    });
+    expect(failedShaBackup.status).toBe("failed");
+    expect(exitCodeForCompletion(failedShaBackup.status, { allowPartial: true })).toBe(BACKUP_EXIT_CODES.FAILED);
+
+    const partialRestoreConflict = evaluateRestoreCompletion({
+      metadataPartsUploaded: 2,
+      metadataPartsTotal: 2,
+      foldersImported: 0,
+      filesImported: 1,
+      linksImported: 0,
+      restored: 0,
+      reused: 1,
+      knownMissingSource: 0,
+      missingLocal: 0,
+      integrityMismatches: 0,
+      failedTransfers: 0,
+      conflicts: 1,
+      skippedLinks: 0,
+      unverified: 0,
+      cancelled: false,
+    });
+    expect(partialRestoreConflict.status).toBe("partial");
+    expect(exitCodeForCompletion(partialRestoreConflict.status)).toBe(BACKUP_EXIT_CODES.PARTIAL);
   });
 });

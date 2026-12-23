@@ -1136,6 +1136,142 @@ export const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    version: 23,
+    name: "bounded multipart files backup export and staged import sessions",
+    statements: [
+      // Dedicated monotonic epoch invalidated ONLY by Files catalog mutations so unrelated
+      // chat/task writes do not interrupt long-running Files metadata exports, while any
+      // concurrent file/folder/version/link change is detected atomically across export parts.
+      `CREATE TABLE IF NOT EXISTS tal_file_catalog_epoch (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        epoch INTEGER NOT NULL DEFAULT 1
+      )`,
+      `INSERT OR IGNORE INTO tal_file_catalog_epoch (id, epoch) VALUES (1, 1)`,
+      ...["folders", "files", "file_versions", "task_files", "project_files", "note_files", "message_files"].flatMap((table) =>
+        ["INSERT", "UPDATE", "DELETE"].map(
+          (op) => `CREATE TRIGGER IF NOT EXISTS tal_file_epoch_${table}_${op} AFTER ${op} ON tal_${table}
+            BEGIN UPDATE tal_file_catalog_epoch SET epoch = epoch + 1 WHERE id = 1; END`,
+        ),
+      ),
+
+      // Durable cursor-based multipart Files backup export sessions.
+      `CREATE TABLE IF NOT EXISTS tal_file_export_sessions (
+        snapshot_id TEXT PRIMARY KEY,
+        pin_id TEXT,
+        metadata_only INTEGER NOT NULL DEFAULT 0,
+        part_max_bytes INTEGER NOT NULL,
+        catalog_epoch INTEGER NOT NULL,
+        exported_at TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('active','completed','cancelled','expired','invalidated')),
+        totals_json TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_export_sessions_exp ON tal_file_export_sessions(status, expires_at)`,
+
+      // Durable resumable staged multipart Files backup import sessions.
+      `CREATE TABLE IF NOT EXISTS tal_file_import_sessions (
+        id TEXT PRIMARY KEY,
+        snapshot_id TEXT NOT NULL,
+        manifest_sha256 TEXT NOT NULL,
+        metadata_only INTEGER NOT NULL DEFAULT 0,
+        total_parts INTEGER NOT NULL CHECK (total_parts >= 1),
+        index_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('staging','committed','cancelled','expired','failed')),
+        summary_json TEXT,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_import_sessions_snap ON tal_file_import_sessions(snapshot_id, status)`,
+      `CREATE INDEX IF NOT EXISTS tal_file_import_sessions_exp ON tal_file_import_sessions(status, expires_at)`,
+
+      `CREATE TABLE IF NOT EXISTS tal_file_import_parts (
+        session_id TEXT NOT NULL REFERENCES tal_file_import_sessions(id) ON DELETE CASCADE,
+        part_index INTEGER NOT NULL CHECK (part_index >= 1),
+        part_id TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        records_sha256 TEXT NOT NULL,
+        byte_length INTEGER NOT NULL,
+        folder_count INTEGER NOT NULL DEFAULT 0,
+        file_count INTEGER NOT NULL DEFAULT 0,
+        version_count INTEGER NOT NULL DEFAULT 0,
+        link_count INTEGER NOT NULL DEFAULT 0,
+        uploaded_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, part_index)
+      )`,
+
+      // Isolated staging tables: incomplete or invalid multipart imports NEVER touch live catalog tables.
+      `CREATE TABLE IF NOT EXISTS tal_file_import_folders (
+        session_id TEXT NOT NULL REFERENCES tal_file_import_sessions(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        part_index INTEGER NOT NULL,
+        parent_id TEXT,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, id)
+      )`,
+
+      `CREATE TABLE IF NOT EXISTS tal_file_import_files (
+        session_id TEXT NOT NULL REFERENCES tal_file_import_sessions(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        part_index INTEGER NOT NULL,
+        folder_id TEXT,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        favorite INTEGER NOT NULL DEFAULT 0,
+        current_version_id TEXT,
+        state TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        trashed_at TEXT,
+        PRIMARY KEY (session_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_import_files_curver ON tal_file_import_files(session_id, current_version_id)`,
+
+      `CREATE TABLE IF NOT EXISTS tal_file_import_versions (
+        session_id TEXT NOT NULL REFERENCES tal_file_import_sessions(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        part_index INTEGER NOT NULL,
+        file_id TEXT NOT NULL,
+        version_number INTEGER NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        declared_mime TEXT NOT NULL,
+        detected_mime TEXT NOT NULL,
+        sha256 TEXT,
+        state TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, id),
+        UNIQUE (session_id, file_id, version_number)
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_import_versions_file ON tal_file_import_versions(session_id, file_id)`,
+
+      `CREATE TABLE IF NOT EXISTS tal_file_import_links (
+        session_id TEXT NOT NULL REFERENCES tal_file_import_sessions(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        part_index INTEGER NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        file_id TEXT NOT NULL,
+        version_id TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS tal_file_import_links_file ON tal_file_import_links(session_id, file_id)`,
+
+      // Paginated awaiting binary list retained after session commit so clients can stream 20,000+ versions in bounded pages.
+      `CREATE TABLE IF NOT EXISTS tal_file_import_pending (
+        session_id TEXT NOT NULL REFERENCES tal_file_import_sessions(id) ON DELETE CASCADE,
+        version_id TEXT NOT NULL,
+        unverified INTEGER NOT NULL DEFAULT 0,
+        source_missing INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (session_id, version_id)
+      )`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

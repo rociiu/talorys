@@ -13,3 +13,4 @@ export * from "./today";
 export * from "./events";
 export * from "./backupParts";
 export * from "./files";
+export * from "./filesBackup";

@@ -618,6 +618,52 @@ export interface FileUsageReport {
 
 // ---------- Backup manifest ----------
 
+export const fileBackupFolderSchema = z.object({
+  id: fileUuidSchema,
+  parent_id: fileUuidSchema.nullable(),
+  name: folderNameSchema,
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type FileBackupFolder = z.infer<typeof fileBackupFolderSchema>;
+
+export const fileBackupFileSchema = z.object({
+  id: fileUuidSchema,
+  folder_id: fileUuidSchema.nullable(),
+  name: fileNameSchema,
+  description: z.string().max(2000).default(""),
+  favorite: z.boolean().default(false),
+  current_version_id: fileUuidSchema.nullable(),
+  state: z.enum(["active", "trashed", "missing"]),
+  created_at: z.string(),
+  updated_at: z.string(),
+  trashed_at: z.string().nullable().default(null),
+});
+export type FileBackupFile = z.infer<typeof fileBackupFileSchema>;
+
+export const fileBackupVersionSchema = z.object({
+  id: fileUuidSchema,
+  file_id: fileUuidSchema,
+  version_number: z.number().int().min(1),
+  size_bytes: z.number().int().min(1).max(FILE_LIMITS.maxOriginalBytes),
+  declared_mime: z.string().max(150),
+  detected_mime: z.string().max(150),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/i).nullable(),
+  state: z.enum(["ready", "missing"]),
+  created_at: z.string(),
+});
+export type FileBackupVersion = z.infer<typeof fileBackupVersionSchema>;
+
+export const fileBackupLinkSchema = z.object({
+  id: fileUuidSchema,
+  entity_type: z.enum(FILE_ENTITY_TYPES),
+  entity_id: z.string().min(1).max(64),
+  file_id: fileUuidSchema,
+  version_id: fileUuidSchema.nullable(),
+  created_at: z.string(),
+});
+export type FileBackupLink = z.infer<typeof fileBackupLinkSchema>;
+
 export const fileBackupManifestSchema = z.object({
   format: z.literal(FILE_BACKUP_FORMAT),
   version: z.literal(FILE_BACKUP_VERSION),
@@ -627,60 +673,10 @@ export const fileBackupManifestSchema = z.object({
   app_version: z.string().optional(),
   /** True for metadata-only JSON backups; false when paired with binary objects. */
   metadata_only: z.boolean().default(false),
-  folders: z
-    .array(
-      z.object({
-        id: fileUuidSchema,
-        parent_id: fileUuidSchema.nullable(),
-        name: folderNameSchema,
-        created_at: z.string(),
-        updated_at: z.string(),
-      }),
-    )
-    .default([]),
-  files: z
-    .array(
-      z.object({
-        id: fileUuidSchema,
-        folder_id: fileUuidSchema.nullable(),
-        name: fileNameSchema,
-        description: z.string().max(2000).default(""),
-        favorite: z.boolean().default(false),
-        current_version_id: fileUuidSchema.nullable(),
-        state: z.enum(["active", "trashed", "missing"]),
-        created_at: z.string(),
-        updated_at: z.string(),
-        trashed_at: z.string().nullable().default(null),
-      }),
-    )
-    .default([]),
-  versions: z
-    .array(
-      z.object({
-        id: fileUuidSchema,
-        file_id: fileUuidSchema,
-        version_number: z.number().int().min(1),
-        size_bytes: z.number().int().min(1).max(FILE_LIMITS.maxOriginalBytes),
-        declared_mime: z.string().max(150),
-        detected_mime: z.string().max(150),
-        sha256: z.string().regex(/^[0-9a-f]{64}$/i).nullable(),
-        state: z.enum(["ready", "missing"]),
-        created_at: z.string(),
-      }),
-    )
-    .default([]),
-  links: z
-    .array(
-      z.object({
-        id: fileUuidSchema,
-        entity_type: z.enum(FILE_ENTITY_TYPES),
-        entity_id: z.string().min(1).max(64),
-        file_id: fileUuidSchema,
-        version_id: fileUuidSchema.nullable(),
-        created_at: z.string(),
-      }),
-    )
-    .default([]),
+  folders: z.array(fileBackupFolderSchema).default([]),
+  files: z.array(fileBackupFileSchema).default([]),
+  versions: z.array(fileBackupVersionSchema).default([]),
+  links: z.array(fileBackupLinkSchema).default([]),
   missing_versions: z.array(fileUuidSchema).default([]),
   /** Versions lacking a SHA-256 checksum (e.g. legacy manifests); never reported as cryptographically verified. */
   unverified_versions: z.array(fileUuidSchema).default([]),

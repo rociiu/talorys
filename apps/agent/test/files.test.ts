@@ -184,12 +184,12 @@ describe("Files storage adapter & migration checks", () => {
     expect(await storage.head(validKey)).toBeNull();
   });
 
-  it("includes migrations 20-22 and upgrades cleanly while preserving existing tables", async () => {
-    expect(MIGRATIONS.at(-1)?.version).toBe(22);
+  it("includes migrations 20-23 and upgrades cleanly while preserving existing tables", async () => {
+    expect(MIGRATIONS.at(-1)?.version).toBe(23);
     await inAgent((a) => {
       const db = a.services.db as Database;
       // Re-running migrate is idempotent
-      expect(migrate(db)).toBe(22);
+      expect(migrate(db)).toBe(23);
       const tables = db
         .all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'tal_file%' OR name LIKE 'tal_%_files'`)
         .map((r) => r.name);
@@ -198,6 +198,10 @@ describe("Files storage adapter & migration checks", () => {
       expect(tables).toContain("tal_file_uploads");
       expect(tables).toContain("tal_file_restore_attempts");
       expect(tables).toContain("tal_file_restore_targets");
+      expect(tables).toContain("tal_file_export_sessions");
+      expect(tables).toContain("tal_file_import_sessions");
+      expect(tables).toContain("tal_file_import_parts");
+      expect(tables).toContain("tal_file_import_pending");
       expect(tables).toContain("tal_file_chunks_fts");
       expect(tables).toContain("tal_task_files");
       expect(tables).toContain("tal_project_files");

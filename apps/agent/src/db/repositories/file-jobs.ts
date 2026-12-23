@@ -419,7 +419,18 @@ export class FileJobRepository {
     return row?.next_at ?? null;
   }
 
-  /** Minimum non-periodic background deadline across all file queues, leases, reservations, restores, and pins. */
+  /** Earliest expiration among active export sessions and staged/committed import sessions. */
+  nextBackupSessionExpiryAt(): string | null {
+    const expRow = this.db.one<{ next_at: string | null }>(
+      `SELECT min(expires_at) AS next_at FROM tal_file_export_sessions WHERE status = 'active'`,
+    );
+    const impRow = this.db.one<{ next_at: string | null }>(
+      `SELECT min(expires_at) AS next_at FROM tal_file_import_sessions WHERE status IN ('staging','committed')`,
+    );
+    return earliestIso([expRow?.next_at ?? null, impRow?.next_at ?? null]);
+  }
+
+  /** Minimum non-periodic background deadline across all file queues, leases, reservations, restores, pins, and backup sessions. */
   nextWorkDeadline(): string | null {
     return earliestIso([
       this.nextDueAt(),
@@ -428,6 +439,7 @@ export class FileJobRepository {
       this.nextUploadExpiryAt(),
       this.nextRestoreExpiryAt(),
       this.nextExportPinExpiryAt(),
+      this.nextBackupSessionExpiryAt(),
     ]);
   }
 
@@ -546,7 +558,7 @@ export class FileJobRepository {
       for (const vid of versionIds) {
         this.db.run(
           `INSERT INTO tal_file_export_pins (id, snapshot_id, version_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
-          newId(),
+          `${snapshotId}:${vid}`,
           snapshotId,
           vid,
           expiresAt,
@@ -557,8 +569,74 @@ export class FileJobRepository {
     return snapshotId;
   }
 
+  /**
+   * Bulk-pins all currently ready versions in a single SQLite statement without loading version IDs
+   * into Worker memory (supports up to 20,000+ versions with only 4 SQLite bindings).
+   */
+  createExportPinsForAllReady(snapshotId: string, ttlMs: number): number {
+    const ts = this.nowIso();
+    const expiresAt = new Date(Date.parse(ts) + ttlMs).toISOString();
+    return this.db.run(
+      `INSERT INTO tal_file_export_pins (id, snapshot_id, version_id, expires_at, created_at)
+       SELECT ? || ':' || v.id, ?, v.id, ?, ?
+       FROM tal_file_versions v
+       JOIN tal_files f ON f.id = v.file_id
+       WHERE f.state IN ('active','trashed','missing') AND v.state = 'ready'`,
+      snapshotId,
+      snapshotId,
+      expiresAt,
+      ts,
+    ).changes;
+  }
+
+  /**
+   * Extends an active, unexpired export pin (and any matching export session) up to `maxLifetimeMs`
+   * from original creation. Never resurrects an already-expired pin.
+   */
+  renewExportPin(snapshotId: string, ttlMs: number, maxLifetimeMs: number): string | null {
+    const ts = this.nowIso();
+    const nowTime = Date.parse(ts);
+    const active = this.db.one<{ created_at: string }>(
+      `SELECT min(created_at) AS created_at FROM tal_file_export_pins WHERE snapshot_id = ? AND expires_at > ?`,
+      snapshotId,
+      ts,
+    );
+    const session = this.db.one<{ created_at: string }>(
+      `SELECT created_at FROM tal_file_export_sessions WHERE snapshot_id = ? AND status = 'active' AND expires_at > ?`,
+      snapshotId,
+      ts,
+    );
+    const originIso = active?.created_at ?? session?.created_at ?? null;
+    if (!originIso) return null;
+    const hardDeadline = Date.parse(originIso) + maxLifetimeMs;
+    const nextMs = Math.min(nowTime + ttlMs, hardDeadline);
+    if (nextMs <= nowTime) return null;
+    const nextIso = new Date(nextMs).toISOString();
+    this.db.run(
+      `UPDATE tal_file_export_pins SET expires_at = ? WHERE snapshot_id = ? AND expires_at > ?`,
+      nextIso,
+      snapshotId,
+      ts,
+    );
+    this.db.run(
+      `UPDATE tal_file_export_sessions SET expires_at = ?, updated_at = ? WHERE snapshot_id = ? AND status = 'active' AND expires_at > ?`,
+      nextIso,
+      ts,
+      snapshotId,
+      ts,
+    );
+    return nextIso;
+  }
+
   releaseExportPin(snapshotId: string): number {
-    return this.db.run(`DELETE FROM tal_file_export_pins WHERE snapshot_id = ?`, snapshotId).changes;
+    const ts = this.nowIso();
+    const released = this.db.run(`DELETE FROM tal_file_export_pins WHERE snapshot_id = ?`, snapshotId).changes;
+    this.db.run(
+      `UPDATE tal_file_export_sessions SET status = 'completed', updated_at = ? WHERE snapshot_id = ? AND status = 'active'`,
+      ts,
+      snapshotId,
+    );
+    return released;
   }
 
   expireExportPins(atIso = this.nowIso()): number {
