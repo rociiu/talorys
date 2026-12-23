@@ -516,6 +516,24 @@ test.describe("PR #142 UI/UX regressions", () => {
 
     const drawer = page.getByRole("dialog", { name: "More" });
     await expect(drawer).toBeVisible();
+
+    // Bottom sheet must span full viewport width and sit flush at the bottom on narrow and wide mobile viewports.
+    const assertBottomSheetPosition = async () => {
+      const vp = page.viewportSize()!;
+      const box = await drawer.boundingBox();
+      expect(box).not.toBeNull();
+      expect(Math.abs(box!.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box!.width - vp.width)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box!.y + box!.height - vp.height)).toBeLessThanOrEqual(1);
+    };
+    await assertBottomSheetPosition();
+
+    // Also verify wide mobile / small tablet (< 768px, e.g. 634x524) where max-w-lg previously left side gaps.
+    const origViewport = page.viewportSize()!;
+    await page.setViewportSize({ width: 634, height: 524 });
+    await assertBottomSheetPosition();
+    await page.setViewportSize(origViewport);
+
     for (const label of ["Projects", "Memory", "Automations", "Events", "Settings"]) {
       await expect(drawer.getByRole("link", { name: label })).toBeVisible();
     }

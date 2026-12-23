@@ -284,10 +284,10 @@ export function Drawer({
   }, [open]);
   const position =
     side === "right"
-      ? "ml-auto mr-0 my-0 h-dvh max-h-dvh w-full max-w-md rounded-none border-l sm:rounded-l-2xl"
+      ? "fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-dvh w-full max-w-md rounded-none border-l sm:rounded-l-2xl"
       : side === "left"
-        ? "mr-auto ml-0 my-0 h-dvh max-h-dvh w-[86vw] max-w-sm rounded-none border-r sm:rounded-r-2xl"
-        : "mt-auto mb-0 mx-auto max-h-[85dvh] w-full max-w-lg rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)]";
+        ? "fixed inset-y-0 left-0 right-auto m-0 h-dvh max-h-dvh w-[86vw] max-w-sm rounded-none border-r sm:rounded-r-2xl"
+        : "fixed inset-x-0 bottom-0 top-auto m-0 max-h-[85dvh] w-full max-w-none rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)]";
   const anim = side === "right" ? "animate-slide-in-right" : side === "left" ? "animate-slide-in-left" : "animate-slide-up";
   return (
     <dialog
