@@ -231,21 +231,32 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
         `AI             Cloudflare Workers AI (${DEFAULT_MODEL})`,
         `Storage        SQLite-backed Durable Object${filesEnabledRequested ? ` + private R2 bucket (${manifest?.files?.bucket_name ?? `talorys-${names.installationId}-files`})` : ""}`,
         `Semantic recall  ${semanticDefault ? "on" : "off"}`,
-        ...(offerFiles ? [] : [`Files (R2)     ${filesEnabledRequested ? "enabled (requires Cloudflare R2 subscription; overages above included allowances may incur charges)" : "off (no R2 bucket provisioned)"}`]),
-        ...(filesEnabledRequested || offerFiles ? [] : [`Plan           Works on the Workers Free plan; no paid services are enabled`]),
+        ...(offerFiles ? [] : [`Files (R2)     ${filesEnabledRequested ? "enabled (requires separate Cloudflare R2 subscription; account-wide overages above included allowances may incur charges)" : "off (no R2 bucket provisioned)"}`]),
+        ...(filesEnabledRequested || offerFiles ? [] : [`Plan           Core Talorys runs on the Workers Free plan; no optional R2 storage is enabled`]),
       ].join("\n"),
       manifest ? "Update" : "Deployment plan",
     );
     if (offerFiles && manifest) {
-      ui.note(R2_BILLING_DISCLOSURE, "New in this update: private Files storage");
+      ui.note(R2_BILLING_DISCLOSURE, "Optional capability: private Files storage (Cloudflare R2)");
       const choice = await ui.select("Confirm update?", [
-        { value: "files", label: "Update with Files", hint: "Create a private R2 bucket and accept possible overage charges" },
-        { value: "skip", label: "Update without Files", hint: "Keep Files off on future updates" },
+        { value: "skip", label: "Update without Files", hint: "Default — keep Files off (no R2 bucket created)" },
+        { value: "files", label: "Update with Files", hint: "Create a private R2 bucket (requires R2 subscription)" },
         { value: "cancel", label: "Cancel" },
       ]);
       if (choice === "cancel") throw new CliError("Update cancelled. Nothing was changed.");
-      includeFiles = choice === "files";
-      if (!includeFiles) manifest.files_declined = true;
+      if (choice === "files") {
+        const acknowledged = await ui.confirm(
+          "I understand Cloudflare R2 requires an R2 subscription and account-wide usage above included allowances may incur charges. Enable Files during this update?",
+          false,
+        );
+        if (!acknowledged) {
+          throw new CliError("Update cancelled. No R2 bucket was created and nothing was changed.");
+        }
+        includeFiles = true;
+      } else {
+        includeFiles = false;
+        manifest.files_declined = true;
+      }
     } else if (!(await ui.confirm(manifest ? "Confirm update?" : "Confirm deployment?"))) {
       throw new CliError("Deployment cancelled. Nothing was changed.");
     }

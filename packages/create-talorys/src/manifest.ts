@@ -57,7 +57,14 @@ export function readManifest(dir: string): Manifest | null {
       throw new CliError(`${path} is missing "${key}".`, "Restore the file, or move it away to start a fresh installation.");
     }
   }
-  return { ...data, steps: Array.isArray(data.steps) ? data.steps : [] };
+  return {
+    ...data,
+    agent_name: typeof data.agent_name === "string" && data.agent_name.trim() ? data.agent_name : "Talorys",
+    timezone: typeof data.timezone === "string" && data.timezone.trim() ? data.timezone : "UTC",
+    public_url: typeof data.public_url === "string" ? data.public_url : null,
+    deployment_version: typeof data.deployment_version === "string" ? data.deployment_version : null,
+    steps: Array.isArray(data.steps) ? data.steps : [],
+  };
 }
 
 /** Atomic write (temp file + rename) so an interrupted run never leaves a corrupt manifest. */

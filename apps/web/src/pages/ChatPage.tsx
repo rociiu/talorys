@@ -22,6 +22,7 @@ import {
   Paperclip,
   Plus,
   RotateCcw,
+  Shield,
   Sparkles,
   Square,
   X,
@@ -36,7 +37,7 @@ import { Logo } from "../components/Logo";
 import { FilePicker, type PickedFileRef } from "../components/files/FilePicker";
 import { ProcessingBadge } from "../components/files/FileIcon";
 import { keys, taskDataKeys, useConversation, useConversations, useProjects, useSettings, useTimezone } from "../hooks/queries";
-import { useFileCapability } from "../hooks/files";
+import { useEntityFiles, useFileCapability } from "../hooks/files";
 import { usePageTitle } from "../hooks/pageTitle";
 import { api, streamChat } from "../lib/api";
 import { notifyChatFailure, notifyChatTurn } from "../lib/chatAlerts";
@@ -92,6 +93,12 @@ export function ChatPage() {
   const [announcement, setAnnouncement] = useState("");
   const projectScopeId = searchParams.get("project") || undefined;
   const scopedProjectName = projectsQuery.data?.find((p) => p.id === projectScopeId)?.name;
+  const projectFilesQuery = useEntityFiles(
+    "project",
+    projectScopeId ?? null,
+    !!projectScopeId && !!fileCap.data?.configured && !!fileCap.data?.enabled,
+  );
+  const activeProjectFileCount = (projectFilesQuery.data ?? []).filter((f) => !f.unavailable).length;
 
   const messages = conversation.data?.messages ?? [];
   const streaming = !!stream && !stream.done;
@@ -365,11 +372,15 @@ export function ChatPage() {
           onStop={stop}
           autoFocus={showEmpty}
           restoreRef={restoreDraft}
-          canAttach={!!fileCap.data?.configured}
+          canAttach={!!fileCap.data?.configured && !!fileCap.data?.enabled}
           selectedFiles={selectedFiles}
           onOpenPicker={() => setPickerOpen(true)}
           onRemoveFile={(fileId) => setSelectedFiles((prev) => prev.filter((f) => f.file_id !== fileId))}
-          projectScope={projectScopeId ? { id: projectScopeId, name: scopedProjectName ?? projectScopeId } : null}
+          projectScope={
+            projectScopeId && fileCap.data?.enabled
+              ? { id: projectScopeId, name: scopedProjectName ?? projectScopeId, fileCount: activeProjectFileCount }
+              : null
+          }
           onClearProjectScope={() => {
             const next = new URLSearchParams(searchParams);
             next.delete("project");
@@ -420,6 +431,15 @@ function ChatHeader({
           <History className="h-[18px] w-[18px]" />
         </button>
         <Title className="truncate text-sm font-medium text-fg">{conversation?.title ?? t("chat.newConversation")}</Title>
+        {conversation?.doc_protected && (
+          <span
+            title={t("files.protectedConversationHint")}
+            className="ml-1.5 inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-subtle px-2 py-0.5 text-[11px] font-medium text-fg-muted"
+          >
+            <Shield className="h-3 w-3 text-accent" aria-hidden />
+            <span className="hidden sm:inline">{t("files.protectedConversationBadge")}</span>
+          </span>
+        )}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         <ChatUsage />
@@ -526,7 +546,7 @@ function UserBubble({ text, attachments }: { text: string; attachments?: Message
             ) : (
               <Link
                 key={att.link_id}
-                to={`/files/${att.file_id}`}
+                to={att.version_id ? `/files/${att.file_id}?version=${encodeURIComponent(att.version_id)}` : `/files/${att.file_id}`}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-medium text-fg hover:border-border-strong hover:text-accent"
               >
                 <FileText className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden />
@@ -662,13 +682,15 @@ function AssistantBubble({
               ) : (
                 <Link
                   key={c.citation_key}
-                  to={`/files/${c.file_id}`}
+                  to={c.version_id ? `/files/${c.file_id}?version=${encodeURIComponent(c.version_id)}` : `/files/${c.file_id}`}
                   className="inline-flex items-center gap-1 rounded-md border border-border bg-subtle px-2 py-0.5 text-xs text-fg hover:border-border-strong hover:text-accent"
                 >
                   <span className="font-mono font-semibold text-accent">[{c.citation_key}]</span>
                   <span className="max-w-44 truncate">{c.file_name}</span>
-                  {(c.heading || c.page_locator) && (
-                    <span className="text-fg-subtle">· {[c.heading, c.page_locator].filter(Boolean).join(", ")}</span>
+                  {(c.page_locator || c.chunk_locator || c.heading) && (
+                    <span className="text-fg-subtle">
+                      · {[c.page_locator, c.chunk_locator ?? c.heading].filter(Boolean).join(", ")}
+                    </span>
                   )}
                 </Link>
               ),
@@ -735,7 +757,7 @@ function Composer({
   selectedFiles: PickedFileRef[];
   onOpenPicker: () => void;
   onRemoveFile: (fileId: string) => void;
-  projectScope: { id: string; name: string } | null;
+  projectScope: { id: string; name: string; fileCount: number } | null;
   onClearProjectScope: () => void;
 }) {
   const { t } = useI18n();
@@ -785,7 +807,15 @@ function Composer({
           {projectScope && (
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
               <FolderKanban className="h-3.5 w-3.5" aria-hidden />
-              <span>{t("files.projectScopeChip", { name: projectScope.name })}</span>
+              <span>
+                {projectScope.fileCount > FILE_LIMITS.maxProjectScopedFiles
+                  ? t("files.projectScopeSubsetChip", {
+                      name: projectScope.name,
+                      included: FILE_LIMITS.maxProjectScopedFiles,
+                      total: projectScope.fileCount,
+                    })
+                  : t("files.projectScopeChip", { name: projectScope.name })}
+              </span>
               <button type="button" onClick={onClearProjectScope} className="cursor-pointer rounded hover:opacity-75" aria-label={t("common.close")}>
                 <X className="h-3 w-3" />
               </button>

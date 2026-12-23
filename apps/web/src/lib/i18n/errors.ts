@@ -115,6 +115,8 @@ export function translateErrorReason(reason: ApiErrorReason | string, i18n: Pick
       return i18n.t("errors.filesDailyOpsLimit");
     case "FILES_FILE_TOO_LARGE":
       return i18n.t("errors.filesFileTooLarge");
+    case "FILES_EMPTY_NOT_SUPPORTED":
+      return i18n.t("errors.filesEmptyNotSupported");
     case "FILES_REVISION_CONFLICT":
       return i18n.t("errors.filesRevisionConflict");
     case "FILES_IDEMPOTENCY_CONFLICT":

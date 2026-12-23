@@ -136,7 +136,7 @@ export function useFileDetail(id: string | null) {
     queryFn: ({ signal }) => api<{ file: FileDetail }>(`/files/${encodeURIComponent(id ?? "")}`, { signal }).then((r) => r.file),
     refetchInterval: (query) => {
       const status = query.state.data?.processing_status;
-      return status === "queued" || status === "processing" ? 2500 : false;
+      return status === "queued" || status === "processing" || status === "retry_scheduled" ? 2500 : false;
     },
   });
 }
@@ -177,7 +177,7 @@ export function useFileProcessing(id: string | null, versionId?: string) {
       api<{ processing: FileProcessingSummary | null }>(`/files/${encodeURIComponent(id ?? "")}/processing${qs}`, { signal }).then((r) => r.processing),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      return status === "queued" || status === "processing" ? 2000 : false;
+      return status === "queued" || status === "processing" || status === "retry_scheduled" ? 2000 : false;
     },
   });
 }
@@ -280,6 +280,8 @@ export function FileUploadProvider({ children }: { children: ReactNode }) {
           controllersRef.current.delete(item.localId);
           setItems((prev) => prev.map((x) => (x.localId === item.localId ? { ...x, status: "completed", progress: 100, result } : x)));
           void qc.invalidateQueries({ queryKey: fileKeys.all });
+          void qc.invalidateQueries({ queryKey: fileKeys.usage });
+          void qc.invalidateQueries({ queryKey: fileKeys.jobs });
           void qc.invalidateQueries({ queryKey: ["folders"] });
           callbacksRef.current.get(item.localId)?.(result);
           callbacksRef.current.delete(item.localId);
@@ -318,8 +320,23 @@ export function FileUploadProvider({ children }: { children: ReactNode }) {
     ) => {
       const additions: QueuedUploadItem[] = [];
       for (const file of files) {
-        if (file.size <= 0) continue;
         const localId = crypto.randomUUID();
+        if (file.size <= 0) {
+          additions.push({
+            localId,
+            idempotencyKey: crypto.randomUUID(),
+            uploadId: null,
+            file,
+            folderId: opts.folderId ?? null,
+            replaceFileId: opts.replaceFileId,
+            expectedFileRevision: opts.expectedFileRevision,
+            status: "failed",
+            progress: 0,
+            error: t("errors.filesEmptyNotSupported"),
+            result: null,
+          });
+          continue;
+        }
         if (opts.onComplete) callbacksRef.current.set(localId, opts.onComplete);
         additions.push({
           localId,
@@ -337,7 +354,7 @@ export function FileUploadProvider({ children }: { children: ReactNode }) {
       }
       if (additions.length > 0) setItems((prev) => [...additions, ...prev]);
     },
-    [],
+    [t],
   );
 
   const cancel = useCallback((localId: string) => {
@@ -345,10 +362,14 @@ export function FileUploadProvider({ children }: { children: ReactNode }) {
     controllersRef.current.delete(localId);
     const target = itemsRef.current.find((i) => i.localId === localId);
     if (target?.uploadId) {
-      void api(`/files/uploads/${encodeURIComponent(target.uploadId)}`, { method: "DELETE" }).catch(() => {});
+      void api(`/files/uploads/${encodeURIComponent(target.uploadId)}`, { method: "DELETE" })
+        .then(() => {
+          void qc.invalidateQueries({ queryKey: fileKeys.usage });
+        })
+        .catch(() => {});
     }
     setItems((prev) => prev.map((x) => (x.localId === localId ? { ...x, status: "cancelled", error: null } : x)));
-  }, []);
+  }, [qc]);
 
   const retry = useCallback((localId: string) => {
     setItems((prev) =>

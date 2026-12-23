@@ -1,5 +1,5 @@
 import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import type { FileCategory, FileRecord, FileSortField, Folder } from "@talorys/shared";
 import {
   AlertTriangle,
@@ -48,7 +48,9 @@ const FILTER_TABS: readonly { id: FileCategory; label: PlainMessageKey }[] = [
 export default function FilesPage() {
   const { t, locale } = useI18n();
   const { fileId } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const highlightVersionId = searchParams.get("version") || undefined;
   const toast = useToast();
   const cap = useFileCapability();
   const usage = useFileUsage(!!cap.data?.configured);
@@ -498,9 +500,15 @@ export default function FilesPage() {
       {/* Details drawer & safe preview modal */}
       <FileDetails
         fileId={selectedFileId}
+        highlightVersionId={highlightVersionId}
         onClose={() => {
           setSelectedFileId(null);
           if (fileId) navigate("/files", { replace: true });
+          else if (highlightVersionId) {
+            const next = new URLSearchParams(searchParams);
+            next.delete("version");
+            setSearchParams(next, { replace: true });
+          }
         }}
         onPreview={(fid, vid, name) => setPreviewTarget({ fileId: fid, versionId: vid, name })}
       />

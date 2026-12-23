@@ -39,10 +39,12 @@ import { FileTypeIcon, ProcessingBadge } from "./FileIcon";
  */
 export function FileDetails({
   fileId,
+  highlightVersionId,
   onClose,
   onPreview,
 }: {
   fileId: string | null;
+  highlightVersionId?: string;
   onClose: () => void;
   onPreview: (fileId: string, versionId?: string, name?: string) => void;
 }) {
@@ -105,7 +107,7 @@ export function FileDetails({
         },
       }),
     {
-      invalidate: [fileKeys.all, ["folders"]],
+      invalidate: [fileKeys.all, fileKeys.usage, fileKeys.jobs, ["folders"]],
       success: t("files.purged"),
       onSuccess: () => {
         setPurgeOpen(false);
@@ -122,7 +124,7 @@ export function FileDetails({
         body: { acknowledged_ai_processing: acknowledgedAi },
       }),
     {
-      invalidate: [fileKeys.all],
+      invalidate: [fileKeys.all, fileKeys.usage, fileKeys.jobs],
       success: t("files.processingQueued"),
       onSuccess: () => setAiConsentOpen(false),
     },
@@ -168,6 +170,7 @@ export function FileDetails({
   const canExtract =
     file
     && file.state === "active"
+    && !!cap.data?.enabled
     && file.extract_mode !== "none"
     && (file.extract_mode === "native_text" || cap.data?.ai_conversion_available);
 
@@ -317,15 +320,24 @@ export function FileDetails({
                       ? t("files.analysisReady", { chunks: file.processing?.chunk_count ?? 0 })
                       : file.processing_status === "ready_partial"
                         ? t("files.analysisPartial", { chunks: file.processing?.chunk_count ?? 0 })
-                        : file.processing_status === "failed"
-                          ? (file.processing?.diagnostic ?? t("files.analysisFailed"))
-                          : t("files.analysisHint")}
+                        : file.processing_status === "retry_scheduled"
+                          ? (file.processing?.diagnostic ?? t("files.analysisRetryScheduled"))
+                          : file.processing_status === "failed"
+                            ? (file.processing?.diagnostic ?? t("files.analysisFailed"))
+                            : !cap.data?.enabled
+                              ? t("files.uploadsDisabledBanner")
+                              : t("files.analysisHint")}
                 </p>
                 {canExtract && (
                   <Button
                     size="sm"
                     variant="outline"
-                    loading={processDoc.isPending || file.processing_status === "queued" || file.processing_status === "processing"}
+                    loading={
+                      processDoc.isPending
+                      || file.processing_status === "queued"
+                      || file.processing_status === "processing"
+                      || file.processing_status === "retry_scheduled"
+                    }
                     onClick={handleAnalyzeClick}
                   >
                     <Sparkles className="h-3.5 w-3.5" />
@@ -357,7 +369,13 @@ export function FileDetails({
               <p className="text-xs text-fg-subtle">{t("files.versionsExplain")}</p>
               <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border">
                 {(versions.data ?? []).map((v) => (
-                  <li key={v.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                  <li
+                    key={v.id}
+                    className={cn(
+                      "flex items-center justify-between gap-2 px-3 py-2 text-xs",
+                      highlightVersionId === v.id && "bg-accent-soft/50",
+                    )}
+                  >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="font-medium text-fg">v{v.version_number}</span>

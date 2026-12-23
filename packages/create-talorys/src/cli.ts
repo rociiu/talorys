@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { CancelledError, CliError } from "./errors";
+import { backupFilesCli, restoreFilesCli } from "./backup-files";
 import { formatChecks, install, resetPassword, ensureAuthenticated, type Deps } from "./install";
 import { MANIFEST_FILE, readManifest } from "./manifest";
 import { checkNodeVersion, detectGlobalClis } from "./requirements";
@@ -17,13 +18,18 @@ Usage
   npx create-talorys@latest [directory]     Install (or safely resume an interrupted install)
   npx create-talorys@latest --files         Install with optional private R2-backed Files library
   npx create-talorys@latest enable files    Enable optional Files library on an existing installation
-  npx create-talorys@latest update          Update in place, including Files with R2 approval
+  npx create-talorys@latest update          Update in place (default: without enabling Files unless opted in)
+  npx create-talorys@latest backup-files    Stream a complete verified Files backup to a local folder
+  npx create-talorys@latest restore-files   Stream a local Files backup folder back to Talorys
   npx create-talorys@latest status          Show deployment status and health
   npx create-talorys@latest doctor          Diagnose common problems
   npx create-talorys@latest reset-password  Set a new owner password (signs out all devices)
 
 Options
   --dir <path>          Installation directory (default: ./talorys, or the current directory if it is one)
+  --out <path>          Destination folder for backup-files (default: ./talorys-files-backup)
+  --from <path>         Source folder for restore-files (default: ./talorys-files-backup)
+  --url <url>           Deployment URL override for backup-files / restore-files
   --account-id <id>     Cloudflare account to use
   --name <name>         Agent name (default: Talorys)
   --semantic / --no-semantic  Turn semantic recall on or off without asking (default No; update keeps the last answer)
@@ -38,7 +44,7 @@ Environment
   CLOUDFLARE_API_TOKEN     Use an API token instead of browser login
 `;
 
-const COMMANDS = new Set(["install", "update", "enable", "status", "doctor", "reset-password", "help"]);
+const COMMANDS = new Set(["install", "update", "enable", "backup-files", "restore-files", "status", "doctor", "reset-password", "help"]);
 
 function defaultDir(positional?: string): string {
   if (positional) return resolve(positional);
@@ -147,6 +153,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     allowPositionals: true,
     options: {
       dir: { type: "string" },
+      out: { type: "string" },
+      from: { type: "string" },
+      url: { type: "string" },
       "account-id": { type: "string" },
       name: { type: "string" },
       semantic: { type: "boolean" },
@@ -228,6 +237,56 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           deps,
         );
         return 0;
+      }
+      case "backup-files": {
+        ui.intro("◆ Talorys Files backup");
+        const res = await backupFilesCli(
+          {
+            dir,
+            targetDir: values.out ?? "./talorys-files-backup",
+            url: values.url,
+            password,
+          },
+          ui,
+        );
+        ui.note(
+          [
+            `Exported      ${res.exported}`,
+            `Already valid ${res.resumed}`,
+            `Missing       ${res.missing}`,
+            `Failed        ${res.failed.length}`,
+            ...(res.failed.length ? ["", ...res.failed.slice(0, 10)] : []),
+          ].join("\n"),
+          "Backup summary",
+        );
+        ui.outro(res.failed.length ? "Backup finished with errors — re-run to resume failed files." : "Backup complete.");
+        return res.failed.length > 0 ? 1 : 0;
+      }
+      case "restore-files": {
+        ui.intro("◆ Talorys Files restore");
+        const res = await restoreFilesCli(
+          {
+            dir,
+            targetDir: values.from ?? "./talorys-files-backup",
+            url: values.url,
+            password,
+          },
+          ui,
+        );
+        ui.note(
+          [
+            `Files imported  ${res.filesImported}`,
+            `Restored        ${res.restored}`,
+            `Reused          ${res.reused}`,
+            `Missing local   ${res.missing}`,
+            `Conflicts       ${res.conflicts}`,
+            `Failed          ${res.failed.length}`,
+            ...(res.failed.length ? ["", ...res.failed.slice(0, 10)] : []),
+          ].join("\n"),
+          "Restore summary",
+        );
+        ui.outro(res.failed.length ? "Restore finished with errors — re-run to retry failed files." : "Restore complete.");
+        return res.failed.length > 0 ? 1 : 0;
       }
       case "reset-password":
         await resetPassword({ dir, password }, deps);

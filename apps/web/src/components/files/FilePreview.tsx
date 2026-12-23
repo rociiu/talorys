@@ -108,7 +108,11 @@ export function FilePreview({
               ? t("files.missingContent")
               : preview.data.unavailable_reason === "trashed"
                 ? t("files.trashedNotice")
-                : t("files.previewUnsupported")}
+                : preview.data.unavailable_reason === "storage_unavailable"
+                  ? t("files.degradedBanner")
+                  : preview.data.unavailable_reason === "too_large"
+                    ? t("files.previewTooLarge")
+                    : t("files.previewUnsupported")}
           </p>
           <p className="max-w-md text-xs text-fg-muted">{t("files.downloadOnlyHint")}</p>
         </div>

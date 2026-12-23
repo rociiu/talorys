@@ -5,9 +5,11 @@ import type { Ui } from "../ui";
 import type { Wrangler } from "../wrangler";
 
 export const R2_BILLING_DISCLOSURE = [
-  "Files uses Cloudflare R2 Standard storage in your own Cloudflare account.",
-  "• Cloudflare R2 requires an active R2 subscription on your account, even when usage stays within the included monthly allowance (10 GB-month storage, 1M Class A ops, 10M Class B ops).",
-  "• Account-wide usage exceeding Cloudflare's included allowances may incur charges. Talorys cannot guarantee a zero Cloudflare bill.",
+  "Files is optional and uses Cloudflare R2 Standard storage in your own Cloudflare account.",
+  "• Core Talorys runs on the Cloudflare Workers Free plan with no R2 bucket required.",
+  "• Enabling Files requires an active Cloudflare R2 subscription on your account (separate from Workers Free).",
+  "• Cloudflare R2 includes monthly free allowances (10 GB-month storage, 1M Class A ops, 10M Class B ops), shared account-wide across all buckets.",
+  "• Account-wide usage exceeding Cloudflare's included allowances may incur charges. Talorys' local quota cannot guarantee a zero Cloudflare bill.",
   "• Your bucket stays private (no public URL or CDN). Disabling or updating never deletes your bucket or files.",
 ].join("\n");
 

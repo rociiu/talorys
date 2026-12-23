@@ -20,6 +20,9 @@ export function ProcessingBadge({ status, truncated }: { status: FileProcessingS
   if (status === "queued" || status === "processing") {
     return <Badge tone="accent">{t("files.statusProcessing")}</Badge>;
   }
+  if (status === "retry_scheduled") {
+    return <Badge tone="warning">{t("files.statusRetryScheduled")}</Badge>;
+  }
   if (status === "ready") {
     return <Badge tone="success">{t("files.statusReady")}</Badge>;
   }
