@@ -27,7 +27,7 @@ import { formatBytes, triggerFileDownload } from "../lib/file-transfer";
 import { errorMessage, useToast } from "../hooks/toast";
 import { cn } from "../lib/utils";
 import { type PlainMessageKey, useI18n } from "../lib/i18n";
-import { Button, CopyCode, Dialog, EmptyState, ErrorNotice, Input, Label, PageHeader, Select, Spinner } from "../components/ui";
+import { Button, Dialog, EmptyState, ErrorNotice, Input, Label, PageHeader, Select, Spinner } from "../components/ui";
 import { FolderBreadcrumb } from "../components/files/FolderBreadcrumb";
 import { FileUploader } from "../components/files/FileUploader";
 import { FileList } from "../components/files/FileList";
@@ -227,12 +227,10 @@ export default function FilesPage() {
             <HardDrive className="h-5 w-5 text-accent" />
             <h2 className="text-base font-semibold">{t("files.notConfiguredTitle")}</h2>
           </div>
-          <p className="text-sm leading-6 text-fg-muted">{t("files.notConfiguredSetupHint")}</p>
-          <CopyCode>npx create-talorys@latest update</CopyCode>
-          <p className="text-xs leading-5 text-fg-subtle">{t("files.r2BillingDisclosure")}</p>
+          <p className="text-sm leading-6 text-fg-muted">{t("files.notConfiguredBody")}</p>
           <div className="pt-1">
             <Link to="/settings?tab=Integrations" className="text-sm font-medium text-accent hover:underline">
-              {t("files.openSettings")}
+              {t("files.enableFiles")}
             </Link>
           </div>
         </div>

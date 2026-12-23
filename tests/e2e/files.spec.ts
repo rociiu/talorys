@@ -14,6 +14,17 @@ const VERSION_ID = "22222222-2222-4222-8222-222222222222";
 const FOLDER_ID = "33333333-3333-4333-8333-333333333333";
 
 test.describe("Talorys Files & Connected Workspace", () => {
+  test("the Files announcement stays dismissed after reload @mobile", async ({ page }) => {
+    await login(page);
+    const notice = page.getByRole("region", { name: "New in Talorys: Files" });
+    await expect(notice.getByRole("link", { name: "Open Files" })).toHaveAttribute("href", "/files");
+    await notice.getByRole("button", { name: "Dismiss Files announcement" }).click();
+    await expect(notice).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole("region", { name: "Daily overview" })).toBeVisible();
+    await expect(notice).toHaveCount(0);
+  });
+
   test("shows Files by default with local storage", async ({ page }) => {
     await login(page);
     await page.getByRole("navigation", { name: "Main" }).first().getByRole("link", { name: "Files" }).click();
@@ -21,22 +32,39 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await expect(page.getByText("Files storage is not enabled")).toHaveCount(0);
   });
 
-  test("keeps navigation and setup guidance available for missing storage", async ({ page }) => {
+  test("guides Files activation and detects a new binding without reloading @mobile", async ({ page }) => {
     await page.route("**/api/files/capability", (route) => route.fulfill({ json: { configured: false, enabled: true, available: false } }));
     await login(page);
-    await expect(page.getByRole("navigation", { name: "Main" }).first().getByRole("link", { name: "Files" })).toBeVisible();
 
-    // Direct navigation to /files shows setup guidance + R2 billing disclosure
+    const notice = page.getByRole("region", { name: "New in Talorys: Files" });
+    await expect(notice.getByRole("link", { name: "Enable Files" })).toHaveAttribute("href", "/settings?tab=Integrations");
+    await page.route("**/api/files/health-check", (route) => route.fulfill({ status: 503, json: { ok: false, configured: false } }));
+
+    // Files links directly to the setup guide in Settings.
     await page.goto("/files");
     await expect(page.getByRole("heading", { name: "Files", exact: true })).toBeVisible();
     await expect(page.getByText("Files storage is not enabled")).toBeVisible();
-    await expect(page.getByText(/npx create-talorys@latest update/)).toBeVisible();
+    await page.getByRole("link", { name: "Enable Files" }).click();
+    await expect(page).toHaveURL(/settings\?tab=Integrations/);
+    await expect(page.getByRole("heading", { name: "Enable Files" })).toBeVisible();
+    const dashboard = page.getByRole("link", { name: "Cloudflare R2 dashboard" });
+    await expect(dashboard).toHaveAttribute("href", "https://dash.cloudflare.com/?to=/:account/r2/overview");
+    await expect(dashboard).toHaveAttribute("target", "_blank");
+    await expect(page.getByText(/Storage & databases → R2 → Overview/)).toBeVisible();
     await expect(page.getByText(/Cloudflare R2 requires its own subscription/i)).toBeVisible();
+    await expect(page.getByText("npx create-talorys@latest update", { exact: true })).toBeVisible();
+    const check = page.getByRole("button", { name: "Check storage" });
+    await check.click();
+    await expect(page.getByRole("status").filter({ hasText: /No bucket connected yet/ })).toBeVisible();
 
-    // Settings -> Integrations shows Files & Storage setup card cleanly
-    await page.goto("/settings?tab=Integrations");
-    await expect(page.getByText("Files & Storage (R2)")).toBeVisible();
-    await expect(page.getByText("Files storage is not enabled")).toBeVisible();
+    // Use the real local Worker and bucket once setup is complete.
+    await page.unroute("**/api/files/capability");
+    await page.unroute("**/api/files/health-check");
+    await check.click();
+    await expect(page.getByRole("status").filter({ hasText: /Storage reachable/ })).toBeVisible();
+    await page.getByRole("link", { name: "Open Files" }).click();
+    await expect(page).toHaveURL(/\/files$/);
+    await expect(page.getByText("Files storage is not enabled")).toHaveCount(0);
   });
 
   test("renders full Files library, folder navigation, safe preview, details drawer, and Settings usage when configured", async ({ page }) => {

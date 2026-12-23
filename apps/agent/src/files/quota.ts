@@ -1,4 +1,4 @@
-import { FILE_LIMITS, type FileSettings, type FileUsageReport } from "@talorys/shared";
+import { FILE_LIMITS, R2_DASHBOARD_URL, type FileSettings, type FileUsageReport } from "@talorys/shared";
 import type { Database } from "../db/database";
 import { AppError, ValidationError } from "../api/errors";
 import type { SettingsService } from "../services/settings";
@@ -727,7 +727,7 @@ export class FileQuotaService {
         orphan_objects: row.orphan_count,
       },
       warnings,
-      dashboard_url: "https://dash.cloudflare.com/?to=/:account/r2/overview",
+      dashboard_url: R2_DASHBOARD_URL,
       note: "Local estimates tracked by Talorys, not an authoritative Cloudflare bill. R2 requires its own subscription; account-wide usage above included allowances may incur charges.",
     };
   }

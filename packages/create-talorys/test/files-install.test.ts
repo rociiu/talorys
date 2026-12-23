@@ -58,6 +58,7 @@ describe("installer: required Files (R2) provisioning", () => {
     // Disclosure text shown (R2 subscription & no guaranteed zero bill)
     expect(ui.log.some((l) => l.includes("R2 subscription") && l.includes("cannot guarantee a zero Cloudflare bill"))).toBe(true);
 
+    expect(ui.log.some((line) => line.includes("https://dash.cloudflare.com/?to=/:account/r2/overview"))).toBe(true);
     const state = sb.state();
     expect(state.r2?.acc1?.[expectedBucket]).toBeDefined();
     expect(state.workers.acc1![manifest.worker_name]!.r2_buckets).toEqual([

@@ -1,29 +1,14 @@
-import { useState } from "react";
+import { useDismissibleNotice } from "../hooks/dismissibleNotice";
 import { Link } from "react-router";
 import { ArrowUpRight, Brain, CalendarClock, CheckSquare, MessageSquare, Puzzle, X } from "lucide-react";
 import { useI18n } from "../lib/i18n";
 
-const STORAGE_KEY = "talorys.onboarding.v1.dismissed";
-
-function dismissed(): boolean {
-  try {
-    return localStorage.getItem(STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
 export function OnboardingCard({ onDismiss }: { onDismiss?: () => void }) {
   const { t } = useI18n();
-  const [visible, setVisible] = useState(() => !dismissed());
+  const { visible, dismiss } = useDismissibleNotice("talorys.onboarding.v1.dismissed");
   if (!visible) return null;
   const close = () => {
-    try {
-      localStorage.setItem(STORAGE_KEY, "1");
-    } catch {
-      // The guide can still be dismissed for this render when storage is unavailable.
-    }
-    setVisible(false);
+    dismiss();
     onDismiss?.();
   };
   const prompt = t("onboarding.chatExample");

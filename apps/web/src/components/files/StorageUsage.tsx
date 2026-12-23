@@ -1,6 +1,7 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { Download, ExternalLink, HardDrive, RefreshCw, ShieldCheck, Square, Upload } from "lucide-react";
+import { Link } from "react-router";
+import { Download, ExternalLink, RefreshCw, ShieldCheck, Square, Upload } from "lucide-react";
 import type { Settings } from "@talorys/shared";
 import { fileKeys, useFileCapability, useFileJobs, useFileUsage } from "../../hooks/files";
 import { keys, useApiMutation } from "../../hooks/queries";
@@ -17,7 +18,8 @@ import {
 } from "../../lib/file-transfer";
 import { errorMessage, useToast } from "../../hooks/toast";
 import { useI18n } from "../../lib/i18n";
-import { Badge, Button, Card, CopyCode, Spinner, Switch } from "../ui";
+import { FilesSetup } from "./FilesSetup";
+import { Badge, Button, Card, CopyCode, ErrorNotice, Spinner, Switch } from "../ui";
 
 /**
  * Storage usage, R2 setup instructions, health diagnostics, reconciliation, and bounded-memory
@@ -35,7 +37,6 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
   const [exportProgress, setExportProgress] = useState<string | null>(null);
   const [exportResult, setExportResult] = useState<CompleteFilesBackupResult | null>(null);
   const [importing, setImporting] = useState(false);
-  const [healthStatus, setHealthStatus] = useState<{ ok: boolean; latency_ms: number | null; error?: string } | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
   const exportDirRef = useRef<DirectoryHandleLike | null>(null);
   const manifestInputRef = useRef<HTMLInputElement>(null);
@@ -51,21 +52,14 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
     },
   );
 
-  const runHealthCheck = useApiMutation(
-    () => api<{ ok: boolean; configured: boolean; latency_ms: number | null; error?: string }>("/files/health-check", { method: "POST", body: {} }),
-    {
-      invalidate: [fileKeys.capability, fileKeys.usage],
-      onSuccess: (res) => {
-        setHealthStatus(res);
-        toast(res.ok ? t("files.healthOk") : (res.error ?? t("files.healthFailed")), res.ok ? "success" : "error");
-      },
-      quiet: true,
-      onError: (err) => {
-        setHealthStatus({ ok: false, latency_ms: null, error: errorMessage(err, t("files.healthFailed")) });
-        toast(errorMessage(err, t("files.healthFailed")), "error");
-      },
-    },
-  );
+  const runHealthCheck = useMutation({
+    mutationFn: () => api<{ ok: boolean; latency_ms: number | null }>("/files/health-check", { method: "POST", body: {} }),
+    // An update can attach the bucket while Settings is open. A failed check can also change storage health.
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: fileKeys.capability }),
+      qc.invalidateQueries({ queryKey: fileKeys.usage }),
+    ]),
+  });
 
   const runReconcile = useApiMutation(
     (enqueueOrphans: boolean) =>
@@ -211,7 +205,11 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
     );
   }
 
+  if (cap.error && !cap.data) return <ErrorNotice error={cap.error} onRetry={() => void cap.refetch()} />;
+
   const configured = !!cap.data?.configured;
+  const health = runHealthCheck.data;
+  const needsSetup = !configured || cap.data?.degraded || runHealthCheck.isError || health?.ok === false;
   const u = usage.data;
   const storagePct = u ? Math.min(100, Math.round((u.storage.total_managed_bytes / Math.max(1, u.storage.limit_bytes)) * 100)) : 0;
 
@@ -220,17 +218,28 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
       <h2 className="px-1 text-xs font-medium uppercase tracking-wider text-fg-subtle">{t("files.settingsSection")}</h2>
       <Card>
         <div className="divide-y divide-border">
-          {!configured ? (
-            <div className="space-y-3 px-5 py-4 text-sm">
-              <div className="flex items-center gap-2 font-medium text-fg">
-                <HardDrive className="h-4 w-4 text-accent" />
-                <span>{t("files.notConfiguredTitle")}</span>
-              </div>
-              <p className="text-xs leading-5 text-fg-muted">{t("files.notConfiguredSetupHint")}</p>
-              <CopyCode>npx create-talorys@latest update</CopyCode>
-              <p className="text-xs leading-5 text-fg-subtle">{t("files.r2BillingDisclosure")}</p>
+          <div className="space-y-3 px-5 py-4">
+            {needsSetup && <FilesSetup configured={configured} />}
+            <div className="flex flex-wrap items-center gap-3">
+              <Button size="sm" variant={needsSetup ? "primary" : "outline"} loading={runHealthCheck.isPending} onClick={() => runHealthCheck.mutate()}>
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {t("files.checkStorageHealth")}
+              </Button>
+              {(health || runHealthCheck.isError) && (
+                <p role="status" className={needsSetup ? "text-xs text-danger" : "text-xs text-success"}>
+                  {!configured
+                    ? t("files.setupPending")
+                    : needsSetup
+                      ? errorMessage(runHealthCheck.error, t("files.healthFailed"))
+                      : t("files.healthOkLatency", { ms: health?.latency_ms ?? 0 })}
+                </p>
+              )}
+              {configured && !needsSetup && (
+                <Link className="ml-auto text-sm font-medium text-accent hover:underline" to="/files">{t("files.openLibrary")}</Link>
+              )}
             </div>
-          ) : (
+          </div>
+          {configured && (
             <>
               <div className="flex items-center justify-between gap-3 px-5 py-4">
                 <div>
@@ -311,33 +320,22 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                   </dl>
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <Button size="sm" variant="outline" loading={runHealthCheck.isPending} onClick={() => runHealthCheck.mutate(undefined)}>
-                      <ShieldCheck className="h-3.5 w-3.5" />
-                      {t("files.checkStorageHealth")}
-                    </Button>
                     <Button size="sm" variant="outline" loading={runReconcile.isPending} onClick={() => runReconcile.mutate(false)}>
                       <RefreshCw className="h-3.5 w-3.5" />
                       {t("files.reconcileStorage")}
                     </Button>
-                    <a
-                      href={u.dashboard_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="ml-auto inline-flex items-center gap-1 text-xs text-accent hover:underline"
-                    >
-                      {t("files.openR2Dashboard")} <ExternalLink className="h-3 w-3" />
-                    </a>
+                    {!needsSetup && (
+                      <a
+                        href={u.dashboard_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="ml-auto inline-flex items-center gap-1 text-xs text-accent hover:underline"
+                      >
+                        {t("files.openR2Dashboard")} <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
                   </div>
-
-                  {healthStatus && (
-                    <p className={healthStatus.ok ? "text-xs text-success" : "text-xs text-danger"}>
-                      {healthStatus.ok
-                        ? t("files.healthOkLatency", { ms: healthStatus.latency_ms ?? 0 })
-                        : healthStatus.error ?? t("files.healthFailed")}
-                    </p>
-                  )}
-
-                  <p className="text-xs leading-5 text-fg-subtle">{t("files.r2BillingDisclosure")}</p>
+                  {!needsSetup && <p className="text-xs leading-5 text-fg-subtle">{t("files.r2BillingDisclosure")}</p>}
                 </div>
               )}
 

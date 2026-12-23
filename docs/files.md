@@ -28,6 +28,14 @@ What the installer guarantees:
 4. Binds the single private R2 Standard bucket (`FILES`) **only** to the private agent Worker — never to Cloudflare Pages.
 5. Validates and preserves compatibility with older `talorys.json` manifests.
 
+### Connect storage from Settings
+
+If Files shows setup instructions, select **Enable Files** or open **Settings → Integrations → Files & Storage**.
+
+1. Open the [Cloudflare R2 dashboard](https://dash.cloudflare.com/?to=/:account/r2/overview) for the account hosting Talorys. Under **Storage & databases → R2 → Overview**, complete checkout if prompted.
+2. From the directory containing `talorys.json`, run `npx create-talorys@latest update` and confirm the prompts. For a standalone Worker, use the binding instructions below instead.
+3. Return to Settings and select **Check storage**. Talorys refreshes the connection without a page reload. Select **Open Files** after the check succeeds.
+
 ### API token permissions (if not using browser OAuth)
 
 When using `CLOUDFLARE_API_TOKEN` to provision or update Files, add:

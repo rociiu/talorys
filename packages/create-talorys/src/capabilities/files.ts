@@ -1,3 +1,4 @@
+import { R2_DASHBOARD_URL } from "@talorys/shared/constants";
 import { filesBucketName } from "../config";
 import { CliError } from "../errors";
 import { type Manifest, markStep, writeManifest } from "../manifest";
@@ -6,6 +7,7 @@ import type { Wrangler } from "../wrangler";
 
 export const R2_BILLING_DISCLOSURE = [
   "Files requires a private Cloudflare R2 Standard bucket and an active R2 subscription.",
+  `• To activate R2, choose the deployment account and complete checkout at ${R2_DASHBOARD_URL}`,
   "• Cloudflare R2 includes monthly free allowances (10 GB-month storage, 1M Class A ops, 10M Class B ops), shared account-wide across all buckets.",
   "• Account-wide usage exceeding Cloudflare's included allowances may incur charges. Talorys' local quota cannot guarantee a zero Cloudflare bill.",
   "• Your bucket stays private (no public URL or CDN). Updating never deletes your bucket or files.",

@@ -33,7 +33,7 @@ Workers settings; SQLite Durable Objects are included on the Free plan.
 
 **A previously configured bucket is missing.** Check the account and bucket name in `talorys.json` against the Cloudflare dashboard. The installer stops to protect your existing library. Restore access to the original bucket before retrying the update.
 
-**Files shows setup instructions.** Run `npx create-talorys@latest update` from your installation directory. For a standalone Worker, verify that the `FILES` binding points to your private bucket and redeploy. Then use **Settings → Integrations → Files & Storage → Check storage**.
+**Files shows setup instructions.** Select **Enable Files** to open the [R2 setup guide](files.md#connect-storage-from-settings) in Settings. After activating R2 in the linked Cloudflare dashboard, run `npx create-talorys@latest update` from your installation directory. For a standalone Worker, verify that the `FILES` binding points to your private bucket and redeploy. Then use **Settings → Integrations → Files & Storage → Check storage**.
 
 ## Using Talorys
 
