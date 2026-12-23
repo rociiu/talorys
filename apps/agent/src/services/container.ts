@@ -170,12 +170,14 @@ export function createServices(
   const files = new FileService({
     db,
     settings,
+    usage,
     activity,
     installationId: env.TALORYS_INSTALLATION_ID ?? "local",
     r2Bucket: env.FILES,
     storageOverride: fileHooks.storageOverride,
     getConverter: fileHooks.getConverter ?? (() => null),
     scheduler: fileHooks.scheduler ?? noopFileScheduler,
+    background,
   });
 
   return {

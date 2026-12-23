@@ -48,6 +48,8 @@ export interface FileDocumentRow {
   version_id: string;
   active_generation: number;
   pending_generation: number | null;
+  last_generation: number;
+  active_attempt_token: string | null;
   converter: string | null;
   status: FileProcessingStatus;
   source_digest: string | null;
@@ -160,7 +162,7 @@ export interface ListFilesInput {
   include_content_matches?: boolean;
 }
 
-const DOC_MIMES_SQL = `('text/plain','text/markdown','text/x-markdown','text/csv','application/csv','application/json','text/tab-separated-values','application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.presentationml.presentation','application/vnd.oasis.opendocument.text','application/vnd.oasis.opendocument.spreadsheet')`;
+const DOC_MIMES_SQL = `('text/plain','text/markdown','text/x-markdown','text/csv','application/csv','application/json','text/tab-separated-values','application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')`;
 const IMG_MIMES_SQL = `('image/jpeg','image/png','image/webp')`;
 
 export class FileRepository {
@@ -357,7 +359,7 @@ export class FileRepository {
             `SELECT DISTINCT f.id AS file_id, c.text AS text
              FROM tal_file_chunks_fts fts
              JOIN tal_file_chunks c ON c.rowid = fts.rowid
-             JOIN tal_file_documents d ON d.version_id = c.version_id AND d.active_generation = c.generation AND d.status IN ('ready','ready_partial')
+             JOIN tal_file_documents d ON d.version_id = c.version_id AND d.active_generation = c.generation AND d.active_generation > 0 AND d.status != 'cancelled'
              JOIN tal_files f ON f.current_version_id = c.version_id AND f.state = 'active'
              WHERE tal_file_chunks_fts MATCH ? AND c.published = 1
              ORDER BY bm25(tal_file_chunks_fts)

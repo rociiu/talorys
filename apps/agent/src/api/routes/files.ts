@@ -94,9 +94,8 @@ fileRoutes.get("/files/jobs/:id", (c) => {
 fileRoutes.post("/files/jobs/:id/retry", (c) => {
   const id = requireUuidParam(c.req.param("id"), "job ID");
   const files = c.env.agent.services.files;
-  const job = files.jobRepo.retryFailed(id);
+  const job = files.retryJob(id);
   if (!job) throw new AppError("CONFLICT", "Only failed jobs can be retried.");
-  files.jobs.wakeSoon();
   return c.json({ job });
 });
 
@@ -139,17 +138,34 @@ fileRoutes.delete("/files/uploads/:id", (c) => {
 
 // ---------- Complete Files backup & staged import ----------
 
+// Strictly read-only manifest snapshot (never creates export pins or writes SQLite state on GET).
 fileRoutes.get("/files/backup/manifest", (c) => {
   const q = query(
     c,
     z.object({
-      pin: z.enum(["0", "1"]).optional().default("1"),
       metadata_only: z.enum(["0", "1"]).optional().default("0"),
     }),
   );
   const manifest = c.env.agent.services.files.backup.exportManifest({
-    createPin: q.pin === "1" && q.metadata_only !== "1",
+    createPin: false,
     metadataOnly: q.metadata_only === "1",
+  });
+  return c.json(manifest);
+});
+
+// State-changing CSRF-protected endpoint to start a pinned complete Files backup export.
+fileRoutes.post("/files/backup/export", async (c) => {
+  const input = await body(
+    c,
+    z.object({
+      pin: z.boolean().optional().default(true),
+      metadata_only: z.boolean().optional().default(false),
+    }).strict(),
+    4096,
+  );
+  const manifest = c.env.agent.services.files.backup.exportManifest({
+    createPin: input.pin && !input.metadata_only,
+    metadataOnly: input.metadata_only,
   });
   return c.json(manifest);
 });
@@ -173,6 +189,7 @@ fileRoutes.get("/files/backup/objects/:versionId", async (c) => {
       "content-disposition": contentDispositionAttachment(`${versionId}.bin`),
       "cache-control": "private, no-store",
       "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
       ...(out.sha256 ? { "x-content-sha256": out.sha256 } : {}),
     },
   });
@@ -186,7 +203,12 @@ fileRoutes.post("/files/backup/import/manifest", async (c) => {
 
 fileRoutes.put("/files/backup/import/objects/:versionId", async (c) => {
   const versionId = requireUuidParam(c.req.param("versionId"), "version ID");
-  const result = await c.env.agent.services.files.backup.importObject(versionId, c.req.raw.body);
+  const token = readSessionToken(c);
+  const auth = c.env.agent.services.auth;
+  const result = await c.env.agent.services.files.backup.importObject(versionId, c.req.raw.body, {
+    contentLengthHeader: c.req.header("content-length"),
+    isSessionValid: async () => (token ? (await auth.validate(token)) !== null : false),
+  });
   return c.json({ object: result });
 });
 

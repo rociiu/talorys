@@ -9,14 +9,14 @@ import {
   type FileVersion,
   type Folder,
 } from "@talorys/shared";
-import { type Database, now } from "../db/database";
+import type { Database } from "../db/database";
 import { AppError, NotFoundError } from "../api/errors";
 import { FolderRepository } from "../db/repositories/folders";
 import { FileRepository, type ListFilesInput, presentDocument, presentVersion } from "../db/repositories/files";
 import { FileLinkRepository } from "../db/repositories/file-links";
 import { FileJobRepository } from "../db/repositories/file-jobs";
 import type { SettingsService } from "../services/settings";
-import type { ActivityLog } from "../services/usage";
+import type { ActivityLog, UsageService } from "../services/usage";
 import { FileQuotaService } from "./quota";
 import { R2FileStorage, type FileStorage } from "./storage";
 import { FileUploadService } from "./uploads";
@@ -34,12 +34,15 @@ import {
 export interface FileServiceDeps {
   db: Database;
   settings: SettingsService;
+  usage?: UsageService;
   activity: ActivityLog;
   installationId: string;
   r2Bucket?: R2Bucket;
   storageOverride?: FileStorage;
   getConverter: () => DocumentConverter | null;
   scheduler: FileJobScheduler;
+  background?: (work: Promise<unknown>) => void;
+  nowMs?: () => number;
 }
 
 const MAX_SAFE_TEXT_PREVIEW_BYTES = 512 * 1024;
@@ -65,12 +68,13 @@ export class FileService {
   private converterOverride: DocumentConverter | null | undefined = undefined;
 
   constructor(private readonly deps: FileServiceDeps) {
+    const nowMs = deps.nowMs ?? (() => Date.now());
     this.storage = deps.storageOverride ?? (deps.r2Bucket ? new R2FileStorage(deps.r2Bucket, deps.installationId) : null);
     this.folders = new FolderRepository(deps.db);
     this.files = new FileRepository(deps.db);
     this.links = new FileLinkRepository(deps.db);
-    this.jobRepo = new FileJobRepository(deps.db);
-    this.quota = new FileQuotaService(deps.db, deps.settings, this.jobRepo);
+    this.jobRepo = new FileJobRepository(deps.db, nowMs);
+    this.quota = new FileQuotaService(deps.db, deps.settings, this.jobRepo, nowMs);
 
     this.processor = new DocumentProcessor({
       db: deps.db,
@@ -81,7 +85,10 @@ export class FileService {
       getStorage: () => this.storage,
       getConverter: () => (this.converterOverride !== undefined ? this.converterOverride : deps.getConverter()),
       isEnabled: () => this.quota.fileSettings().enabled,
+      canUseCloudAi: deps.usage ? () => deps.usage!.canUseAi(deps.settings.get().limits) : undefined,
+      chargeCloudAiAttempt: deps.usage ? () => deps.usage!.reserveAi(deps.settings.get().limits) : undefined,
       onJobQueued: () => this.jobs.wakeSoon(),
+      nowMs,
     });
 
     this.uploads = new FileUploadService({
@@ -93,6 +100,7 @@ export class FileService {
       getStorage: () => this.storage,
       isEnabled: () => this.quota.fileSettings().enabled,
       onCleanupScheduled: () => this.jobs.wakeSoon(),
+      onScheduleChanged: () => this.jobs.scheduleDeadline(),
       onRequestExtraction: (fileId, versionId, acknowledgedAi) => {
         const res = this.processor.requestExtraction(fileId, {
           versionId,
@@ -101,6 +109,7 @@ export class FileService {
         return res.job.id;
       },
       getFileDetail: (fileId) => this.getDetail(fileId),
+      nowMs,
     });
 
     this.retrieval = new FileRetrievalService(deps.db);
@@ -114,9 +123,12 @@ export class FileService {
       quota: this.quota,
       processor: this.processor,
       uploads: this.uploads,
+      getBackup: () => this.backup,
       activity: deps.activity,
       getStorage: () => this.storage,
       scheduler: deps.scheduler,
+      background: deps.background,
+      nowMs,
     });
 
     this.backup = new FileBackupService({
@@ -126,7 +138,23 @@ export class FileService {
       quota: this.quota,
       activity: deps.activity,
       getStorage: () => this.storage,
+      isEnabled: () => this.quota.fileSettings().enabled,
+      onCleanupScheduled: () => this.jobs.wakeSoon(),
+      onScheduleChanged: () => this.jobs.scheduleDeadline(),
+      nowMs,
     });
+  }
+
+  /** Retries a terminally failed file job, enforcing Files-enabled & monotonic generation for extraction jobs. */
+  retryJob(jobId: string): FileJob | null {
+    const row = this.jobRepo.getRow(jobId);
+    if (row?.status !== "failed") return null;
+    if (row.kind === "extract") {
+      return this.processor.retryExtractionJob(jobId);
+    }
+    const retried = this.jobRepo.retryFailed(jobId);
+    if (retried) this.jobs.wakeSoon();
+    return retried;
   }
 
   /** Allows tests to attach/detach a deterministic storage adapter at runtime without recreating the DO. */
@@ -268,11 +296,14 @@ export class FileService {
   }
 
   trash(id: string, expectedRevision: number): FileDetail {
-    const row = this.files.trash(id, expectedRevision);
-    // Cancel any queued extraction jobs for this file's versions so trashed content won't finish indexing later.
-    this.jobRepo.cancelExtractionsForFile(id);
-    this.deps.activity.record("file.trashed", `Moved file ${row.id} to Trash`);
-    return this.getDetail(id);
+    const row = this.deps.db.transaction(() => {
+      const trashed = this.files.trash(id, expectedRevision);
+      // Cancel any pending extraction jobs & clear pending_generation so trashed content won't finish indexing later.
+      this.processor.cancelForFile(id, { preserveActiveStatus: true });
+      this.deps.activity.record("file.trashed", `Moved file ${trashed.id} to Trash`);
+      return trashed;
+    });
+    return this.getDetail(row.id);
   }
 
   restore(id: string, expectedRevision: number, folderId?: string | null): FileDetail {
@@ -394,7 +425,8 @@ export class FileService {
     let obj: Awaited<ReturnType<FileStorage["get"]>>;
     try {
       obj = await this.storage.get(version.object_key, range ? { range: { offset: range.start, length: range.length } } : undefined);
-    } catch {
+    } catch (error) {
+      if (error instanceof AppError) throw error;
       this.quota.recordStorageDegraded();
       throw new AppError("SERVICE_UNAVAILABLE", "Storage is temporarily unreachable.", undefined, undefined, "FILES_STORAGE_UNAVAILABLE");
     }
@@ -511,16 +543,7 @@ export class FileService {
   }
 
   private markVersionMissing(fileId: string, versionId: string): void {
-    this.deps.db.transaction(() => {
-      this.deps.db.run(`UPDATE tal_file_versions SET state = 'missing' WHERE id = ?`, versionId);
-      this.deps.db.run(
-        `UPDATE tal_files SET state = 'missing', updated_at = ? WHERE id = ? AND current_version_id = ? AND state = 'active'`,
-        now(),
-        fileId,
-        versionId,
-      );
-      this.quota.recomputeLedger(true);
-    });
+    this.quota.markVersionMissing(fileId, versionId);
   }
 }
 

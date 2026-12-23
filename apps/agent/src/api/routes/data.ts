@@ -20,7 +20,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../app";
 import { body, query } from "../middleware";
-import { ValidationError } from "../errors";
+import { AppError, ValidationError } from "../errors";
 import { localDayBounds } from "../../services/time";
 import { buildToday } from "../../services/today";
 
@@ -63,7 +63,7 @@ dataRoutes.post("/tasks", async (c) => {
   const { file_ids, ...taskInput } = input;
   if (file_ids && file_ids.length > 0) {
     if (c.get("remote") || !c.get("sessionId")) {
-      throw new ValidationError("Attaching files requires an owner session.");
+      throw new AppError("FORBIDDEN", "Access tokens cannot attach private files.");
     }
     const task = s.db.transaction(() => {
       const uniqueIds = [...new Set(file_ids)];
