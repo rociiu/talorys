@@ -14,6 +14,7 @@ import {
   supportsDirectoryExport,
   triggerBlobDownload,
   type CompleteFilesBackupResult,
+  type CompleteFilesRestoreResult,
   type DirectoryHandleLike,
 } from "../../lib/file-transfer";
 import { errorMessage, useToast } from "../../hooks/toast";
@@ -37,12 +38,14 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
   const [exportProgress, setExportProgress] = useState<string | null>(null);
   const [exportResult, setExportResult] = useState<CompleteFilesBackupResult | null>(null);
   const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState<CompleteFilesRestoreResult | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
   const exportDirRef = useRef<DirectoryHandleLike | null>(null);
   const manifestInputRef = useRef<HTMLInputElement>(null);
   const objectsInputRef = useRef<HTMLInputElement>(null);
   const [stagedManifest, setStagedManifest] = useState<unknown>(null);
   const [stagedManifestName, setStagedManifestName] = useState<string | null>(null);
+  const [stagedPartFiles, setStagedPartFiles] = useState<File[]>([]);
 
   const updateFiles = useApiMutation(
     (files: Partial<Settings["files"]>) => api("/settings", { method: "PATCH", body: { files } }),
@@ -115,7 +118,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
         toast(t("files.exportBrowserLimitToast"), "error");
       } else if (result.cancelled) {
         toast(t("files.exportCancelled"), "error");
-      } else if (result.failedVersions.length > 0 || result.missingVersions.length > 0) {
+      } else if (result.status !== "complete") {
         toast(
           t("files.exportPartialSummary", {
             exported: result.exportedCount,
@@ -146,12 +149,20 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
     triggerBlobDownload(blob, "talorys-files-manifest.json");
   }
 
-  async function onSelectManifest(file: File | undefined) {
-    if (!file) return;
+  async function onSelectManifest(fileList: FileList | null) {
+    const files = fileList ? [...fileList] : [];
+    if (files.length === 0) return;
     try {
-      const parsed = JSON.parse(await file.text()) as unknown;
+      const indexFile =
+        files.find((f) => f.name === "talorys-files-manifest.json")
+        ?? files.find((f) => !/-part-\d+\.json$/i.test(f.name))
+        ?? files[0]!;
+      const partFiles = files.filter((f) => f !== indexFile && f.name.endsWith(".json"));
+      const parsed = JSON.parse(await indexFile.text()) as unknown;
       setStagedManifest(parsed);
-      setStagedManifestName(file.name);
+      setStagedPartFiles(partFiles);
+      setStagedManifestName(partFiles.length > 0 ? `${indexFile.name} (+${partFiles.length})` : indexFile.name);
+      setImportResult(null);
       toast(t("files.manifestLoaded"));
     } catch {
       toast(t("settings.invalidJsonFile"), "error");
@@ -160,32 +171,38 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
     }
   }
 
-  async function onRunImport(binaryFiles: File[]) {
+  async function onRunImport(selectedFiles: File[]) {
     if (!stagedManifest) return;
     setImporting(true);
     try {
-      const res = await importCompleteFilesBackup(stagedManifest, binaryFiles);
-      const failed = res.binaries_failed.length;
-      const conflicts = res.summary.conflicts.length;
-      const incomplete = failed > 0 || conflicts > 0 || (binaryFiles.length > 0 && res.binaries_missing > 0);
+      const extraParts = selectedFiles.filter((f) => f.name.endsWith(".json"));
+      const mergedParts = [...stagedPartFiles, ...extraParts];
+      const res = await importCompleteFilesBackup(stagedManifest, selectedFiles, undefined, undefined, {
+        partFiles: mergedParts,
+      });
+      setImportResult(res);
+      const isComplete = res.status === "complete";
+      const failed = res.binaries_failed.length + (res.failedParts?.length ?? 0);
+      const conflicts = res.counters.conflicts;
       toast(
         t("files.backupImported", {
           files: res.summary.files_imported,
           binaries: res.binaries_restored,
           reused: res.binaries_reused,
-          missing: res.binaries_missing,
+          missing: res.counters.missingLocal + res.counters.knownMissingSource + (res.missingPartFiles?.length ?? 0),
           failed,
           conflicts,
         }),
-        incomplete ? "error" : "success",
+        isComplete ? "success" : "error",
       );
       void qc.invalidateQueries({ queryKey: fileKeys.all });
       void qc.invalidateQueries({ queryKey: fileKeys.usage });
       void qc.invalidateQueries({ queryKey: fileKeys.jobs });
       void qc.invalidateQueries({ queryKey: ["folders"] });
-      if (!incomplete) {
+      if (isComplete) {
         setStagedManifest(null);
         setStagedManifestName(null);
+        setStagedPartFiles([]);
       }
     } catch (error) {
       toast(errorMessage(error, t("common.somethingWentWrong")), "error");
@@ -359,9 +376,10 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                   <input
                     ref={manifestInputRef}
                     type="file"
+                    multiple
                     accept="application/json,.json"
                     className="hidden"
-                    onChange={(e) => void onSelectManifest(e.target.files?.[0])}
+                    onChange={(e) => void onSelectManifest(e.target.files)}
                   />
                   <Button size="sm" variant="outline" onClick={() => manifestInputRef.current?.click()}>
                     <Upload className="h-3.5 w-3.5" />
@@ -425,6 +443,32 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                     >
                       {t("files.retryFailedExport")}
                     </Button>
+                  </div>
+                )}
+
+                {importResult && importResult.status !== "complete" && (
+                  <div role="status" className="space-y-1.5 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-fg">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium uppercase">{importResult.status}</span>
+                      {(importResult.failedParts?.length || importResult.missingPartFiles?.length) ? (
+                        <Button size="sm" variant="outline" loading={importing} onClick={() => objectsInputRef.current?.click()}>
+                          {t("common.retry")}
+                        </Button>
+                      ) : null}
+                    </div>
+                    <p>
+                      {t("files.backupImported", {
+                        files: importResult.summary.files_imported,
+                        binaries: importResult.binaries_restored,
+                        reused: importResult.binaries_reused,
+                        missing:
+                          importResult.counters.missingLocal
+                          + importResult.counters.knownMissingSource
+                          + (importResult.missingPartFiles?.length ?? 0),
+                        failed: importResult.binaries_failed.length + (importResult.failedParts?.length ?? 0),
+                        conflicts: importResult.counters.conflicts,
+                      })}
+                    </p>
                   </div>
                 )}
 

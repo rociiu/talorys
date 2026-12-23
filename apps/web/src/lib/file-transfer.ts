@@ -1,10 +1,30 @@
 import {
   CSRF_HEADER,
+  FILE_BACKUP_FORMAT,
+  FILE_BACKUP_MANIFEST_FILENAME,
+  FILE_BACKUP_MULTIPART_VERSION,
   FILE_LIMITS,
+  canonicalPartRecordsJson,
+  evaluateBackupCompletion,
+  evaluateRestoreCompletion,
+  fileBackupIndexSchema,
+  fileBackupPartSchema,
+  manifestDigestInput,
+  validateFileBackupIndexStructure,
   type ApiErrorBody,
+  type BackupCompletionStatus,
+  type BackupIssueCode,
+  type FileBackupExportSessionInfo,
+  type FileBackupImportPendingPage,
+  type FileBackupImportSessionInfo,
   type FileBackupManifest,
+  type FileBackupManifestIndex,
+  type FileBackupPartDescriptor,
+  type FileBackupVersion,
   type FileUploadCompleteResult,
   type FileUploadSession,
+  type FilesBackupCounters,
+  type FilesRestoreCounters,
 } from "@talorys/shared";
 import { api, ApiError, NetworkError, notifyUnauthorized } from "./api";
 import { i18nNow } from "./i18n";
@@ -373,11 +393,21 @@ export async function pickExportDirectory(): Promise<DirectoryHandleLike | null>
 
 export interface CompleteFilesBackupResult {
   mode: "directory" | "sequential" | "limit_exceeded";
-  manifest: FileBackupManifest;
+  formatVersion: 1 | 2;
+  status: BackupCompletionStatus;
+  issues: BackupIssueCode[];
+  counters: FilesBackupCounters;
+  manifest: FileBackupManifest | FileBackupManifestIndex;
+  index?: FileBackupManifestIndex;
   totalVersions: number;
   exportedCount: number;
   unverifiedVersions: string[];
+  /** Combined known-missing + unexpected-missing IDs (backward-compatible). */
   missingVersions: string[];
+  knownMissingSource: string[];
+  unexpectedMissingR2: string[];
+  integrityMismatches: { versionId: string; reason: string }[];
+  /** Combined failed transfers + integrity mismatches (backward-compatible). */
   failedVersions: { versionId: string; reason: string }[];
   cancelled: boolean;
   exceedsBrowserLimit?: {
@@ -386,6 +416,16 @@ export interface CompleteFilesBackupResult {
     fileCount: number;
     maxFiles: number;
   };
+}
+
+function sha256BytesHex(bytes: Uint8Array): string {
+  const hasher = new StreamingSha256();
+  hasher.update(bytes);
+  return hasher.digestHex();
+}
+
+function sha256Utf8Hex(text: string): string {
+  return sha256BytesHex(new TextEncoder().encode(text));
 }
 
 async function computeBlobSha256Hex(blob: Blob): Promise<string> {
@@ -399,21 +439,27 @@ async function computeBlobSha256Hex(blob: Blob): Promise<string> {
     }
     return hasher.digestHex();
   }
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  const hasher = new StreamingSha256();
-  hasher.update(bytes);
-  return hasher.digestHex();
+  return sha256BytesHex(new Uint8Array(await blob.arrayBuffer()));
+}
+
+function isIntegrityApiError(body: Partial<ApiErrorBody>): boolean {
+  const reason = body.error?.reason;
+  if (reason === "FILES_CHECKSUM_MISMATCH" || reason === "FILES_UPLOAD_SIZE_MISMATCH") return true;
+  const msg = body.error?.message ?? "";
+  return /sha-?256|checksum|size mismatch|byte count|does not match|exceeds.*size|ended early/i.test(msg);
 }
 
 /**
  * Bounded-memory complete Files backup export:
- * - Creates a CSRF-protected pinned manifest via `POST /api/files/backup/export`.
- * - Streams ONE file at a time — never accumulates all binaries in browser RAM.
- * - With a `directoryHandle` (File System Access API progressive enhancement): streams chunks directly
- *   to disk with O(1) memory while computing incremental SHA-256.
+ * - Uses cursor-based v2 multipart metadata sessions (`POST /api/files/backup/export/sessions`),
+ *   with automatic fallback to legacy v1 (`POST /api/files/backup/export`) if needed.
+ * - Streams ONE part / ONE binary at a time — never accumulates all binaries in browser RAM.
+ * - With a `directoryHandle` (File System Access API progressive enhancement): streams parts and
+ *   binaries directly to disk with O(1) memory while computing incremental SHA-256.
  * - Without a `directoryHandle`: enforces conservative fallback browser limits (256 MiB / 50 files),
  *   downloads one verified file at a time releasing each Blob immediately, and directs larger libraries
  *   to the streaming local CLI (`npx create-talorys@latest backup-files`).
+ * - Evaluates explicit `complete` / `partial` / `failed` semantics identical to the CLI.
  * - Always releases the server export pin on completion, cancellation, or error.
  */
 export async function exportCompleteFilesBackup(opts: {
@@ -424,39 +470,385 @@ export async function exportCompleteFilesBackup(opts: {
   signal?: AbortSignal;
   maxFallbackBytes?: number;
   maxFallbackFiles?: number;
+  partMaxBytes?: number;
 } = {}): Promise<CompleteFilesBackupResult> {
-  const manifest = await api<FileBackupManifest>("/files/backup/export", {
-    method: "POST",
-    body: { pin: true },
-    signal: opts.signal,
-  });
-  const pinId = manifest.pin_id;
   const filterSet = opts.onlyVersionIds ? new Set(opts.onlyVersionIds) : null;
-  const readyVersions = manifest.versions.filter(
-    (v) => v.state === "ready" && (!filterSet || filterSet.has(v.id)),
-  );
-  const missingVersions = manifest.versions.filter((v) => v.state !== "ready").map((v) => v.id);
-  const unverifiedVersions: string[] = [];
-  const failedVersions: { versionId: string; reason: string }[] = [];
-  let exportedCount = 0;
-  let cancelled = false;
-
   const downloadBlob = opts.onDownloadBlob ?? triggerBlobDownload;
   const maxFallbackBytes = opts.maxFallbackBytes ?? FILE_LIMITS.browserFallbackExportMaxBytes;
   const maxFallbackFiles = opts.maxFallbackFiles ?? FILE_LIMITS.browserFallbackExportMaxFiles;
 
+  const knownMissingSource: string[] = [];
+  const unexpectedMissingR2: string[] = [];
+  const unverifiedVersions: string[] = [];
+  const integrityMismatches: { versionId: string; reason: string }[] = [];
+  const transferFailures: { versionId: string; reason: string }[] = [];
+  let exportedCount = 0;
+  let cancelled = false;
+  let metadataPartsExported = 0;
+  let metadataPartsTotal = 0;
+  let pinId: string | undefined;
+  let snapshotId: string | undefined;
+  let formatVersion: 1 | 2 = 2;
+
+  const downloadBinary = async (v: Pick<FileBackupVersion, "id" | "size_bytes" | "sha256" | "state">) => {
+    const filename = `${v.id}.bin`;
+    const qs = pinId ? `?pin_id=${encodeURIComponent(pinId)}` : "";
+    try {
+      const res = await fetchAuthenticatedResponse(`/files/backup/objects/${encodeURIComponent(v.id)}${qs}`, opts.signal);
+      if (opts.directoryHandle) {
+        const fh = await opts.directoryHandle.getFileHandle(filename, { create: true });
+        const ws = await fh.createWritable();
+        const hasher = new StreamingSha256();
+        let observedBytes = 0;
+        try {
+          if (res.body) {
+            const reader = res.body.getReader();
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (!value || value.byteLength === 0) continue;
+              observedBytes += value.byteLength;
+              hasher.update(value);
+              await ws.write(value);
+            }
+          } else {
+            const buf = new Uint8Array(await res.arrayBuffer());
+            observedBytes = buf.byteLength;
+            hasher.update(buf);
+            await ws.write(buf);
+          }
+          if (observedBytes !== v.size_bytes) {
+            const err = new Error(`Size mismatch while exporting ${filename}: expected ${v.size_bytes}, got ${observedBytes}.`);
+            err.name = "IntegrityMismatchError";
+            throw err;
+          }
+          if (v.sha256) {
+            const digest = hasher.digestHex();
+            if (digest.toLowerCase() !== v.sha256.toLowerCase()) {
+              const err = new Error(`Checksum mismatch while exporting version ${v.id}.`);
+              err.name = "IntegrityMismatchError";
+              throw err;
+            }
+          } else {
+            unverifiedVersions.push(v.id);
+          }
+          await ws.close();
+        } catch (writeErr) {
+          // Abort discards the staged write. Removing the entry could delete an earlier backup.
+          await ws.abort?.(writeErr).catch(() => {});
+          throw writeErr;
+        }
+      } else {
+        // Sequential single-file download: verify and drop each Blob before fetching the next.
+        const blob = await res.blob();
+        if (blob.size !== v.size_bytes) {
+          const err = new Error(`Size mismatch while exporting ${filename}: expected ${v.size_bytes}, got ${blob.size}.`);
+          err.name = "IntegrityMismatchError";
+          throw err;
+        }
+        if (v.sha256) {
+          const digest = await computeBlobSha256Hex(blob);
+          if (digest.toLowerCase() !== v.sha256.toLowerCase()) {
+            const err = new Error(`Checksum mismatch while exporting version ${v.id}.`);
+            err.name = "IntegrityMismatchError";
+            throw err;
+          }
+        } else {
+          unverifiedVersions.push(v.id);
+        }
+        downloadBlob(blob, filename);
+      }
+      exportedCount++;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        cancelled = true;
+        return;
+      }
+      if (err instanceof ApiError && (err.reason === "FILES_CONTENT_MISSING" || err.status === 404)) {
+        unexpectedMissingR2.push(v.id);
+      } else if (err instanceof Error && err.name === "IntegrityMismatchError") {
+        integrityMismatches.push({ versionId: v.id, reason: err.message });
+      } else {
+        transferFailures.push({
+          versionId: v.id,
+          reason: err instanceof Error ? err.message : "Export error",
+        });
+      }
+    }
+  };
+
+  // Try v2 cursor-based multipart export session first; fall back to legacy v1 only on 404.
+  let sessionInfo: FileBackupExportSessionInfo | null = null;
+  let legacyManifest: FileBackupManifest | null = null;
   try {
-    // Without a streaming directory handle, refuse unbounded browser downloads cleanly instead of OOMing.
+    const startRes = await api<{ session: FileBackupExportSessionInfo }>("/files/backup/export/sessions", {
+      method: "POST",
+      body: { pin: true, ...(opts.partMaxBytes ? { part_max_bytes: opts.partMaxBytes } : {}) },
+      signal: opts.signal,
+    });
+    sessionInfo = startRes.session;
+    pinId = sessionInfo.pin_id;
+    snapshotId = sessionInfo.snapshot_id;
+    formatVersion = 2;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      legacyManifest = await api<FileBackupManifest>("/files/backup/export", {
+        method: "POST",
+        body: { pin: true },
+        signal: opts.signal,
+      });
+      pinId = legacyManifest.pin_id;
+      snapshotId = legacyManifest.snapshot_id;
+      formatVersion = 1;
+    } else {
+      throw err;
+    }
+  }
+
+  try {
+    if (sessionInfo) {
+      // Check browser fallback limits BEFORE streaming metadata/binaries when no directory handle is present.
+      if (!opts.directoryHandle) {
+        const totalBytes = sessionInfo.totals.total_binary_bytes;
+        const fileCount = sessionInfo.totals.ready_versions;
+        if (totalBytes > maxFallbackBytes || fileCount > maxFallbackFiles) {
+          const placeholderIndex: FileBackupManifestIndex = {
+            format: FILE_BACKUP_FORMAT,
+            version: FILE_BACKUP_MULTIPART_VERSION,
+            multipart: true,
+            snapshot_id: sessionInfo.snapshot_id,
+            ...(sessionInfo.pin_id ? { pin_id: sessionInfo.pin_id } : {}),
+            exported_at: sessionInfo.exported_at,
+            app_version: sessionInfo.app_version,
+            metadata_only: sessionInfo.metadata_only,
+            part_max_bytes: sessionInfo.part_max_bytes,
+            total_parts: 1,
+            totals: sessionInfo.totals,
+            parts: [],
+            manifest_sha256: "",
+          };
+          const counters: FilesBackupCounters = {
+            metadataPartsExported: 0,
+            metadataPartsTotal: 1,
+            exported: 0,
+            reused: 0,
+            knownMissingSource: sessionInfo.totals.missing_versions,
+            unexpectedMissingR2: 0,
+            integrityMismatches: 0,
+            failedTransfers: 0,
+            unverified: 0,
+            cancelled: false,
+            fatalError: true,
+          };
+          const evaluation = evaluateBackupCompletion(counters);
+          return {
+            mode: "limit_exceeded",
+            formatVersion: 2,
+            status: evaluation.status,
+            issues: evaluation.issues,
+            counters,
+            manifest: placeholderIndex,
+            index: placeholderIndex,
+            totalVersions: fileCount,
+            exportedCount: 0,
+            unverifiedVersions: [],
+            missingVersions: [],
+            knownMissingSource: [],
+            unexpectedMissingR2: [],
+            integrityMismatches: [],
+            failedVersions: [],
+            cancelled: false,
+            exceedsBrowserLimit: {
+              totalBytes,
+              maxBytes: maxFallbackBytes,
+              fileCount,
+              maxFiles: maxFallbackFiles,
+            },
+          };
+        }
+      }
+
+      const descriptors: FileBackupPartDescriptor[] = [];
+      const readyVersions: Pick<FileBackupVersion, "id" | "size_bytes" | "sha256" | "state">[] = [];
+      let cursor: string | null = sessionInfo.initial_cursor;
+
+      for (;;) {
+        if (opts.signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        const qs = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+        const res = await fetchAuthenticatedResponse(
+          `/files/backup/export/sessions/${encodeURIComponent(sessionInfo.snapshot_id)}/part${qs}`,
+          opts.signal,
+        );
+        const rawBytes = new Uint8Array(await res.arrayBuffer());
+        const actualSha = sha256BytesHex(rawBytes);
+        const headerSha = res.headers.get("x-backup-part-sha256");
+        if (headerSha && headerSha.toLowerCase() !== actualSha) {
+          throw new Error("Backup metadata part failed SHA-256 verification.");
+        }
+        const part = fileBackupPartSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawBytes)));
+        const recordsSha = sha256Utf8Hex(canonicalPartRecordsJson(part.records));
+        if (recordsSha !== part.records_sha256.toLowerCase()) {
+          throw new Error(`Backup metadata part ${part.part_index} failed records_sha256 verification.`);
+        }
+        const filename = res.headers.get("x-backup-part-filename") ?? `talorys-files-manifest-part-${String(part.part_index).padStart(4, "0")}.json`;
+        if (!filterSet) {
+          if (opts.directoryHandle) {
+            const fh = await opts.directoryHandle.getFileHandle(filename, { create: true });
+            const ws = await fh.createWritable();
+            try {
+              await ws.write(rawBytes);
+              await ws.close();
+            } catch (writeErr) {
+              await ws.abort?.(writeErr).catch(() => {});
+              throw writeErr;
+            }
+          } else {
+            downloadBlob(new Blob([rawBytes], { type: "application/json" }), filename);
+          }
+        }
+        descriptors.push({
+          part_index: part.part_index,
+          part_id: part.part_id,
+          filename,
+          byte_length: rawBytes.byteLength,
+          sha256: actualSha,
+          records_sha256: recordsSha,
+          counts: part.counts,
+        });
+        for (const v of part.records.versions) {
+          if (v.state !== "ready") {
+            knownMissingSource.push(v.id);
+          } else if (!filterSet || filterSet.has(v.id)) {
+            readyVersions.push({ id: v.id, size_bytes: v.size_bytes, sha256: v.sha256, state: v.state });
+          }
+        }
+        metadataPartsExported = descriptors.length;
+        if (res.headers.get("x-backup-done") === "true") {
+          metadataPartsTotal = descriptors.length;
+          break;
+        }
+        cursor = res.headers.get("x-backup-next-cursor");
+        if (!cursor) throw new Error("Backup export stream ended without next cursor.");
+      }
+
+      const index: FileBackupManifestIndex = {
+        format: FILE_BACKUP_FORMAT,
+        version: FILE_BACKUP_MULTIPART_VERSION,
+        multipart: true,
+        snapshot_id: sessionInfo.snapshot_id,
+        ...(sessionInfo.pin_id ? { pin_id: sessionInfo.pin_id } : {}),
+        exported_at: sessionInfo.exported_at,
+        app_version: sessionInfo.app_version,
+        metadata_only: sessionInfo.metadata_only,
+        part_max_bytes: sessionInfo.part_max_bytes,
+        total_parts: Math.max(1, descriptors.length),
+        totals: sessionInfo.totals,
+        parts: descriptors,
+        manifest_sha256: sha256Utf8Hex(manifestDigestInput(descriptors)),
+      };
+
+      if (!cancelled && !filterSet) {
+        const indexJson = JSON.stringify(index, null, 2);
+        if (opts.directoryHandle) {
+          const fh = await opts.directoryHandle.getFileHandle(FILE_BACKUP_MANIFEST_FILENAME, { create: true });
+          const ws = await fh.createWritable();
+          try {
+            await ws.write(indexJson);
+            await ws.close();
+          } catch (writeErr) {
+            await ws.abort?.(writeErr).catch(() => {});
+            throw writeErr;
+          }
+        } else {
+          downloadBlob(new Blob([indexJson], { type: "application/json" }), FILE_BACKUP_MANIFEST_FILENAME);
+        }
+      }
+
+      for (let i = 0; i < readyVersions.length; i++) {
+        if (cancelled || opts.signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        const v = readyVersions[i]!;
+        await downloadBinary(v);
+        opts.onProgress?.(i + 1, readyVersions.length, v.id);
+      }
+
+      const counters: FilesBackupCounters = {
+        metadataPartsExported,
+        metadataPartsTotal: metadataPartsTotal || descriptors.length,
+        exported: exportedCount,
+        reused: 0,
+        knownMissingSource: knownMissingSource.length,
+        unexpectedMissingR2: unexpectedMissingR2.length,
+        integrityMismatches: integrityMismatches.length,
+        failedTransfers: transferFailures.length,
+        unverified: unverifiedVersions.length,
+        cancelled,
+      };
+      const evaluation = evaluateBackupCompletion(counters);
+      return {
+        mode: opts.directoryHandle ? "directory" : "sequential",
+        formatVersion: 2,
+        status: evaluation.status,
+        issues: evaluation.issues,
+        counters,
+        manifest: index,
+        index,
+        totalVersions: readyVersions.length,
+        exportedCount,
+        unverifiedVersions,
+        missingVersions: [...knownMissingSource, ...unexpectedMissingR2],
+        knownMissingSource,
+        unexpectedMissingR2,
+        integrityMismatches,
+        failedVersions: [...integrityMismatches, ...transferFailures],
+        cancelled,
+      };
+    }
+
+    // Legacy v1 single-manifest export fallback.
+    const manifest = legacyManifest!;
+    metadataPartsTotal = 1;
+    const readyVersions = manifest.versions.filter((v) => v.state === "ready" && (!filterSet || filterSet.has(v.id)));
+    for (const v of manifest.versions) {
+      if (v.state !== "ready") knownMissingSource.push(v.id);
+    }
+
     if (!opts.directoryHandle) {
       const totalBytes = readyVersions.reduce((sum, v) => sum + v.size_bytes, 0);
       if (totalBytes > maxFallbackBytes || readyVersions.length > maxFallbackFiles) {
+        const counters: FilesBackupCounters = {
+          metadataPartsExported: 0,
+          metadataPartsTotal: 1,
+          exported: 0,
+          reused: 0,
+          knownMissingSource: knownMissingSource.length,
+          unexpectedMissingR2: 0,
+          integrityMismatches: 0,
+          failedTransfers: 0,
+          unverified: 0,
+          cancelled: false,
+          fatalError: true,
+        };
+        const evaluation = evaluateBackupCompletion(counters);
         return {
           mode: "limit_exceeded",
+          formatVersion: 1,
+          status: evaluation.status,
+          issues: evaluation.issues,
+          counters,
           manifest,
           totalVersions: readyVersions.length,
           exportedCount: 0,
           unverifiedVersions: [],
-          missingVersions,
+          missingVersions: [...knownMissingSource],
+          knownMissingSource,
+          unexpectedMissingR2: [],
+          integrityMismatches: [],
           failedVersions: [],
           cancelled: false,
           exceedsBrowserLimit: {
@@ -472,154 +864,319 @@ export async function exportCompleteFilesBackup(opts: {
     const manifestJson = JSON.stringify(manifest, null, 2);
     if (!filterSet) {
       if (opts.directoryHandle) {
-        const fh = await opts.directoryHandle.getFileHandle("talorys-files-manifest.json", { create: true });
+        const fh = await opts.directoryHandle.getFileHandle(FILE_BACKUP_MANIFEST_FILENAME, { create: true });
         const ws = await fh.createWritable();
         await ws.write(manifestJson);
         await ws.close();
       } else {
-        downloadBlob(new Blob([manifestJson], { type: "application/json" }), "talorys-files-manifest.json");
+        downloadBlob(new Blob([manifestJson], { type: "application/json" }), FILE_BACKUP_MANIFEST_FILENAME);
       }
     }
+    metadataPartsExported = 1;
 
     for (let i = 0; i < readyVersions.length; i++) {
-      if (opts.signal?.aborted) {
+      if (cancelled || opts.signal?.aborted) {
         cancelled = true;
         break;
       }
       const v = readyVersions[i]!;
-      const filename = `${v.id}.bin`;
-      const qs = pinId ? `?pin_id=${encodeURIComponent(pinId)}` : "";
-
-      try {
-        const res = await fetchAuthenticatedResponse(`/files/backup/objects/${encodeURIComponent(v.id)}${qs}`, opts.signal);
-        if (opts.directoryHandle) {
-          const fh = await opts.directoryHandle.getFileHandle(filename, { create: true });
-          const ws = await fh.createWritable();
-          const hasher = new StreamingSha256();
-          let observedBytes = 0;
-          try {
-            if (res.body) {
-              const reader = res.body.getReader();
-              for (;;) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                if (!value || value.byteLength === 0) continue;
-                observedBytes += value.byteLength;
-                hasher.update(value);
-                await ws.write(value);
-              }
-            } else {
-              const buf = new Uint8Array(await res.arrayBuffer());
-              observedBytes = buf.byteLength;
-              hasher.update(buf);
-              await ws.write(buf);
-            }
-            if (observedBytes !== v.size_bytes) {
-              throw new Error(`Size mismatch while exporting ${filename}: expected ${v.size_bytes}, got ${observedBytes}.`);
-            }
-            if (v.sha256) {
-              const digest = hasher.digestHex();
-              if (digest.toLowerCase() !== v.sha256.toLowerCase()) {
-                throw new Error(`Checksum mismatch while exporting version ${v.id}.`);
-              }
-            } else {
-              unverifiedVersions.push(v.id);
-            }
-            await ws.close();
-          } catch (writeErr) {
-            // Abort discards the staged write. Removing the entry could delete an earlier backup.
-            await ws.abort?.(writeErr).catch(() => {});
-            throw writeErr;
-          }
-        } else {
-          // Sequential single-file download: verify and drop each Blob before fetching the next.
-          const blob = await res.blob();
-          if (blob.size !== v.size_bytes) {
-            throw new Error(`Size mismatch while exporting ${filename}: expected ${v.size_bytes}, got ${blob.size}.`);
-          }
-          if (v.sha256) {
-            const digest = await computeBlobSha256Hex(blob);
-            if (digest.toLowerCase() !== v.sha256.toLowerCase()) {
-              throw new Error(`Checksum mismatch while exporting version ${v.id}.`);
-            }
-          } else {
-            unverifiedVersions.push(v.id);
-          }
-          downloadBlob(blob, filename);
-        }
-        exportedCount++;
-      } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") {
-          cancelled = true;
-          break;
-        }
-        if (err instanceof ApiError && err.reason === "FILES_CONTENT_MISSING") {
-          missingVersions.push(v.id);
-        } else {
-          failedVersions.push({
-            versionId: v.id,
-            reason: err instanceof Error ? err.message : "Export error",
-          });
-        }
-      }
+      await downloadBinary(v);
       opts.onProgress?.(i + 1, readyVersions.length, v.id);
     }
 
+    const counters: FilesBackupCounters = {
+      metadataPartsExported,
+      metadataPartsTotal,
+      exported: exportedCount,
+      reused: 0,
+      knownMissingSource: knownMissingSource.length,
+      unexpectedMissingR2: unexpectedMissingR2.length,
+      integrityMismatches: integrityMismatches.length,
+      failedTransfers: transferFailures.length,
+      unverified: unverifiedVersions.length,
+      cancelled,
+    };
+    const evaluation = evaluateBackupCompletion(counters);
     return {
       mode: opts.directoryHandle ? "directory" : "sequential",
+      formatVersion: 1,
+      status: evaluation.status,
+      issues: evaluation.issues,
+      counters,
       manifest,
       totalVersions: readyVersions.length,
       exportedCount,
       unverifiedVersions,
-      missingVersions,
-      failedVersions,
+      missingVersions: [...knownMissingSource, ...unexpectedMissingR2],
+      knownMissingSource,
+      unexpectedMissingR2,
+      integrityMismatches,
+      failedVersions: [...integrityMismatches, ...transferFailures],
       cancelled,
     };
   } finally {
     if (pinId) {
       await api(`/files/backup/pins/${encodeURIComponent(pinId)}`, { method: "DELETE" }).catch(() => {});
+    } else if (snapshotId && formatVersion === 2) {
+      await api(`/files/backup/export/sessions/${encodeURIComponent(snapshotId)}`, { method: "DELETE" }).catch(() => {});
     }
   }
 }
 
-interface ImportSummary {
+export interface ImportSummary {
+  folders_imported?: number;
   files_imported: number;
   versions_reused: number;
   versions_awaiting_binary: number;
   awaiting_version_ids: string[];
+  awaiting_truncated?: boolean;
   unverified_version_ids?: string[];
-  skipped_links?: number;
+  unverified_count?: number;
+  known_missing_version_ids?: string[];
+  known_missing_source_count?: number;
+  links_imported?: number;
+  skipped_links?: { link_id: string; reason: string }[];
+  skipped_links_count?: number;
   conflicts: { version_id: string; reason: string }[];
+  conflicts_count?: number;
 }
 
-/** Only upload versions the server staged for this manifest, streaming one file at a time. */
+export interface CompleteFilesRestoreResult {
+  formatVersion: 1 | 2;
+  status: BackupCompletionStatus;
+  issues: BackupIssueCode[];
+  counters: FilesRestoreCounters;
+  summary: ImportSummary;
+  sessionId?: string;
+  missingPartFiles?: { partIndex: number; filename: string }[];
+  failedParts?: { partIndex: number; filename: string; reason: string }[];
+  binaries_restored: number;
+  binaries_reused: number;
+  binaries_failed: string[];
+  binaries_missing: number;
+}
+
+/**
+ * Restores a complete Files backup (v2 multipart OR legacy v1 single-manifest), streaming one part
+ * and one binary at a time. Supports retrying failed or missing metadata parts without restarting
+ * the entire restore session, and evaluates explicit `complete` / `partial` / `failed` semantics.
+ */
 export async function importCompleteFilesBackup(
   manifestJson: unknown,
   binaryFiles: File[],
   onProgress?: (done: number, total: number) => void,
   signal?: AbortSignal,
-) {
-  const { imported } = await api<{ imported: ImportSummary }>("/files/backup/import/manifest", {
-    method: "POST",
-    body: manifestJson,
-    signal,
-  });
-  if (!Array.isArray(imported.awaiting_version_ids)) throw new Error(i18nNow().t("common.somethingWentWrong"));
-  const pending = new Set(imported.awaiting_version_ids);
-  for (const conflict of imported.conflicts) pending.delete(conflict.version_id);
+  opts: { partFiles?: File[] } = {},
+): Promise<CompleteFilesRestoreResult> {
+  const isMultipartV2 =
+    typeof manifestJson === "object"
+    && manifestJson !== null
+    && (manifestJson as { version?: unknown; multipart?: unknown }).version === FILE_BACKUP_MULTIPART_VERSION
+    && (manifestJson as { multipart?: unknown }).multipart === true;
+
+  let formatVersion: 1 | 2 = isMultipartV2 ? 2 : 1;
+  let imported: ImportSummary;
+  let sessionId: string | undefined;
+  let metadataPartsUploaded = 0;
+  let metadataPartsTotal = 1;
+  const pendingItems: { version_id: string; source_missing: boolean }[] = [];
+  let metadataOnly = false;
+
+  if (isMultipartV2) {
+    const parsedIdx = fileBackupIndexSchema.safeParse(manifestJson);
+    if (!parsedIdx.success) throw new Error(i18nNow().t("settings.invalidJsonFile"));
+    const index = parsedIdx.data;
+    const structErr = validateFileBackupIndexStructure(index);
+    if (structErr) throw new Error(structErr);
+    metadataOnly = index.metadata_only;
+    metadataPartsTotal = index.total_parts;
+
+    const { session } = await api<{ session: FileBackupImportSessionInfo }>("/files/backup/import/sessions", {
+      method: "POST",
+      body: index,
+      signal,
+    });
+    sessionId = session.session_id;
+    metadataPartsUploaded = session.uploaded_part_indices.length;
+
+    // Locate part JSON files from explicit partFiles OR binaryFiles (when the user selected the whole backup folder).
+    const partLookup = new Map<string, File>();
+    for (const f of [...(opts.partFiles ?? []), ...binaryFiles]) {
+      if (f.name.endsWith(".json") && !partLookup.has(f.name)) partLookup.set(f.name, f);
+    }
+    const partDescByIdx = new Map(index.parts.map((p) => [p.part_index, p]));
+    const missingPartFiles: { partIndex: number; filename: string }[] = [];
+    const failedParts: { partIndex: number; filename: string; reason: string }[] = [];
+    let cancelledParts = false;
+
+    for (const partIndex of session.missing_part_indices) {
+      if (signal?.aborted) {
+        cancelledParts = true;
+        break;
+      }
+      const desc = partDescByIdx.get(partIndex);
+      if (!desc) continue;
+      const partFile = partLookup.get(desc.filename);
+      if (!partFile) {
+        missingPartFiles.push({ partIndex, filename: desc.filename });
+        continue;
+      }
+      try {
+        const res = await fetch(
+          `/api/files/backup/import/sessions/${encodeURIComponent(session.session_id)}/parts/${partIndex}`,
+          {
+            method: "PUT",
+            credentials: "same-origin",
+            headers: { [CSRF_HEADER]: "1", "content-type": "application/json; charset=utf-8" },
+            body: partFile,
+            signal,
+          },
+        );
+        if (!res.ok) {
+          if (res.status === 401) notifyUnauthorized();
+          let errBody: Partial<ApiErrorBody> = {};
+          try {
+            errBody = (await res.json()) as ApiErrorBody;
+          } catch {
+            /* ignore */
+          }
+          failedParts.push({
+            partIndex,
+            filename: desc.filename,
+            reason: errBody.error?.message ?? `HTTP ${res.status}`,
+          });
+        } else {
+          metadataPartsUploaded++;
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          cancelledParts = true;
+          break;
+        }
+        failedParts.push({
+          partIndex,
+          filename: desc.filename,
+          reason: err instanceof Error ? err.message : "Upload failed",
+        });
+      }
+    }
+
+    if (cancelledParts || missingPartFiles.length > 0 || failedParts.length > 0 || metadataPartsUploaded < metadataPartsTotal) {
+      const counters: FilesRestoreCounters = {
+        metadataPartsUploaded,
+        metadataPartsTotal,
+        foldersImported: 0,
+        filesImported: 0,
+        linksImported: 0,
+        restored: 0,
+        reused: 0,
+        knownMissingSource: 0,
+        missingLocal: 0,
+        integrityMismatches: 0,
+        failedTransfers: failedParts.length,
+        conflicts: 0,
+        skippedLinks: 0,
+        unverified: 0,
+        cancelled: cancelledParts,
+        fatalError: !cancelledParts,
+      };
+      const evaluation = evaluateRestoreCompletion(counters);
+      return {
+        formatVersion: 2,
+        status: evaluation.status,
+        issues: evaluation.issues,
+        counters,
+        summary: {
+          files_imported: 0,
+          versions_reused: 0,
+          versions_awaiting_binary: 0,
+          awaiting_version_ids: [],
+          conflicts: [],
+        },
+        sessionId,
+        missingPartFiles,
+        failedParts,
+        binaries_restored: 0,
+        binaries_reused: 0,
+        binaries_failed: [],
+        binaries_missing: 0,
+      };
+    }
+
+    const committed = await api<{ imported: ImportSummary; session_id: string }>(
+      `/files/backup/import/sessions/${encodeURIComponent(session.session_id)}/commit`,
+      { method: "POST", body: {}, signal },
+    );
+    imported = committed.imported;
+
+    if (!metadataOnly) {
+      let pendingCursor: string | undefined;
+      for (;;) {
+        const qs = pendingCursor ? `?cursor=${encodeURIComponent(pendingCursor)}&limit=500` : "?limit=500";
+        const page = await api<FileBackupImportPendingPage>(
+          `/files/backup/import/sessions/${encodeURIComponent(session.session_id)}/pending${qs}`,
+          { method: "GET", signal },
+        );
+        for (const item of page.items) {
+          pendingItems.push({ version_id: item.version_id, source_missing: item.source_missing });
+        }
+        if (!page.has_more || !page.next_cursor) break;
+        pendingCursor = page.next_cursor;
+      }
+    }
+  } else {
+    formatVersion = 1;
+    const { imported: v1Imported } = await api<{ imported: ImportSummary }>("/files/backup/import/manifest", {
+      method: "POST",
+      body: manifestJson,
+      signal,
+    });
+    imported = v1Imported;
+    metadataPartsUploaded = 1;
+    if (!Array.isArray(imported.awaiting_version_ids)) throw new Error(i18nNow().t("common.somethingWentWrong"));
+    const legacyObj = (typeof manifestJson === "object" && manifestJson !== null ? manifestJson : {}) as {
+      metadata_only?: boolean;
+      missing_versions?: string[];
+      versions?: { id: string; state?: string }[];
+    };
+    metadataOnly = Boolean(legacyObj.metadata_only);
+    const knownMissingSet = new Set<string>([
+      ...(imported.known_missing_version_ids ?? []),
+      ...(Array.isArray(legacyObj.missing_versions) ? legacyObj.missing_versions : []),
+      ...(Array.isArray(legacyObj.versions) ? legacyObj.versions.filter((v) => v.state !== "ready").map((v) => v.id) : []),
+    ]);
+    const conflictIds = new Set(imported.conflicts.map((c) => c.version_id));
+    if (!metadataOnly) {
+      for (const vid of imported.awaiting_version_ids) {
+        if (!conflictIds.has(vid)) {
+          pendingItems.push({ version_id: vid, source_missing: knownMissingSet.has(vid) });
+        }
+      }
+    }
+  }
+
+  const pendingMap = new Map(pendingItems.map((p) => [p.version_id, p]));
   const uuidRe = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.bin$/i;
   const matched = new Map<string, File>();
   for (const file of binaryFiles) {
     const id = uuidRe.exec(file.name)?.[1];
-    if (id && pending.has(id) && !matched.has(id)) matched.set(id, file);
+    if (id && pendingMap.has(id) && !matched.has(id)) matched.set(id, file);
   }
 
   let restored = 0;
   let reused = imported.versions_reused;
   const failed: string[] = [];
+  let integrityMismatches = 0;
+  let failedTransfers = 0;
+  let unverified = 0;
+  let cancelled = false;
   let completed = 0;
+
   for (const [versionId, file] of matched) {
-    if (signal?.aborted) break;
+    if (signal?.aborted) {
+      cancelled = true;
+      break;
+    }
     try {
       const res = await fetch(`/api/files/backup/import/objects/${encodeURIComponent(versionId)}`, {
         method: "PUT",
@@ -630,29 +1187,80 @@ export async function importCompleteFilesBackup(
       });
       if (!res.ok) {
         if (res.status === 401) notifyUnauthorized();
+        let errBody: Partial<ApiErrorBody> = {};
+        try {
+          errBody = (await res.json()) as ApiErrorBody;
+        } catch {
+          /* ignore */
+        }
+        if (isIntegrityApiError(errBody)) integrityMismatches++;
+        else failedTransfers++;
         failed.push(file.name);
       } else {
-        const { object } = (await res.json()) as { object: { version_id: string; reused: boolean } };
+        const { object } = (await res.json()) as { object: { version_id: string; reused: boolean; verified?: boolean } };
         if (object.version_id !== versionId || typeof object.reused !== "boolean") {
+          failedTransfers++;
           failed.push(file.name);
         } else {
-          pending.delete(versionId);
+          pendingMap.delete(versionId);
           if (object.reused) reused++;
           else restored++;
+          if (object.verified === false) unverified++;
         }
       }
     } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") break;
+      if (err instanceof DOMException && err.name === "AbortError") {
+        cancelled = true;
+        break;
+      }
+      failedTransfers++;
       failed.push(file.name);
     }
     onProgress?.(++completed, matched.size);
   }
 
+  // Classify remaining un-uploaded awaiting versions into knownMissingSource vs missingLocal (excluding already-failed uploads).
+  const failedIds = new Set(failed.map((name) => uuidRe.exec(name)?.[1]).filter(Boolean));
+  let knownMissingSource = 0;
+  let missingLocal = 0;
+  for (const item of pendingMap.values()) {
+    if (failedIds.has(item.version_id)) continue;
+    if (item.source_missing) knownMissingSource++;
+    else missingLocal++;
+  }
+
+  const conflictsCount = imported.conflicts_count ?? imported.conflicts.length;
+  const skippedLinksCount = imported.skipped_links_count ?? (Array.isArray(imported.skipped_links) ? imported.skipped_links.length : 0);
+
+  const counters: FilesRestoreCounters = {
+    metadataPartsUploaded,
+    metadataPartsTotal,
+    foldersImported: imported.folders_imported ?? 0,
+    filesImported: imported.files_imported,
+    linksImported: imported.links_imported ?? 0,
+    restored,
+    reused,
+    knownMissingSource,
+    missingLocal,
+    integrityMismatches,
+    failedTransfers,
+    conflicts: conflictsCount,
+    skippedLinks: skippedLinksCount,
+    unverified,
+    cancelled,
+  };
+  const evaluation = evaluateRestoreCompletion(counters);
+
   return {
+    formatVersion,
+    status: evaluation.status,
+    issues: evaluation.issues,
+    counters,
     summary: imported,
+    ...(sessionId ? { sessionId } : {}),
     binaries_restored: restored,
     binaries_reused: reused,
     binaries_failed: failed,
-    binaries_missing: pending.size,
+    binaries_missing: pendingMap.size,
   };
 }

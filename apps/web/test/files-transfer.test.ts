@@ -329,12 +329,193 @@ describe("Bounded-memory complete Files backup export & restore", () => {
       .map((id) => new File(["data"], `${id}.bin`));
     const result = await importCompleteFilesBackup({}, binaries);
     expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(result).toEqual({
+    expect(result).toMatchObject({
+      formatVersion: 1,
+      status: "partial",
       summary: imported,
       binaries_restored: 1,
       binaries_reused: 2,
       binaries_failed: [`${failed}.bin`],
       binaries_missing: 2,
     });
+    expect(result.counters.missingLocal).toBe(1);
+    expect(result.counters.failedTransfers).toBe(1);
+    expect(result.counters.conflicts).toBe(1);
+  });
+
+  it("supports multipart v2 streaming export and resumable per-part retry on restore in browser", async () => {
+    const [v1, v2] = [crypto.randomUUID(), crypto.randomUUID()];
+    const [f1, f2] = [crypto.randomUUID(), crypto.randomUUID()];
+    const snapId = crypto.randomUUID();
+    const sessId = crypto.randomUUID();
+    const b1 = new TextEncoder().encode("Multipart web file 1");
+    const b2 = new TextEncoder().encode("Multipart web file 2");
+    const ts = "2026-06-01T00:00:00.000Z";
+    const dir = makeMemoryDir();
+
+    const makePart = (idx: number, fid: string, vid: string, bytes: Uint8Array) => {
+      const records = {
+        folders: [],
+        files: [{ id: fid, folder_id: null, name: `f${idx}.txt`, description: "中文 🚀", favorite: false, current_version_id: vid, state: "active", created_at: ts, updated_at: ts, trashed_at: null }],
+        versions: [{ id: vid, file_id: fid, version_number: 1, size_bytes: bytes.byteLength, declared_mime: "text/plain", detected_mime: "text/plain", sha256: sha256Node(bytes), state: "ready", created_at: ts }],
+        links: [],
+      };
+      const recordsSha = sha256Node(JSON.stringify(records));
+      const obj = {
+        format: "talorys-files-manifest-part",
+        version: 2,
+        snapshot_id: snapId,
+        part_index: idx,
+        part_id: `part-000${idx}`,
+        exported_at: ts,
+        app_version: "0.5.0",
+        metadata_only: false,
+        records,
+        counts: { folders: 0, files: 1, versions: 1, links: 0 },
+        records_sha256: recordsSha,
+      };
+      const json = JSON.stringify(obj);
+      const raw = new TextEncoder().encode(json);
+      return { raw, sha: sha256Node(raw), recordsSha, filename: `talorys-files-manifest-part-000${idx}.json`, idx };
+    };
+
+    const p1 = makePart(1, f1, v1, b1);
+    const p2 = makePart(2, f2, v2, b2);
+    const uploadedParts = new Set<number>();
+    let failPart2Once = true;
+
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/files/backup/export/sessions" && method === "POST") {
+        return Response.json({
+          session: {
+            snapshot_id: snapId,
+            pin_id: snapId,
+            exported_at: ts,
+            app_version: "0.5.0",
+            metadata_only: false,
+            part_max_bytes: 4096,
+            totals: { folders: 0, files: 2, versions: 2, ready_versions: 2, missing_versions: 0, unverified_versions: 0, links: 0, total_binary_bytes: b1.byteLength + b2.byteLength },
+            initial_cursor: "c1",
+            expires_at: "2026-06-01T02:00:00.000Z",
+          },
+        });
+      }
+      if (url.includes(`/api/files/backup/export/sessions/${snapId}/part?cursor=c1`)) {
+        return new Response(p1.raw, {
+          status: 200,
+          headers: {
+            "x-backup-part-index": "1",
+            "x-backup-part-id": "part-0001",
+            "x-backup-part-filename": p1.filename,
+            "x-backup-part-sha256": p1.sha,
+            "x-backup-done": "false",
+            "x-backup-next-cursor": "c2",
+          },
+        });
+      }
+      if (url.includes(`/api/files/backup/export/sessions/${snapId}/part?cursor=c2`)) {
+        return new Response(p2.raw, {
+          status: 200,
+          headers: {
+            "x-backup-part-index": "2",
+            "x-backup-part-id": "part-0002",
+            "x-backup-part-filename": p2.filename,
+            "x-backup-part-sha256": p2.sha,
+            "x-backup-done": "true",
+          },
+        });
+      }
+      if (url.includes(`/api/files/backup/objects/${v1}`)) return new Response(b1, { status: 200 });
+      if (url.includes(`/api/files/backup/objects/${v2}`)) return new Response(b2, { status: 200 });
+      if (url === `/api/files/backup/pins/${snapId}` && method === "DELETE") return Response.json({ released: 2 });
+
+      if (url === "/api/files/backup/import/sessions" && method === "POST") {
+        const uploaded = [...uploadedParts].sort((a, b) => a - b);
+        const missing = [1, 2].filter((n) => !uploadedParts.has(n));
+        return Response.json({
+          session: {
+            session_id: sessId,
+            snapshot_id: snapId,
+            status: "staging",
+            resumed: uploaded.length > 0,
+            total_parts: 2,
+            uploaded_part_indices: uploaded,
+            missing_part_indices: missing,
+            expires_at: "2026-06-01T06:00:00.000Z",
+          },
+        });
+      }
+      if (url.endsWith(`/api/files/backup/import/sessions/${sessId}/parts/1`) && method === "PUT") {
+        uploadedParts.add(1);
+        return Response.json({ part: { part_index: 1, already_uploaded: false, uploaded_parts: 1, total_parts: 2 } });
+      }
+      if (url.endsWith(`/api/files/backup/import/sessions/${sessId}/parts/2`) && method === "PUT") {
+        if (failPart2Once) {
+          failPart2Once = false;
+          return Response.json({ error: { code: "SERVICE_UNAVAILABLE", message: "Part 2 transient error" } }, { status: 503 });
+        }
+        uploadedParts.add(2);
+        return Response.json({ part: { part_index: 2, already_uploaded: false, uploaded_parts: 2, total_parts: 2 } });
+      }
+      if (url.endsWith(`/api/files/backup/import/sessions/${sessId}/commit`) && method === "POST") {
+        return Response.json({
+          session_id: sessId,
+          imported: { files_imported: 2, versions_reused: 0, versions_awaiting_binary: 2, awaiting_version_ids: [v1, v2], conflicts: [], skipped_links: [] },
+        });
+      }
+      if (url.includes(`/api/files/backup/import/sessions/${sessId}/pending`)) {
+        return Response.json({
+          items: [
+            { version_id: v1, unverified: false, source_missing: false },
+            { version_id: v2, unverified: false, source_missing: false },
+          ],
+          next_cursor: null,
+          has_more: false,
+        });
+      }
+      if (url.endsWith(`/api/files/backup/import/objects/${v1}`) && method === "PUT") {
+        return Response.json({ object: { version_id: v1, reused: false, verified: true } });
+      }
+      if (url.endsWith(`/api/files/backup/import/objects/${v2}`) && method === "PUT") {
+        return Response.json({ object: { version_id: v2, reused: false, verified: true } });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 1. Export v2 multipart to directory
+    const exp = await exportCompleteFilesBackup({ directoryHandle: dir.handle });
+    expect(exp.formatVersion).toBe(2);
+    expect(exp.status).toBe("complete");
+    expect(exp.exportedCount).toBe(2);
+    expect(dir.files.has("talorys-files-manifest.json")).toBe(true);
+    expect(dir.files.has(p1.filename)).toBe(true);
+    expect(dir.files.has(p2.filename)).toBe(true);
+
+    // 2. Import v2 multipart: part 2 fails once (session preserved!), retry uploads ONLY part 2 and succeeds completely!
+    const indexJson = JSON.parse(new TextDecoder().decode(dir.files.get("talorys-files-manifest.json")!));
+    const partFiles = [
+      new File([new Uint8Array(dir.files.get(p1.filename)!)], p1.filename, { type: "application/json" }),
+      new File([new Uint8Array(dir.files.get(p2.filename)!)], p2.filename, { type: "application/json" }),
+    ];
+    const binFiles = [
+      new File([b1], `${v1}.bin`),
+      new File([b2], `${v2}.bin`),
+    ];
+
+    const firstImp = await importCompleteFilesBackup(indexJson, binFiles, undefined, undefined, { partFiles });
+    expect(firstImp.formatVersion).toBe(2);
+    expect(firstImp.status).toBe("failed");
+    expect(firstImp.failedParts).toHaveLength(1);
+    expect(firstImp.failedParts![0]!.partIndex).toBe(2);
+    expect(uploadedParts.has(1)).toBe(true);
+
+    // Retry without restarting: part 1 already uploaded, uploads only part 2, commits, and uploads both binaries!
+    const secondImp = await importCompleteFilesBackup(indexJson, binFiles, undefined, undefined, { partFiles });
+    expect(secondImp.status).toBe("complete");
+    expect(secondImp.binaries_restored).toBe(2);
+    expect(secondImp.binaries_missing).toBe(0);
   });
 });

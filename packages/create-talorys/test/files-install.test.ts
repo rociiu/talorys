@@ -319,7 +319,14 @@ describe("installer: required Files (R2) provisioning", () => {
       { dir: sb.dir, targetDir: outDir, url: origin, password: STRONG_PASSWORD, fetch: mockFetch },
       new ScriptedUi([], false),
     );
-    expect(firstBackup).toEqual({ exported: 2, resumed: 0, missing: 0, failed: [] });
+    expect(firstBackup).toMatchObject({
+      status: "complete",
+      formatVersion: 1,
+      exported: 2,
+      resumed: 0,
+      missing: 0,
+      failed: [],
+    });
     expect(pinReleased).toBe(true);
     expect(existsSync(join(outDir, "talorys-files-manifest.json"))).toBe(true);
     expect(readFileSync(join(outDir, `${ver1}.bin`)).equals(bytes1)).toBe(true);
@@ -331,7 +338,14 @@ describe("installer: required Files (R2) provisioning", () => {
       { dir: sb.dir, targetDir: outDir, url: origin, password: STRONG_PASSWORD, fetch: mockFetch },
       new ScriptedUi([], false),
     );
-    expect(resumedBackup).toEqual({ exported: 0, resumed: 2, missing: 0, failed: [] });
+    expect(resumedBackup).toMatchObject({
+      status: "complete",
+      formatVersion: 1,
+      exported: 0,
+      resumed: 2,
+      missing: 0,
+      failed: [],
+    });
     expect(exportHits).toBe(hitsBeforeResume);
 
     // 3. Streaming restore uploads both files byte-for-byte.
@@ -339,7 +353,16 @@ describe("installer: required Files (R2) provisioning", () => {
       { dir: sb.dir, targetDir: outDir, url: origin, password: STRONG_PASSWORD, fetch: mockFetch },
       new ScriptedUi([], false),
     );
-    expect(restored).toEqual({ filesImported: 2, restored: 2, reused: 0, missing: 0, failed: [], conflicts: 0 });
+    expect(restored).toMatchObject({
+      status: "complete",
+      formatVersion: 1,
+      filesImported: 2,
+      restored: 2,
+      reused: 0,
+      missing: 0,
+      failed: [],
+      conflicts: 0,
+    });
     expect(restoredUploads.get(ver1)?.equals(bytes1)).toBe(true);
     expect(restoredUploads.get(ver2)?.equals(bytes2)).toBe(true);
   });
