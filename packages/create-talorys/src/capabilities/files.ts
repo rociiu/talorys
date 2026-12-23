@@ -6,11 +6,12 @@ import type { Ui } from "../ui";
 import type { Wrangler } from "../wrangler";
 
 export const R2_BILLING_DISCLOSURE = [
-  "Files requires a private Cloudflare R2 Standard bucket and an active R2 subscription.",
-  `• To activate R2, choose the deployment account and complete checkout at ${R2_DASHBOARD_URL}`,
+  "Files is optional and uses a private Cloudflare R2 Standard bucket in your own Cloudflare account.",
+  "• Core Talorys runs on the Cloudflare Workers Free plan with no R2 bucket required.",
+  `• Enabling Files requires an active Cloudflare R2 subscription (choose your account at ${R2_DASHBOARD_URL}).`,
   "• Cloudflare R2 includes monthly free allowances (10 GB-month storage, 1M Class A ops, 10M Class B ops), shared account-wide across all buckets.",
   "• Account-wide usage exceeding Cloudflare's included allowances may incur charges. Talorys' local quota cannot guarantee a zero Cloudflare bill.",
-  "• Your bucket stays private (no public URL or CDN). Updating never deletes your bucket or files.",
+  "• Your bucket stays private (no public URL or CDN). Disabling or updating never deletes your bucket or files.",
 ].join("\n");
 
 export interface FilesProvisioningInput {
@@ -18,14 +19,50 @@ export interface FilesProvisioningInput {
   manifest: Manifest;
   wrangler: Wrangler;
   ui: Ui;
+  /** Provision Files as part of this install, update, or `enable files`. */
+  requestEnable: boolean;
+  /** Billing disclosure was already acknowledged in the calling install/update flow. */
+  billingAcknowledged?: boolean;
+  /** Explicit non-interactive acknowledgment of R2 subscription & overage caveats. */
+  acceptR2Billing?: boolean;
+  /**
+   * When true (first-time setup or optional upgrade, not explicit `enable files`),
+   * declining billing or hitting an R2 permission/subscription denial allows continuing
+   * the deployment without Files instead of blocking core setup/upgrades.
+   */
+  allowFallbackWithoutFiles?: boolean;
+  /** Continue automatically with a warning when R2 access is denied during an optional upgrade. */
+  autoFallbackOnR2Denied?: boolean;
 }
 
-export async function reconcileFilesCapability(input: FilesProvisioningInput): Promise<{ manifest: Manifest; bucketName: string }> {
+function isR2AccessError(error: unknown): error is CliError {
+  if (!(error instanceof CliError)) return false;
+  const text = `${error.message}\n${error.hint ?? ""}\n${error.details ?? ""}`;
+  return /permission|forbidden|unauthorized|not authorized|403|R2 is not enabled|enable R2|R2 subscription|activate R2/i.test(text);
+}
+
+/**
+ * Explicit opt-in & idempotent reconciliation for the optional `FILES` R2 Standard bucket.
+ *
+ * Invariants:
+ *  - Default installs and updates never require R2 or provision a bucket.
+ *  - Enabling Files requires explicit billing disclosure acknowledgment (interactive or `--accept-r2-billing`).
+ *  - Persists intended bucket name in `talorys.json` BEFORE bucket creation so interrupted runs resume safely.
+ *  - Refuses to silently adopt an unrelated pre-existing bucket name on fresh opt-in.
+ *  - Fails closed on update if a previously provisioned bucket is missing (never silently creates a blank replacement).
+ */
+export async function reconcileFilesCapability(input: FilesProvisioningInput): Promise<{ manifest: Manifest; bucketName?: string }> {
   const { dir, wrangler, ui } = input;
   let { manifest } = input;
-  delete manifest.files_declined;
-  if (manifest.files?.provisioned) {
-    manifest.files.enabled = true;
+  const previouslyEnabled = Boolean(manifest.files?.enabled);
+
+  // Case 1: Files not requested and not previously enabled -> untouched default install/update.
+  if (!previouslyEnabled && !input.requestEnable) {
+    return { manifest };
+  }
+
+  // Case 2: Previously enabled & provisioned -> verify bucket still exists; fail closed if missing!
+  if (previouslyEnabled && manifest.files?.provisioned) {
     const bucket = manifest.files.bucket_name;
     const exists = await ui.step(
       `Verifying Files R2 bucket (${bucket})`,
@@ -41,14 +78,61 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
     return { manifest, bucketName: bucket };
   }
 
+  // Case 3: Enabling Files for the first time (or resuming an interrupted bucket creation).
   const bucket = manifest.files?.bucket_name || filesBucketName(manifest.installation_id);
   const creationStarted = manifest.files?.bucket_name === bucket && manifest.files.creation_started;
 
-  const existsBefore = await ui.step(
-    `Checking R2 bucket (${bucket})`,
-    () => wrangler.r2BucketExists(bucket),
-    (ok) => (ok ? `R2 bucket ${bucket} exists` : `R2 bucket ${bucket} does not exist yet`),
-  );
+  if (!manifest.files?.acknowledged_at && !input.billingAcknowledged) {
+    ui.note(R2_BILLING_DISCLOSURE, "Cloudflare R2 disclosure");
+    if (input.acceptR2Billing) {
+      ui.info("Cloudflare R2 subscription and overage disclosure acknowledged via --accept-r2-billing.");
+    } else if (!ui.interactive) {
+      throw new CliError(
+        "Enabling Files requires acknowledging the Cloudflare R2 subscription and overage disclosure.",
+        "Re-run interactively, or pass `--accept-r2-billing` to confirm non-interactively.",
+      );
+    } else {
+      const ok = await ui.confirm("I understand R2 requires a Cloudflare R2 subscription and may incur overage charges. Enable Files?", false);
+      if (!ok) {
+        if (input.allowFallbackWithoutFiles && !previouslyEnabled) {
+          ui.warn("Cloudflare R2 billing acknowledgment declined. Continuing without Files. You can enable Files later with `npx create-talorys@latest enable files`.");
+          const declined: Manifest = { ...manifest, files_declined: true };
+          writeManifest(dir, declined);
+          return { manifest: declined };
+        }
+        throw new CliError("Files setup cancelled. No R2 bucket was created and nothing was changed.");
+      }
+    }
+  }
+
+  let existsBefore: boolean;
+  try {
+    existsBefore = await ui.step(
+      `Checking R2 bucket (${bucket})`,
+      () => wrangler.r2BucketExists(bucket),
+      (ok) => (ok ? `R2 bucket ${bucket} exists` : `R2 bucket ${bucket} does not exist yet`),
+    );
+  } catch (error) {
+    // No creation has been attempted. Keep core installs/upgrades available when R2 is unavailable.
+    if (input.allowFallbackWithoutFiles && !previouslyEnabled && isR2AccessError(error)) {
+      if (input.autoFallbackOnR2Denied) {
+        ui.warn(`${error.message} Continuing without Files. Activate R2 at ${R2_DASHBOARD_URL} and run \`npx create-talorys@latest enable files\` when ready.`);
+        return { manifest };
+      }
+      if (ui.interactive) {
+        ui.warn(`${error.message} Cloudflare R2 may not be activated or accessible for this login (${R2_DASHBOARD_URL}).`);
+        const cont = await ui.confirm(
+          "Continue installation without Files? You can enable Files later with `npx create-talorys@latest enable files`.",
+          true,
+        );
+        if (cont) {
+          ui.info("Continuing installation without Files.");
+          return { manifest };
+        }
+      }
+    }
+    throw error;
+  }
 
   if (existsBefore) {
     if (!creationStarted) {
@@ -59,9 +143,11 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
     }
     ui.success(`Resuming with previously recorded R2 bucket ${bucket}`);
   } else {
+    const cleanedManifest: Manifest = { ...manifest };
+    delete cleanedManifest.files_declined;
     // Only a confirmed absence permits a subsequent retry to resume creation.
     manifest = {
-      ...manifest,
+      ...cleanedManifest,
       files: {
         enabled: true,
         bucket_name: bucket,
@@ -81,19 +167,38 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
     } catch (error) {
       // A definitive rejection gives us no claim to a future bucket of this name.
       // Keep the creation record on timeouts so an interrupted request can resume.
-      if (error instanceof CliError && /permission|forbidden|unauthorized|R2 is not enabled|enable R2|R2 subscription/i.test(error.details ?? "")) {
+      if (isR2AccessError(error)) {
         writeManifest(dir, input.manifest);
+        if (input.allowFallbackWithoutFiles && !previouslyEnabled) {
+          if (input.autoFallbackOnR2Denied) {
+            ui.warn(`Cloudflare rejected R2 bucket creation. Continuing without Files. Activate R2 at ${R2_DASHBOARD_URL} and run \`npx create-talorys@latest enable files\` when ready.`);
+            return { manifest: input.manifest };
+          }
+          if (ui.interactive) {
+            ui.warn(`Cloudflare rejected R2 bucket creation (${R2_DASHBOARD_URL}).`);
+            const cont = await ui.confirm(
+              "Continue installation without Files? You can enable Files later with `npx create-talorys@latest enable files`.",
+              true,
+            );
+            if (cont) {
+              ui.info("Continuing installation without Files.");
+              return { manifest: input.manifest };
+            }
+          }
+        }
       }
       throw error;
     }
   }
 
+  const finalManifest: Manifest = { ...manifest };
+  delete finalManifest.files_declined;
   manifest = markStep(
     dir,
     {
-      ...manifest,
+      ...finalManifest,
       files: {
-        acknowledged_at: manifest.files!.acknowledged_at,
+        acknowledged_at: manifest.files?.acknowledged_at ?? new Date().toISOString(),
         enabled: true,
         bucket_name: bucket,
         provisioned: true,

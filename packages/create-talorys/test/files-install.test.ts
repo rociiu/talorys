@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { main } from "../src/cli";
 import { install } from "../src/install";
 import { backupFilesCli, restoreFilesCli } from "../src/backup-files";
 import { readManifest, writeManifest } from "../src/manifest";
@@ -12,39 +13,61 @@ import { fakeSite, makeSandbox, ScriptedUi, STRONG_PASSWORD } from "./helpers";
 const FAST = { verifyTimeoutMs: 2000 };
 
 function freshAnswers() {
-  return ["", STRONG_PASSWORD, STRONG_PASSWORD, true, true];
+  return ["", STRONG_PASSWORD, STRONG_PASSWORD, true];
 }
 
-describe("installer: required Files (R2) provisioning", () => {
-  it("includes Files on interactive installs and stops before writing on declined billing", async () => {
-    const sb = makeSandbox();
-    const deps = { wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates };
-    await expect(install({ dir: sb.dir, ...FAST }, { ...deps, ui: new ScriptedUi(["", STRONG_PASSWORD, STRONG_PASSWORD, false]) })).rejects.toThrow(/cancelled/);
-    expect(readManifest(sb.dir)).toBeNull();
-    const installed = await install({ dir: sb.dir, ...FAST }, { ...deps, ui: new ScriptedUi(freshAnswers()) });
-    expect(installed.files?.provisioned).toBe(true);
-    expect(sb.state().workers.acc1![installed.worker_name]!.r2_buckets).toEqual([
-      { binding: "FILES", bucket_name: filesBucketName(installed.installation_id) },
-    ]);
+describe("installer: optional Files (R2) provisioning", () => {
+  it("fresh installation without Files succeeds without R2 (interactive and non-interactive)", async () => {
+    const sb1 = makeSandbox();
+    const m1 = await install(
+      { dir: sb1.dir, ...FAST },
+      { ui: new ScriptedUi(freshAnswers()), wrangler: sb1.wrangler(), fetch: fakeSite(), templates: sb1.templates },
+    );
+    expect(m1.status).toBe("deployed");
+    expect(m1.files).toBeUndefined();
+    expect(sb1.state().calls.some((c) => c.key.startsWith("r2 "))).toBe(false);
+    expect(sb1.state().workers.acc1![m1.worker_name]!.r2_buckets).toBeUndefined();
+    expect(readFileSync(join(sb1.dir, "agent/wrangler.jsonc"), "utf8")).not.toContain("r2_buckets");
+    expect(readFileSync(join(sb1.dir, "web/wrangler.jsonc"), "utf8")).not.toContain("r2_buckets");
+
+    // Non-interactive without Files requires no R2 billing acknowledgment
+    const sb2 = makeSandbox();
+    const m2 = await install(
+      { dir: sb2.dir, yes: true, password: STRONG_PASSWORD, ...FAST },
+      { ui: new ScriptedUi([], false), wrangler: sb2.wrangler(), fetch: fakeSite(), templates: sb2.templates },
+    );
+    expect(m2.status).toBe("deployed");
+    expect(m2.files).toBeUndefined();
+    expect(sb2.state().calls.some((c) => c.key.startsWith("r2 "))).toBe(false);
+
+    // --no-files succeeds without R2 and remembers the choice
+    const sb3 = makeSandbox();
+    const m3 = await install(
+      { dir: sb3.dir, yes: true, files: false, password: STRONG_PASSWORD, ...FAST },
+      { ui: new ScriptedUi([], false), wrangler: sb3.wrangler(), fetch: fakeSite(), templates: sb3.templates },
+    );
+    expect(m3.files).toBeUndefined();
+    expect(m3.files_declined).toBe(true);
   });
 
-  it("refuses unattended setup without --accept-r2-billing", async () => {
+  it("refuses unattended Files provisioning without --accept-r2-billing", async () => {
     const sb = makeSandbox();
     const err = await install(
-      { dir: sb.dir, yes: true, password: STRONG_PASSWORD, ...FAST },
+      { dir: sb.dir, yes: true, files: true, password: STRONG_PASSWORD, ...FAST },
       { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
     ).catch((e) => e);
     expect(err).toBeInstanceOf(CliError);
     expect((err as CliError).message).toMatch(/acknowledging the Cloudflare R2 subscription/);
     expect((err as CliError).hint).toContain("--accept-r2-billing");
+    expect(readManifest(sb.dir)).toBeNull();
     expect(sb.state().calls.some((c) => c.key === "r2 bucket create")).toBe(false);
   });
 
-  it("provisions dedicated private R2 bucket on Worker only with --accept-r2-billing", async () => {
+  it("provisions dedicated private R2 bucket on Worker only with --files --accept-r2-billing", async () => {
     const sb = makeSandbox();
     const ui = new ScriptedUi([], false);
     const manifest = await install(
-      { dir: sb.dir, yes: true, acceptR2Billing: true, password: STRONG_PASSWORD, ...FAST },
+      { dir: sb.dir, yes: true, files: true, acceptR2Billing: true, password: STRONG_PASSWORD, ...FAST },
       { ui, wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
     );
 
@@ -55,9 +78,7 @@ describe("installer: required Files (R2) provisioning", () => {
     expect(manifest.files?.acknowledged_at).toBeTruthy();
     expect(manifest.steps).toContain("r2-bucket");
 
-    // Disclosure text shown (R2 subscription & no guaranteed zero bill)
     expect(ui.log.some((l) => l.includes("R2 subscription") && l.includes("cannot guarantee a zero Cloudflare bill"))).toBe(true);
-
     expect(ui.log.some((line) => line.includes("https://dash.cloudflare.com/?to=/:account/r2/overview"))).toBe(true);
     const state = sb.state();
     expect(state.r2?.acc1?.[expectedBucket]).toBeDefined();
@@ -72,27 +93,82 @@ describe("installer: required Files (R2) provisioning", () => {
     expect(pagesCfg).not.toContain("r2_buckets");
   });
 
-  it.each(["r2 bucket info", "r2 bucket create"])("stops legacy upgrades on %s failure and retries with Files", async (step) => {
+  it("continues installation without Files when user declines billing acknowledgment on fresh --files", async () => {
+    const sb = makeSandbox();
+    // Answers: agent name "", password, confirm password, R2 billing confirm = false, deploy confirm = true
+    const ui = new ScriptedUi(["", STRONG_PASSWORD, STRONG_PASSWORD, false, true]);
+    const manifest = await install(
+      { dir: sb.dir, files: true, ...FAST },
+      { ui, wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
+    );
+    expect(manifest.status).toBe("deployed");
+    expect(manifest.files).toBeUndefined();
+    expect(manifest.files_declined).toBe(true);
+    expect(sb.state().calls.some((c) => c.key.startsWith("r2 "))).toBe(false);
+    expect(ui.log.some((l) => /billing acknowledgment declined.*Continuing without Files/i.test(l))).toBe(true);
+  });
+
+  it.each(["r2 bucket info", "r2 bucket create"])("allows continuing without Files when %s fails with R2 permission denied during first-time setup", async (step) => {
+    const sb = makeSandbox();
+    sb.update((s) => {
+      s.failNext[step] = "Permission denied: R2 is not enabled [code: 10001]";
+    });
+    // Answers: agent name "", password, confirm password, billing confirm = true, deploy confirm = true, continue without Files = true
+    const ui = new ScriptedUi(["", STRONG_PASSWORD, STRONG_PASSWORD, true, true, true]);
+    const manifest = await install(
+      { dir: sb.dir, files: true, ...FAST },
+      { ui, wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
+    );
+    expect(manifest.status).toBe("deployed");
+    expect(manifest.files).toBeUndefined();
+    expect(sb.state().workers.acc1![manifest.worker_name]!.r2_buckets).toBeUndefined();
+  });
+
+  it("supports optional updates without Files, remembers declined choice, continues on declined billing or R2 denial, and enables later via enable files", async () => {
     const sb = makeSandbox();
     const deps = { wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates };
     const first = await install({ dir: sb.dir, ...FAST }, { ...deps, ui: new ScriptedUi(freshAnswers()) });
-    writeManifest(sb.dir, { ...first, files: undefined, files_declined: true });
+    expect(first.files).toBeUndefined();
+
+    // 1. First interactive update defaults to Update without Files and remembers files_declined
+    const u1 = await install({ dir: sb.dir, mode: "update", ...FAST }, { ...deps, ui: new ScriptedUi(["Update without Files"]) });
+    expect(u1.files).toBeUndefined();
+    expect(u1.files_declined).toBe(true);
+
+    // 2. Subsequent interactive update remembers the choice and only asks Confirm update?
+    const u2Ui = new ScriptedUi([true]);
+    const u2 = await install({ dir: sb.dir, mode: "update", ...FAST }, { ...deps, ui: u2Ui });
+    expect(u2Ui.prompts).toEqual(["Confirm update?"]);
+    expect(u2.files).toBeUndefined();
+
+    // 3. Reset files_declined -> picking "Update with Files" then declining billing continues update without Files!
+    writeManifest(sb.dir, { ...u2, files_declined: undefined });
+    const u3Ui = new ScriptedUi(["Update with Files", false]);
+    const u3 = await install({ dir: sb.dir, mode: "update", ...FAST }, { ...deps, ui: u3Ui });
+    expect(u3.status).toBe("deployed");
+    expect(u3.files).toBeUndefined();
+    expect(u3.files_declined).toBe(true);
+
+    // 4. R2 permission denied during optional update fallback still completes the core update without Files!
+    writeManifest(sb.dir, { ...u3, files_declined: undefined });
     sb.update((s) => {
-      s.r2 = {};
-      s.failNext[step] = "Permission denied [code: 10001]";
+      s.failNext["r2 bucket create"] = "Permission denied: R2 is not enabled [code: 10001]";
     });
-    const update = { dir: sb.dir, mode: "update" as const, ...FAST };
-    const before = readManifest(sb.dir);
-    await expect(install(update, { ...deps, ui: new ScriptedUi([false]) })).rejects.toThrow(/cancelled/);
-    expect(readManifest(sb.dir)).toEqual(before);
-    await expect(install(update, { ...deps, ui: new ScriptedUi([true, true]) })).rejects.toThrow();
-    expect(sb.state().workers.acc1![first.worker_name]!.deploys).toBe(1);
+    const u4 = await install({ dir: sb.dir, mode: "update", ...FAST }, { ...deps, ui: new ScriptedUi(["Update with Files", true]) });
+    expect(u4.status).toBe("deployed");
+    expect(u4.files).toBeUndefined();
     expect(readManifest(sb.dir)?.files?.creation_started).toBeUndefined();
-    const retry = await install({ ...update, yes: true, acceptR2Billing: true }, { ...deps, ui: new ScriptedUi([], false) });
-    expect(retry.files?.provisioned).toBe(true);
-    expect(retry.files_declined).toBeUndefined();
+
+    // 5. `enable files` works even when files_declined was previously set!
+    writeManifest(sb.dir, { ...u4, files_declined: true });
+    const enabled = await install(
+      { dir: sb.dir, mode: "update", files: true, explicitEnableFiles: true, yes: true, acceptR2Billing: true, ...FAST },
+      { ...deps, ui: new ScriptedUi([], false) },
+    );
+    expect(enabled.files?.provisioned).toBe(true);
+    expect(enabled.files_declined).toBeUndefined();
     expect(sb.state().calls.filter((c) => c.key === "secret bulk")).toHaveLength(1);
-  }, 15000);
+  }, 20000);
 
   it("resumes cleanly after an interrupted R2 bucket creation using the persisted bucket name", async () => {
     const sb = makeSandbox();
@@ -101,7 +177,7 @@ describe("installer: required Files (R2) provisioning", () => {
     });
 
     const err = await install(
-      { dir: sb.dir, yes: true, acceptR2Billing: true, password: STRONG_PASSWORD, ...FAST },
+      { dir: sb.dir, yes: true, files: true, acceptR2Billing: true, password: STRONG_PASSWORD, ...FAST },
       { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
     ).catch((e) => e);
 
@@ -112,7 +188,6 @@ describe("installer: required Files (R2) provisioning", () => {
     expect(partial?.files?.provisioned).toBe(false);
     const savedBucket = partial!.files!.bucket_name;
 
-    // Simulate bucket already created remotely before interruption, then resume
     sb.update((s) => {
       s.r2 = { acc1: { [savedBucket]: { created_at: new Date().toISOString() } } };
     });
@@ -125,7 +200,6 @@ describe("installer: required Files (R2) provisioning", () => {
     expect(resumed.status).toBe("deployed");
     expect(resumed.files?.provisioned).toBe(true);
     expect(resumed.files?.bucket_name).toBe(savedBucket);
-    // Should NOT attempt a duplicate create when resuming a recorded bucket that already exists
     expect(sb.state().calls.filter((c) => c.key === "r2 bucket create")).toHaveLength(1);
   });
 
@@ -135,7 +209,6 @@ describe("installer: required Files (R2) provisioning", () => {
       { dir: sb.dir, ...FAST },
       { ui: new ScriptedUi(freshAnswers()), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
     );
-    writeManifest(sb.dir, { ...first, files: undefined });
     const collidingBucket = filesBucketName(first.installation_id);
     sb.update((s) => {
       s.r2 = { acc1: { [collidingBucket]: { created_at: new Date().toISOString() } } };
@@ -144,7 +217,7 @@ describe("installer: required Files (R2) provisioning", () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       await expect(
         install(
-          { dir: sb.dir, yes: true, acceptR2Billing: true, mode: "update", ...FAST },
+          { dir: sb.dir, yes: true, files: true, explicitEnableFiles: true, acceptR2Billing: true, mode: "update", ...FAST },
           { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
         ),
       ).rejects.toThrow(/already exists in this Cloudflare account/);
@@ -152,21 +225,31 @@ describe("installer: required Files (R2) provisioning", () => {
     }
   });
 
-  it("preserves Files config on update and fails closed if the provisioned R2 bucket is missing", async () => {
+  it("preserves Files bucket on update (even with --no-files) and fails closed if provisioned bucket is missing", async () => {
     const sb = makeSandbox();
     const installed = await install(
-      { dir: sb.dir, yes: true, acceptR2Billing: true, password: STRONG_PASSWORD, ...FAST },
+      { dir: sb.dir, yes: true, files: true, acceptR2Billing: true, password: STRONG_PASSWORD, ...FAST },
       { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
     );
     const bucket = installed.files!.bucket_name;
 
     // Normal update keeps Files config without recreating the bucket
     const updated = await install(
-      { dir: sb.dir, yes: true, acceptR2Billing: true, mode: "update", ...FAST },
+      { dir: sb.dir, yes: true, mode: "update", ...FAST },
       { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
     );
     expect(updated.files?.bucket_name).toBe(bucket);
     expect(sb.state().calls.filter((c) => c.key === "r2 bucket create")).toHaveLength(1);
+
+    // Passing --no-files on an installation with Files warns and NEVER deletes or detaches the bucket
+    const noFilesUi = new ScriptedUi([], false);
+    const preserved = await install(
+      { dir: sb.dir, yes: true, files: false, mode: "update", ...FAST },
+      { ui: noFilesUi, wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
+    );
+    expect(preserved.files?.bucket_name).toBe(bucket);
+    expect(sb.state().workers.acc1![preserved.worker_name]!.r2_buckets).toEqual([{ binding: "FILES", bucket_name: bucket }]);
+    expect(noFilesUi.log.some((l) => /preserved and never deleted/i.test(l))).toBe(true);
 
     // If the bucket disappears remotely, update must fail closed (never silently recreate)
     sb.update((s) => {
@@ -182,29 +265,10 @@ describe("installer: required Files (R2) provisioning", () => {
     expect(sb.state().calls.filter((c) => c.key === "r2 bucket create")).toHaveLength(1);
   });
 
-  it("fails closed if an existing manifest has files.enabled but missing bucket when updating", async () => {
-    const sb = makeSandbox();
-    const installed = await install(
-      { dir: sb.dir, yes: true, acceptR2Billing: true, password: STRONG_PASSWORD, ...FAST },
-      { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
-    );
-    writeManifest(sb.dir, {
-      ...installed,
-      files: { ...installed.files!, bucket_name: "talorys-missing-files" },
-    });
-    await expect(
-      install(
-        { dir: sb.dir, yes: true, mode: "update", ...FAST },
-        { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
-      ),
-    ).rejects.toThrow(/was not found/);
-  });
-
-  it("upgrades older manifests lacking optional fields cleanly", async () => {
+  it("upgrades older manifests lacking optional fields cleanly without requiring R2", async () => {
     const sb = makeSandbox();
     const deps = { wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates };
     const first = await install({ dir: sb.dir, ...FAST }, { ...deps, ui: new ScriptedUi(freshAnswers()) });
-    // Simulate a legacy v1 manifest created before semantic/files/steps/timezone existed.
     writeFileSync(
       join(sb.dir, "talorys.json"),
       JSON.stringify({
@@ -218,20 +282,56 @@ describe("installer: required Files (R2) provisioning", () => {
         updated_at: first.updated_at,
       }),
     );
-    sb.update((s) => { s.r2 = {}; });
     const parsed = readManifest(sb.dir);
     expect(parsed?.agent_name).toBe("Talorys");
     expect(parsed?.timezone).toBe("UTC");
     expect(parsed?.steps).toEqual([]);
-    await expect(install({ dir: sb.dir, yes: true, mode: "update" }, { ...deps, ui: new ScriptedUi([], false) })).rejects.toThrow(/acknowledging/);
 
+    // Non-interactive upgrade succeeds without R2 acknowledgment
+    const plain = await install(
+      { dir: sb.dir, yes: true, mode: "update", ...FAST },
+      { ...deps, ui: new ScriptedUi([], false) },
+    );
+    expect(plain.status).toBe("deployed");
+    expect(plain.files).toBeUndefined();
+
+    // Opting in later via --files --accept-r2-billing enables R2 cleanly
     const updated = await install(
-      { dir: sb.dir, yes: true, acceptR2Billing: true, mode: "update", ...FAST },
+      { dir: sb.dir, yes: true, files: true, acceptR2Billing: true, mode: "update", ...FAST },
       { ...deps, ui: new ScriptedUi([], false) },
     );
     expect(updated.status).toBe("deployed");
     expect(updated.installation_id).toBe(first.installation_id);
     expect(updated.files?.provisioned).toBe(true);
+  });
+
+  it("validates --files / --no-files CLI flag conflicts cleanly and doctor stays healthy without Files", async () => {
+    const sb = makeSandbox();
+    const ui1 = new ScriptedUi([], false);
+    expect(await main(["--dir", sb.dir, "--files", "--no-files"], { ui: ui1, wrangler: sb.wrangler() })).toBe(1);
+    expect(ui1.log.some((l) => /either --files or --no-files/i.test(l))).toBe(true);
+
+    const ui2 = new ScriptedUi([], false);
+    expect(await main(["--dir", sb.dir, "--no-files", "--accept-r2-billing"], { ui: ui2, wrangler: sb.wrangler() })).toBe(1);
+    expect(ui2.log.some((l) => /Cannot combine --no-files with --accept-r2-billing/i.test(l))).toBe(true);
+
+    const ui3 = new ScriptedUi([], false);
+    expect(await main(["enable", "files", "--dir", sb.dir, "--no-files"], { ui: ui3, wrangler: sb.wrangler() })).toBe(1);
+    expect(ui3.log.some((l) => /Cannot pass --no-files to `enable files`/i.test(l))).toBe(true);
+
+    // Install without Files, then run `doctor` -> exit 0 (healthy, Files reported as optional)
+    await install(
+      { dir: sb.dir, yes: true, password: STRONG_PASSWORD, ...FAST },
+      { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
+    );
+    const docUi = new ScriptedUi([], false);
+    const docCode = await main(["doctor", "--dir", sb.dir], {
+      ui: docUi,
+      wrangler: sb.wrangler(),
+      fetch: fakeSite() as unknown as typeof fetch,
+    });
+    expect(docCode).toBe(0);
+    expect(docUi.log.some((l) => /Files \(R2\) is optional and not enabled/i.test(l))).toBe(true);
   });
 
   it.each([

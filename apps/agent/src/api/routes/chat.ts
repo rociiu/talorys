@@ -98,7 +98,11 @@ chatRoutes.post("/chat", async (c) => {
   }
   // Validate attachments and project scope before starting the SSE stream so invalid requests fail with clean HTTP errors.
   if (!input.retry && input.attachments?.length) {
-    if (!agent.services.files.capability().enabled) {
+    const cap = agent.services.files.capability();
+    if (!cap.configured) {
+      throw new AppError("NOT_CONFIGURED", "Files storage is not configured.", undefined, undefined, "FILES_NOT_CONFIGURED");
+    }
+    if (!cap.enabled) {
       throw new AppError("FORBIDDEN", "Files is disabled in Settings.", undefined, undefined, "FILES_DISABLED");
     }
     for (const att of input.attachments) {

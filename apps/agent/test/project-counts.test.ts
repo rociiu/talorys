@@ -14,7 +14,7 @@ it("serves exact authenticated project totals beyond task list limits and across
   try {
     expect((await client().call(path)).status).toBe(401);
     expect((await c.call("/api/projects/missing")).status).toBe(404);
-    expect(await c.json<ProjectDetail>(path)).toEqual({ project, file_count: 0, task_counts: { open: 0, completed: 0 } });
+    expect(await c.json<ProjectDetail>(path)).toEqual({ project, task_counts: { open: 0, completed: 0 } });
 
     await inAgent((agent) => {
       const { db, tasks } = agent.services;

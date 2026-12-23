@@ -2,7 +2,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CliError } from "./errors";
-import { filesBucketName, generateAgentConfig, generatePagesConfig, toJsonc } from "./config";
+import { generateAgentConfig, generatePagesConfig, toJsonc } from "./config";
 import { MANIFEST_FILE } from "./manifest";
 
 export interface TemplateInfo {
@@ -95,17 +95,19 @@ installer uses \`talorys.json\` to find your Cloudflare resources.
 | Resource | Name |
 | --- | --- |
 | Agent Worker (private) | \`${input.workerName}\` |
-| Pages project | \`${input.pagesProjectName}\` |
-| Files R2 bucket (private) | \`${input.filesBucketName ?? filesBucketName(input.installationId)}\` |
+| Pages project | \`${input.pagesProjectName}\` |${input.filesBucketName ? `\n| Files R2 bucket (private) | \`${input.filesBucketName}\` |` : ""}
 
 Commands (run inside this directory):
 
-- \`npx create-talorys@latest update\` — update in place and verify Files storage
+- \`npx create-talorys@latest update\` — update in place (preserves existing data and Files choice)
+- \`npx create-talorys@latest enable files\` — enable optional private R2 Files storage
+- \`npx create-talorys@latest backup-files\` — stream a complete verified Files backup
+- \`npx create-talorys@latest restore-files\` — stream a local Files backup back to Talorys
 - \`npx create-talorys@latest status\` — show deployment status
 - \`npx create-talorys@latest doctor\` — diagnose problems
 - \`npx create-talorys@latest reset-password\` — set a new owner password
 
-Your Cloudflare account stores workspace data in a Durable Object and file contents in R2.
+Your workspace data lives in a Durable Object inside your Cloudflare account${input.filesBucketName ? " (and file binaries in your private R2 bucket)" : ""}, not in this folder.
 Use Settings → Privacy → Export in the app to download a backup.
 `;
 }

@@ -189,7 +189,11 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
           files: res.summary.files_imported,
           binaries: res.binaries_restored,
           reused: res.binaries_reused,
-          missing: res.counters.missingLocal + res.counters.knownMissingSource + (res.missingPartFiles?.length ?? 0),
+          missing:
+            res.counters.missingLocal
+            + res.counters.knownMissingSource
+            + res.binaries_failed.length
+            + (res.missingPartFiles?.length ?? 0),
           failed,
           conflicts,
         }),
@@ -225,6 +229,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
   if (cap.error && !cap.data) return <ErrorNotice error={cap.error} onRetry={() => void cap.refetch()} />;
 
   const configured = !!cap.data?.configured;
+  const filesEnabled = settings?.files.enabled ?? cap.data?.enabled ?? true;
   const health = runHealthCheck.data;
   const needsSetup = !configured || cap.data?.degraded || runHealthCheck.isError || health?.ok === false;
   const u = usage.data;
@@ -258,6 +263,21 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
           </div>
           {configured && (
             <>
+              <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">{t("files.enableUploads")}</p>
+                  <p className="mt-0.5 text-xs leading-5 text-fg-subtle">{t("files.enableUploadsHint")}</p>
+                </div>
+                <div className="flex justify-end">
+                  <Switch
+                    checked={filesEnabled}
+                    disabled={updateFiles.isPending}
+                    onChange={(enabled) => updateFiles.mutate({ enabled })}
+                    label={t("files.enableUploads")}
+                  />
+                </div>
+              </div>
+
               <div className="flex items-center justify-between gap-3 px-5 py-4">
                 <div>
                   <p className="text-sm font-medium">{t("files.autoExtract")}</p>
@@ -265,7 +285,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                 </div>
                 <Switch
                   checked={settings?.files.autoExtract ?? false}
-                  disabled={!settings || updateFiles.isPending}
+                  disabled={!settings || !filesEnabled || updateFiles.isPending}
                   onChange={(autoExtract) => updateFiles.mutate({ autoExtract })}
                   label={t("files.autoExtract")}
                 />
@@ -397,6 +417,8 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                       <Button
                         size="sm"
                         loading={importing}
+                        disabled={!filesEnabled}
+                        title={!filesEnabled ? t("files.uploadsDisabledBanner") : undefined}
                         onClick={() => objectsInputRef.current?.click()}
                       >
                         {t("files.restoreBinaries")}
@@ -464,6 +486,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                         missing:
                           importResult.counters.missingLocal
                           + importResult.counters.knownMissingSource
+                          + importResult.binaries_failed.length
                           + (importResult.missingPartFiles?.length ?? 0),
                         failed: importResult.binaries_failed.length + (importResult.failedParts?.length ?? 0),
                         conflicts: importResult.counters.conflicts,

@@ -30,7 +30,7 @@ export function FilesSetup({ configured }: { configured: boolean }) {
           ) : (
             <>
               <p>{t("files.notConfiguredSetupHint")}</p>
-              <CopyCode className="[&_code]:whitespace-normal [&_code]:break-words">npx create-talorys@latest update</CopyCode>
+              <CopyCode className="[&_code]:whitespace-normal [&_code]:break-words">npx create-talorys@latest enable files</CopyCode>
               <p className="text-xs leading-5">{t("files.standaloneSetup")}</p>
             </>
           )}

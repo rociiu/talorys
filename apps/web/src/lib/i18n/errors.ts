@@ -153,6 +153,16 @@ export function translateErrorReason(reason: ApiErrorReason | string, i18n: Pick
       return i18n.t("errors.filesVersionMismatch");
     case "FILES_EXPORT_PINNED":
       return i18n.t("errors.filesExportPinned");
+    case "FILES_UPLOAD_INVALID_STREAM":
+      return i18n.t("errors.filesUploadInvalidStream");
+    case "FILES_CHECKSUM_MISMATCH":
+      return i18n.t("errors.filesChecksumMismatch");
+    case "FILES_BACKUP_INTEGRITY_ERROR":
+      return i18n.t("errors.filesBackupIntegrityError");
+    case "FILES_EXPORT_SNAPSHOT_CHANGED":
+      return i18n.t("errors.filesExportSnapshotChanged");
+    case "FILES_BACKUP_TOO_LARGE":
+      return i18n.t("errors.filesBackupTooLarge");
     default:
       return null;
   }

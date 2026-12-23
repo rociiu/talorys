@@ -2,7 +2,7 @@ import type { TalorysAgent } from "./agent/talorys-agent";
 
 export interface Env {
   AI?: Ai;
-  /** Private Files bucket. Older deployments may lack this binding until upgraded. */
+  /** Optional private R2 Standard bucket for the Files library. Never required by default installs. */
   FILES?: R2Bucket;
   TalorysAgent: DurableObjectNamespace<TalorysAgent>;
   /** PBKDF2 hash of the owner password, set by the installer as a Worker secret. */

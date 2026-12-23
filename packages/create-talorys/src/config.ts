@@ -71,7 +71,9 @@ export function generateAgentConfig(input: AgentConfigInput): Record<string, unk
     preview_urls: false,
     ai: { binding: "AI" },
     durable_objects: { bindings: [{ name: DO_BINDING, class_name: "TalorysAgent" }] },
-    r2_buckets: [{ binding: FILES_R2_BINDING, bucket_name: input.filesBucketName ?? filesBucketName(input.installationId) }],
+    ...(input.filesBucketName
+      ? { r2_buckets: [{ binding: FILES_R2_BINDING, bucket_name: input.filesBucketName }] }
+      : {}),
     migrations: DO_MIGRATIONS,
     vars: {
       TALORYS_INSTALLATION_ID: input.installationId,

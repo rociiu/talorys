@@ -17,7 +17,8 @@ const HELP = `create-talorys — deploy Talorys, your personal AI agent, to your
 
 Usage
   npx create-talorys@latest [directory]     Install (or safely resume an interrupted install)
-  npx create-talorys@latest update          Update in place with private R2 Files storage
+  npx create-talorys@latest update          Update in place (preserves existing data and Files choice)
+  npx create-talorys@latest enable files    Enable optional private R2 Files storage on an existing install
   npx create-talorys@latest backup-files    Stream a complete verified Files backup to a local folder
   npx create-talorys@latest restore-files   Stream a local Files backup folder back to Talorys
   npx create-talorys@latest status          Show deployment status and health
@@ -25,19 +26,24 @@ Usage
   npx create-talorys@latest reset-password  Set a new owner password (signs out all devices)
 
 Options
-  --dir <path>          Installation directory (default: ./talorys, or the current directory if it is one)
-  --out <path>          Destination folder for backup-files (default: ./talorys-files-backup)
-  --from <path>         Source folder for restore-files (default: ./talorys-files-backup)
-  --url <url>           Deployment URL override for backup-files / restore-files
-  --allow-partial       Exit 0 instead of 2 when backup-files / restore-files finishes partially (warnings still shown)
-  --account-id <id>     Cloudflare account to use
-  --name <name>         Agent name (default: Talorys)
+  --dir <path>                Installation directory (default: ./talorys, or the current directory if it is one)
+  --out <path>                Destination folder for backup-files (default: ./talorys-files-backup)
+  --from <path>               Source folder for restore-files (default: ./talorys-files-backup)
+  --url <url>                 Deployment URL override for backup-files / restore-files
+  --allow-partial             Exit 0 instead of 2 when backup-files / restore-files finishes partially (warnings still shown)
+  --account-id <id>           Cloudflare account to use
+  --name <name>               Agent name (default: Talorys)
   --semantic / --no-semantic  Turn semantic recall on or off without asking (default No; update keeps the last answer)
-  --files               Legacy flag (Files is always included)
-  --accept-r2-billing   Acknowledge possible R2 charges for unattended setup
-  -y, --yes             Skip confirmation prompts
-  -h, --help            Show this help
-  -v, --version         Show version
+  --files / --no-files        Opt in to or skip optional R2 Files storage (default off on fresh installs; existing buckets are always preserved)
+  --accept-r2-billing         Acknowledge R2 subscription & overage caveats for unattended Files provisioning
+  -y, --yes                   Skip confirmation prompts
+  -h, --help                  Show this help
+  -v, --version               Show version
+
+Backup / Restore Exit Codes
+  0   Complete (all records and binaries verified or legitimately reused; or partial with --allow-partial)
+  1   Failed (hard error, invalid manifest/parts, or zero-progress failure)
+  2   Partial / incomplete (missing binaries, unresolved conflicts, integrity errors, or skipped links)
 
 Environment
   TALORYS_OWNER_PASSWORD   Owner password for non-interactive installs (never logged)
@@ -69,7 +75,7 @@ async function status(dir: string, deps: Deps): Promise<number> {
     ].join("\n"),
   );
   if (!manifest.public_url) return 1;
-  const checks = await deps.ui.step("Checking health", () => runChecks(manifest.public_url!, fetch));
+  const checks = await deps.ui.step("Checking health", () => runChecks(manifest.public_url!, deps.fetch ?? fetch));
   deps.ui.note(formatChecks(checks), "Health");
   deps.ui.outro(checks.every((c) => c.ok) ? "Healthy." : "Unhealthy — try `npx create-talorys@latest doctor`.");
   return checks.every((c) => c.ok) ? 0 : 1;
@@ -135,11 +141,11 @@ async function doctor(dir: string, deps: Deps): Promise<number> {
         ui.error(problems.at(-1)!);
       }
     } else {
-      problems.push("Files storage missing. Run `npx create-talorys@latest update` to configure R2.");
+      ui.info("Files (R2) is optional and not enabled — run `npx create-talorys@latest enable files` to enable it.");
     }
   }
   if (manifest.public_url) {
-    const checks = await runChecks(manifest.public_url, fetch);
+    const checks = await runChecks(manifest.public_url, deps.fetch ?? fetch);
     for (const c of checks) (c.ok ? ui.success : ui.error).call(ui, `${c.name}: ${c.detail}`);
     if (!checks.every((c) => c.ok)) problems.push("Health checks failed.");
   }
@@ -246,6 +252,7 @@ export async function main(argv = process.argv.slice(2), overrides: MainOverride
       semantic: { type: "boolean" },
       "no-semantic": { type: "boolean" },
       files: { type: "boolean" },
+      "no-files": { type: "boolean" },
       "accept-r2-billing": { type: "boolean" },
       yes: { type: "boolean", short: "y" },
       help: { type: "boolean", short: "h" },
@@ -261,6 +268,7 @@ export async function main(argv = process.argv.slice(2), overrides: MainOverride
     return 0;
   }
   const semantic = values["no-semantic"] ? false : values.semantic;
+  const files = values["no-files"] ? false : values.files;
   const allowPartial = Boolean(values["allow-partial"]);
   const [first, second, third] = positionals;
   const command = first && COMMANDS.has(first) ? first : "install";
@@ -283,6 +291,8 @@ export async function main(argv = process.argv.slice(2), overrides: MainOverride
 
   try {
     if (values.semantic && values["no-semantic"]) throw new CliError("Pass either --semantic or --no-semantic, not both.");
+    if (values.files && values["no-files"]) throw new CliError("Pass either --files or --no-files, not both.");
+    if (values["no-files"] && values["accept-r2-billing"]) throw new CliError("Cannot combine --no-files with --accept-r2-billing.");
     switch (command) {
       case "install":
       case "update":
@@ -293,6 +303,7 @@ export async function main(argv = process.argv.slice(2), overrides: MainOverride
             accountId: values["account-id"],
             agentName: values.name,
             semantic,
+            files,
             acceptR2Billing: values["accept-r2-billing"],
             password,
             mode: command,
@@ -307,6 +318,9 @@ export async function main(argv = process.argv.slice(2), overrides: MainOverride
             "Currently supported: `npx create-talorys@latest enable files`.",
           );
         }
+        if (values["no-files"]) {
+          throw new CliError("Cannot pass --no-files to `enable files`.");
+        }
         await install(
           {
             dir,
@@ -314,6 +328,8 @@ export async function main(argv = process.argv.slice(2), overrides: MainOverride
             accountId: values["account-id"],
             agentName: values.name,
             semantic,
+            files: true,
+            explicitEnableFiles: true,
             acceptR2Billing: values["accept-r2-billing"],
             password,
             mode: "update",

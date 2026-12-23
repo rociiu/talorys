@@ -17,7 +17,7 @@ test.describe("Talorys Files & Connected Workspace", () => {
   test("the Files announcement stays dismissed after reload @mobile", async ({ page }) => {
     await login(page);
     const notice = page.getByRole("region", { name: "New in Talorys: Files" });
-    await expect(notice.getByRole("link", { name: "Open Files" })).toHaveAttribute("href", "/files");
+    await expect(notice.getByRole("link", { name: "Enable Files" })).toHaveAttribute("href", "/settings?tab=Integrations");
     await notice.getByRole("button", { name: "Dismiss Files announcement" }).click();
     await expect(notice).toHaveCount(0);
     await page.reload();
@@ -25,22 +25,15 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await expect(notice).toHaveCount(0);
   });
 
-  test("shows Files by default with local storage", async ({ page }) => {
-    await login(page);
-    await page.getByRole("navigation", { name: "Main" }).first().getByRole("link", { name: "Files" }).click();
-    await expect(page.getByRole("heading", { name: "Files", exact: true })).toBeVisible();
-    await expect(page.getByText("Files storage is not enabled")).toHaveCount(0);
-  });
-
-  test("guides Files activation and detects a new binding without reloading @mobile", async ({ page }) => {
-    await page.route("**/api/files/capability", (route) => route.fulfill({ json: { configured: false, enabled: true, available: false } }));
+  test("hides Files navigation by default and guides Files activation in Settings without reloading @mobile", async ({ page }) => {
     await login(page);
 
+    // Default local dev config has no R2 binding: Files is hidden in nav and announced as optional.
+    await expect(page.getByRole("navigation", { name: "Main" }).first().getByRole("link", { name: "Files" })).toHaveCount(0);
     const notice = page.getByRole("region", { name: "New in Talorys: Files" });
     await expect(notice.getByRole("link", { name: "Enable Files" })).toHaveAttribute("href", "/settings?tab=Integrations");
-    await page.route("**/api/files/health-check", (route) => route.fulfill({ status: 503, json: { ok: false, configured: false } }));
 
-    // Files links directly to the setup guide in Settings.
+    // Direct navigation to /files links directly to the setup guide in Settings.
     await page.goto("/files");
     await expect(page.getByRole("heading", { name: "Files", exact: true })).toBeVisible();
     await expect(page.getByText("Files storage is not enabled")).toBeVisible();
@@ -52,14 +45,53 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await expect(dashboard).toHaveAttribute("target", "_blank");
     await expect(page.getByText(/Storage & databases → R2 → Overview/)).toBeVisible();
     await expect(page.getByText(/Cloudflare R2 requires its own subscription/i)).toBeVisible();
-    await expect(page.getByText("npx create-talorys@latest update", { exact: true })).toBeVisible();
+    await expect(page.getByText("npx create-talorys@latest enable files", { exact: true })).toBeVisible();
     const check = page.getByRole("button", { name: "Check storage" });
     await check.click();
     await expect(page.getByRole("status").filter({ hasText: /No bucket connected yet/ })).toBeVisible();
 
-    // Use the real local Worker and bucket once setup is complete.
-    await page.unroute("**/api/files/capability");
-    await page.unroute("**/api/files/health-check");
+    // Once R2 binding becomes available, Check storage refreshes capability without a full page reload.
+    await page.route("**/api/files/capability", (route) =>
+      route.fulfill({
+        json: {
+          configured: true,
+          enabled: true,
+          available: true,
+          degraded: false,
+          ai_conversion_available: false,
+          indexing_available: true,
+          last_storage_ok_at: new Date().toISOString(),
+          limits: {
+            max_storage_bytes: 8_000_000_000,
+            max_original_bytes: 52_428_800,
+            max_extract_bytes: 10_485_760,
+            max_extracted_utf8_bytes: 524_288,
+            max_chunks_per_version: 128,
+            max_aggregate_index_bytes: 67_108_864,
+            max_files: 10_000,
+            max_versions: 20_000,
+            max_active_uploads: 3,
+            max_upload_bytes_per_day: 524_288_000,
+            max_chat_attachments: 5,
+            max_folder_depth: 16,
+            trash_retention_days: 30,
+            max_processing_jobs_per_day: 10,
+            max_class_a_ops_per_day: 10_000,
+            max_class_b_ops_per_day: 50_000,
+          },
+        },
+      }),
+    );
+    await page.route("**/api/files/health-check", (route) =>
+      route.fulfill({ status: 200, json: { ok: true, configured: true, latency_ms: 14 } }),
+    );
+    await page.route("**/api/files/usage", (route) =>
+      route.fulfill({ status: 200, json: { day: "2026-06-01", configured: true, enabled: true, degraded: false, storage: { committed_bytes: 0, reserved_bytes: 0, cleanup_bytes: 0, derivative_bytes: 0, total_managed_bytes: 0, limit_bytes: 8_000_000_000, file_count: 0, max_files: 10_000, version_count: 0, max_versions: 20_000, active_uploads: 0, max_active_uploads: 3 }, index: { indexed_bytes: 0, limit_bytes: 67_108_864, indexing_available: true }, today: { upload_bytes: 0, upload_bytes_limit: 524_288_000, class_a_ops: 0, class_a_ops_limit: 10_000, class_b_ops: 0, class_b_ops_limit: 50_000, processing_jobs: 0, processing_jobs_limit: 10 }, health: { last_storage_ok_at: null, last_reconcile_at: null, pending_jobs: 0, failed_jobs: 0, pending_cleanup_objects: 0, missing_versions: 0, orphan_objects: 0 }, warnings: [], dashboard_url: "https://dash.cloudflare.com/?to=/:account/r2/overview", note: "Local estimate." } }),
+    );
+    await page.route("**/api/files/jobs*", (route) => route.fulfill({ status: 200, json: { jobs: [] } }));
+    await page.route("**/api/folders*", (route) => route.fulfill({ status: 200, json: { folders: [] } }));
+    await page.route(/\/api\/files(\?.*)?$/, (route) => route.fulfill({ status: 200, json: { files: [], next_cursor: null } }));
+
     await check.click();
     await expect(page.getByRole("status").filter({ hasText: /Storage reachable/ })).toBeVisible();
     await page.getByRole("link", { name: "Open Files" }).click();
@@ -320,7 +352,12 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await expect(page.getByRole("button", { name: "Check storage" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Export Files backup" })).toBeVisible();
 
-    await expect(page.getByRole("switch", { name: "Allow new uploads & processing" })).toHaveCount(0);
+    const allowUploads = page.getByRole("switch", { name: "Allow new uploads & processing" });
+    await expect(allowUploads).toBeChecked();
+    await allowUploads.click();
+    await expect(allowUploads).not.toBeChecked();
+    await allowUploads.click();
+    await expect(allowUploads).toBeChecked();
     const autoExtract = page.getByRole("switch", { name: "Automatically extract text from new uploads" });
     await expect(autoExtract).not.toBeChecked();
     await autoExtract.click();

@@ -14,7 +14,8 @@
     "run_worker_first": ["/api/*"]
   },
   "ai": { "binding": "AI" },
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "talorys-files" }],
+  // Optional private R2 Standard bucket for Files. Uncomment after creating a dedicated bucket:
+  // "r2_buckets": [{ "binding": "FILES", "bucket_name": "talorys-files" }],
   "durable_objects": {
     "bindings": [{ "name": "TalorysAgent", "class_name": "TalorysAgent" }]
   },

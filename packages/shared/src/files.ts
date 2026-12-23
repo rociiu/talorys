@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** Application limits for R2-backed Files. Exact bytes internally. */
+/** Application limits for optional R2-backed Files. Exact bytes internally. */
 export const FILE_LIMITS = {
   /** Conservative default within Cloudflare R2 Standard's 10 GB-month included allowance. */
   maxStorageBytes: 8_000_000_000,
@@ -114,8 +114,8 @@ export type FilePreviewKind = (typeof FILE_PREVIEW_KINDS)[number];
 // ---------- Settings ----------
 
 export const fileSettingsSchema = z.object({
-  // Accept legacy settings and PATCH clients without allowing Files to be switched off.
-  enabled: z.boolean().transform(() => true as const),
+  /** Owner toggle for new file uploads and processing. Reading/exporting/purging existing files remains allowed while configured. */
+  enabled: z.boolean(),
   /** Auto-extract eligible uploads. Defaults OFF: conversion requires explicit owner action. */
   autoExtract: z.boolean(),
   /** Local managed R2 storage cap in bytes. */
@@ -533,9 +533,9 @@ export interface FilePreviewResult {
 }
 
 export interface FileCapability {
-  /** True when the Worker has the `FILES` R2 bucket binding configured. */
+  /** True when the Worker has the optional `FILES` R2 bucket binding configured. */
   configured: boolean;
-  /** Always true for compatibility. Check available for storage health. */
+  /** True when owner settings permit new file uploads/processing. */
   enabled: boolean;
   /** True when storage is configured and reachable (not degraded). */
   available: boolean;

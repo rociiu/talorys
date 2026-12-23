@@ -133,7 +133,7 @@ function resetState() {
   });
 }
 
-describe("P1: Durable conversation document privacy, Files availability, and security boundaries", () => {
+describe("P1: Durable conversation document privacy, Files-disabled matrix, and security boundaries", () => {
   let storage: MemoryFileStorage;
 
   beforeEach(async () => {
@@ -438,36 +438,44 @@ describe("P1: Durable conversation document privacy, Files availability, and sec
     expect(scheduledTools).not.toContain("web_search");
   });
 
-  it("keeps Files enabled across legacy settings and updates", async () => {
+  it("enforces the consistent Files-disabled capability matrix across API, uploads, restore, extraction, chat, and cleanup", async () => {
     const c = await loggedIn();
     const existing = await uploadFile(c, { name: "manual.md", content: "# Manual\nKeep working offline.", mimeType: "text/markdown" });
     await c.call(`/api/files/${existing.file.id}/process`, { method: "POST", body: {} });
     await inAgent((a) => a.services.files.jobs.processBatch());
 
-    await inAgent((a) => {
-      const settings = a.services.settings;
-      settings.setJson("app.settings", { ...settings.get(), files: { ...settings.get().files, enabled: false } });
-      expect(settings.get().files.enabled).toBe(true);
-    });
+    // Disable Files in Settings while R2 binding stays configured.
     expect((await c.call("/api/settings", { method: "PATCH", body: { files: { enabled: false } } })).status).toBe(200);
     await inAgent((a) => {
-      expect(a.services.files.capability().enabled).toBe(true);
-      expect(fileTools(a.services.files).length).toBeGreaterThan(0);
+      expect(a.services.files.capability().configured).toBe(true);
+      expect(a.services.files.capability().enabled).toBe(false);
     });
 
-    expect((await c.call("/api/files")).status).toBe(200); // browse metadata
+    // ALLOWED when Files disabled: browse, download, legacy & multipart v2 export, pin management, trash/restore/purge, cleanup.
+    expect((await c.call("/api/files")).status).toBe(200);
     expect((await c.call(`/api/files/${existing.file.id}`)).status).toBe(200);
     const dl = await c.call(`/api/files/${existing.file.id}/content`);
-    expect(dl.status).toBe(200); // download existing
+    expect(dl.status).toBe(200);
     expect(await dl.text()).toContain("Keep working offline");
+
+    // Legacy v1 export allowed while disabled
     const exp = await c.call("/api/files/backup/export", { method: "POST", body: { pin: true } });
-    expect(exp.status).toBe(200); // export existing
+    expect(exp.status).toBe(200);
     const expManifest = (await exp.json()) as { pin_id: string };
     expect((await c.call(`/api/files/backup/objects/${existing.version.id}?pin_id=${expManifest.pin_id}`)).status).toBe(200);
     expect((await c.call(`/api/files/backup/pins/${expManifest.pin_id}`, { method: "DELETE" })).status).toBe(200);
 
+    // Multipart v2 export allowed while disabled
+    const expV2 = await c.call("/api/files/backup/export/sessions", { method: "POST", body: { pin: true } });
+    expect(expV2.status).toBe(201);
+    const expV2Body = (await expV2.json()) as { session: { snapshot_id: string; pin_id: string; initial_cursor: string } };
+    const partRes = await c.call(`/api/files/backup/export/sessions/${expV2Body.session.snapshot_id}/part?cursor=${encodeURIComponent(expV2Body.session.initial_cursor)}`);
+    expect(partRes.status).toBe(200);
+    expect((await c.call(`/api/files/backup/pins/${expV2Body.session.pin_id}`, { method: "DELETE" })).status).toBe(200);
+
+    // Background safety cleanup remains ALLOWED when disabled:
     await inAgent(async (a) => {
-      const orphanKey = `talorys/priv-inst/originals/orphaned`;
+      const orphanKey = `talorys/priv-inst/originals/orphaned-while-disabled`;
       await storage.put(orphanKey, "stale");
       a.services.files.quota.enqueueCleanup(orphanKey, "test_orphan", 5);
       const res = await a.services.files.jobs.drainCleanupQueue();
@@ -475,14 +483,62 @@ describe("P1: Durable conversation document privacy, Files availability, and sec
       expect(await storage.head(orphanKey)).toBeNull();
     });
 
-    await uploadFile(c, { name: "another.md", content: "# Another", mimeType: "text/markdown" });
-    expect((await c.call(`/api/files/${existing.file.id}/process`, { method: "POST", body: {} })).status).toBe(202);
+    // DENIED when Files disabled: new upload, replace, extraction, non-metadata-only restore, chat attach, AI file tools.
+    const newUp = await c.call("/api/files/uploads", {
+      method: "POST",
+      body: { idempotency_key: uniq("dis"), name: "blocked.txt", size_bytes: 5 },
+    });
+    expect(newUp.status).toBe(403);
+    expect(((await newUp.json()) as { error: { reason?: string } }).error.reason).toBe("FILES_DISABLED");
 
+    const replaceUp = await c.call("/api/files/uploads", {
+      method: "POST",
+      body: {
+        idempotency_key: uniq("rep"),
+        name: "manual.md",
+        size_bytes: 5,
+        replace_file_id: existing.file.id,
+        expected_file_revision: existing.file.revision,
+      },
+    });
+    expect(replaceUp.status).toBe(403);
+
+    const extractRes = await c.call(`/api/files/${existing.file.id}/process`, { method: "POST", body: {} });
+    expect(extractRes.status).toBe(403);
+
+    const chatRes = await c.call("/api/chat", {
+      method: "POST",
+      body: {
+        message: "Read this",
+        attachments: [{ file_id: existing.file.id, version_id: existing.version.id }],
+      },
+    });
+    expect(chatRes.status).toBe(403);
+    expect(((await chatRes.json()) as { error: { reason?: string } }).error.reason).toBe("FILES_DISABLED");
+    await inAgent((a) => {
+      expect(fileTools(a.services.files)).toEqual([]);
+    });
+
+    // Delete/trash/restore/purge stored data remains ALLOWED when disabled:
     const tr = await c.call(`/api/files/${existing.file.id}`, { method: "DELETE", body: { expected_revision: existing.file.revision } });
     expect(tr.status).toBe(200);
     const trRev = ((await tr.json()) as { file: { revision: number } }).file.revision;
     const restored = await c.call(`/api/files/${existing.file.id}/restore`, { method: "POST", body: { expected_revision: trRev } });
     expect(restored.status).toBe(200);
+
+    // Without R2 binding configured, runtime stays compatible: non-Files APIs work and file writes fail cleanly with FILES_NOT_CONFIGURED.
+    await inAgent((a) => a.services.files.setStorageForTest(null));
+    const capUnconf = await c.json<{ configured: boolean; available: boolean }>("/api/files/capability");
+    expect(capUnconf.configured).toBe(false);
+    expect(capUnconf.available).toBe(false);
+    expect((await c.call("/api/tasks")).status).toBe(200);
+    const unconfUpload = await c.call("/api/files/uploads", {
+      method: "POST",
+      body: { idempotency_key: uniq("unconf"), name: "x.txt", size_bytes: 3 },
+    });
+    expect(unconfUpload.status).toBe(503);
+    expect(((await unconfUpload.json()) as { error: { reason?: string } }).error.reason).toBe("FILES_NOT_CONFIGURED");
+    await inAgent((a) => a.services.files.setStorageForTest(storage));
   });
 
   it("enforces zero-byte policy, safe format classification, security headers, and PAT denial", async () => {

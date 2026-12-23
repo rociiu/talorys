@@ -83,6 +83,7 @@ export default function FilesPage() {
   }, [q]);
 
   const configured = !!cap.data?.configured;
+  const enabled = !!cap.data?.enabled;
   const showFolderHierarchy = category === "all" && !debouncedQ;
 
   const allFolders = useFolders(undefined, configured);
@@ -198,7 +199,7 @@ export default function FilesPage() {
   function onDrop(e: DragEvent) {
     e.preventDefault();
     setDragging(false);
-    if (!configured) return;
+    if (!configured || !enabled) return;
     handleUploadList(e.dataTransfer.files);
   }
 
@@ -281,7 +282,7 @@ export default function FilesPage() {
               </Button>
             )}
             <input ref={fileInputRef} type="file" multiple className="hidden" onChange={(e) => handleUploadList(e.target.files)} />
-            <Button size="sm" onClick={() => fileInputRef.current?.click()}>
+            <Button size="sm" disabled={!enabled} onClick={() => fileInputRef.current?.click()}>
               <Upload className="h-4 w-4" />
               {t("files.upload")}
             </Button>
@@ -294,6 +295,14 @@ export default function FilesPage() {
         <div role="alert" className="mb-4 flex items-center gap-2 rounded-xl border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span>{t("files.degradedBanner")}</span>
+        </div>
+      )}
+      {!enabled && (
+        <div role="status" className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-border bg-subtle px-4 py-3 text-xs text-fg-muted">
+          <span>{t("files.uploadsDisabledBanner")}</span>
+          <Link to="/settings?tab=Integrations" className="font-medium text-accent hover:underline">
+            {t("files.openSettings")}
+          </Link>
         </div>
       )}
       {quotaNearLimit && (

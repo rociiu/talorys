@@ -9,7 +9,7 @@ import { generateAgentConfig, toJsonc } from "../src/config";
 import { main } from "../src/cli";
 import { fakeSite, makeSandbox, makeTemplates, ScriptedUi, STRONG_PASSWORD } from "./helpers";
 
-const FAST = { acceptR2Billing: true, verifyTimeoutMs: 2000 };
+const FAST = { verifyTimeoutMs: 2000 };
 
 function freshAnswers() {
   return ["", STRONG_PASSWORD, STRONG_PASSWORD, true]; // name (default), password, confirm, confirm deploy
@@ -136,7 +136,7 @@ describe("installer: idempotency and recovery", () => {
     expect(error).toBeInstanceOf(CliError);
     expect((error as CliError).message).toMatch(/network error/);
     expect(readManifest(sb.dir)?.status).toBe("failed");
-    expect(readManifest(sb.dir)?.steps).toEqual(["r2-bucket", "scaffold", "worker", "secrets"]);
+    expect(readManifest(sb.dir)?.steps).toEqual(["scaffold", "worker", "secrets"]);
 
     const resumed = await install({ dir: sb.dir, yes: true, ...FAST }, { ui: new ScriptedUi([]), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates });
     expect(resumed.status).toBe("deployed");
@@ -158,7 +158,7 @@ describe("installer: idempotency and recovery", () => {
   it("waits for propagation and succeeds once the site responds", async () => {
     const sb = makeSandbox();
     const site = fakeSite({ failFirst: 4 });
-    const m = await install({ dir: sb.dir, ...FAST, verifyTimeoutMs: 30_000 }, { ui: new ScriptedUi(freshAnswers()), wrangler: sb.wrangler(), fetch: site, templates: sb.templates });
+    const m = await install({ dir: sb.dir, verifyTimeoutMs: 30_000 }, { ui: new ScriptedUi(freshAnswers()), wrangler: sb.wrangler(), fetch: site, templates: sb.templates });
     expect(m.status).toBe("deployed");
     expect(site.calls.length).toBeGreaterThan(4);
   }, 60_000);
@@ -354,7 +354,7 @@ describe("installer: semantic update", () => {
   it("never prompts on update and keeps the recorded value", async () => {
     const sb = makeSandbox();
     await install({ dir: sb.dir, yes: true, semantic: true, password: STRONG_PASSWORD, ...FAST }, { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates });
-    const ui = new ScriptedUi([true]);
+    const ui = new ScriptedUi(["Update without Files"]);
     const m = await install({ dir: sb.dir, mode: "update", ...FAST }, { ui, wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates });
     expect(ui.prompts).toEqual(["Confirm update?"]);
     expect(m.semantic).toBe(true);
@@ -364,7 +364,7 @@ describe("installer: semantic update", () => {
   it("lets a flag on update replace the recorded value", async () => {
     const sb = makeSandbox();
     await install({ dir: sb.dir, yes: true, semantic: true, password: STRONG_PASSWORD, ...FAST }, { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates });
-    const ui = new ScriptedUi([true]);
+    const ui = new ScriptedUi(["Update without Files"]);
     const m = await install({ dir: sb.dir, mode: "update", semantic: false, ...FAST }, { ui, wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates });
     expect(ui.prompts).toEqual(["Confirm update?"]);
     expect(m.semantic).toBe(false);
@@ -378,7 +378,7 @@ describe("installer: semantic update", () => {
     const path = join(sb.dir, "talorys.json");
     const { semantic: _, ...older } = JSON.parse(readFileSync(path, "utf8"));
     writeFileSync(path, JSON.stringify(older));
-    const ui = new ScriptedUi([true]);
+    const ui = new ScriptedUi(["Update without Files"]);
     await install({ dir: sb.dir, mode: "update", ...FAST }, { ui, wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates });
     expect(ui.prompts).toEqual(["Confirm update?"]);
     expect(readFileSync(join(sb.dir, "agent/wrangler.jsonc"), "utf8")).not.toContain("TALORYS_SEMANTIC_DEFAULT");

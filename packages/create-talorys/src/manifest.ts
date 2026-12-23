@@ -21,9 +21,9 @@ export interface Manifest {
   timezone: string;
   /** Installer answer to "Enable semantic recall?". Missing in older manifests, read as false. */
   semantic?: boolean;
-  /** Legacy preference removed on upgrade. */
+  /** Remember an explicit choice to keep Files off during installs and upgrades. */
   files_declined?: boolean;
-  /** Absent before provisioning and on older installations. */
+  /** Optional R2 Files capability state. Absent on default installs without Files. */
   files?: {
     enabled: boolean;
     bucket_name: string;
