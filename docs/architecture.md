@@ -343,7 +343,13 @@ invalidating unclaimed pre-migration pending MCP approvals);
 migration 20 adds the optional Files & Connected Workspace schema (folders, immutable file
 versions, durable 3-step upload sessions/attempts, background jobs/cleanup queue, bounded
 extracted document chunks + FTS5 index, usage/ops ledgers, export pins, and typed
-task/project/note/message file link tables) with export snapshot invalidation triggers.
+task/project/note/message file link tables) with export snapshot invalidation triggers;
+migration 21 hardens Files with strictly additive columns and tables: conversation-level
+`doc_protected` privacy flags (with conservative backfill), `tal_file_restore_attempts`
+for durable binary restore tracking, `reserved_files` / `reserved_versions` and
+`reconcile_version_cursor` / `reconcile_derivative_cursor` on `tal_file_usage` (with exact
+ledger recomputation), monotonic `last_generation` + `active_attempt_token` / `attempt_token`
+lease fencing on document extraction artifacts, and `chunk_locator` on `tal_message_citations`.
 
 ## Optional Files & Storage (R2)
 
@@ -352,18 +358,31 @@ task/project/note/message file link tables) with export snapshot invalidation tr
 - **Storage adapter (`files/storage.ts`)**: narrow `FileStorage` interface backed by
   `R2FileStorage` (strictly scoped to `talorys/<installation_id>/`) when the optional `FILES`
   R2 binding is present, or disabled cleanly when absent.
-- **3-step uploads (`files/uploads.ts`)**: idempotent reservation, raw binary streaming with
-  exact byte-length enforcement, incremental SHA-256 hashing, magic-byte MIME sniffing,
-  distinct attempt keys, claim generation fencing, and zero SQLite transactions held across R2 I/O.
-- **Document extraction & retrieval (`files/processing.ts`, `files/retrieval.ts`)**: on-demand
-  native UTF-8 or consented Workers AI `toMarkdown()` conversion, 512 KiB canonical Markdown
-  derivative in R2, generation-fenced FTS5 chunk publication, scoped BM25 retrieval under tight
-  context budgets, prompt-injection framing, outbound tool (`web_search`, `mcp_*`) and
-  `autoMemory` suppression on document turns, and server-side citation validation.
-- **Durable jobs & complete backups (`files/jobs.ts`, `files/backup.ts`)**: coalesced Agents SDK
-  scheduler (`runFileJobs`) for extraction, purge deletion, orphan reclamation, 30-day trash
-  expiration, and bounded daily prefix reconciliation; snapshot export pins and SHA-256 verified
-  staged backup/restore.
+- **Quota ledger (`files/quota.ts`)**: exact, idempotent accounting upholding
+  `total_managed_bytes = committed_bytes + reserved_bytes + derivative_bytes + cleanup_bytes`
+  plus atomic file/version count reservations, delta-based cleanup queueing, single-release
+  cleanup completion, explicit derivative ownership, and deterministic consistency verification.
+- **3-step uploads & durable restore (`files/uploads.ts`, `files/backup.ts`)**: idempotent
+  capacity reservation, raw binary streaming with exact byte-length enforcement (0-byte files
+  rejected), incremental SHA-256 hashing, magic-byte MIME sniffing, distinct attempt keys,
+  claim generation fencing, durable `tal_file_restore_attempts` tracking with concurrency
+  fencing and orphan cleanup, and zero SQLite transactions held across R2 I/O.
+- **Document extraction, privacy, citations & budgeting (`files/processing.ts`, `files/retrieval.ts`,
+  `agent/runner.ts`, `tools/registry.ts`)**: on-demand native UTF-8 or consented Workers AI
+  `toMarkdown()` conversion (PDF/DOCX/XLSX/raster images), 512 KiB canonical Markdown
+  derivative in R2, retryable `retry_scheduled` recovery preserving `pending_generation`,
+  monotonic generation + attempt lease fencing across all async boundaries, durable
+  conversation-level `doc_protected` state blocking outbound tools (`web_search`, `mcp_*`),
+  memory writes (`remember`, `update_memory`), `autoMemory`, and pending external approvals at
+  discovery and execution time, turn-scoped `TurnSourceRegistry` citations covering initial
+  and mid-turn document tool excerpts, and provider-compatible token budgeting integrated with
+  `context-budget.ts`.
+- **Durable scheduling, bounded purge & cursor reconciliation (`files/jobs.ts`)**: coalesced
+  Agents SDK scheduler (`runFileJobs`) computing the minimum across queued/retry jobs, future
+  cleanup retries, running job leases, active upload/restore/pin expirations, and maintenance
+  deadlines (with 60s storage outage backoff and restart repair); bounded incremental R2
+  batch-delete purges; and two-directional persistent-cursor reconciliation (R2 prefix → SQLite
+  and SQLite versions/derivatives → R2).
 
 ## Event Ingestion Pipeline
 

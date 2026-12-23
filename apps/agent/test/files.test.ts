@@ -183,23 +183,90 @@ describe("Files storage adapter & migration checks", () => {
     expect(await storage.head(validKey)).toBeNull();
   });
 
-  it("includes migration 20 and upgrades cleanly while preserving existing tables", async () => {
-    expect(MIGRATIONS.at(-1)?.version).toBe(20);
+  it("includes migrations 20-21 and upgrades cleanly while preserving existing tables", async () => {
+    expect(MIGRATIONS.at(-1)?.version).toBe(21);
     await inAgent((a) => {
       const db = a.services.db as Database;
       // Re-running migrate is idempotent
-      expect(migrate(db)).toBe(20);
+      expect(migrate(db)).toBe(21);
       const tables = db
         .all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'tal_file%' OR name LIKE 'tal_%_files'`)
         .map((r) => r.name);
       expect(tables).toContain("tal_files");
       expect(tables).toContain("tal_file_versions");
       expect(tables).toContain("tal_file_uploads");
+      expect(tables).toContain("tal_file_restore_attempts");
       expect(tables).toContain("tal_file_chunks_fts");
       expect(tables).toContain("tal_task_files");
       expect(tables).toContain("tal_project_files");
       expect(tables).toContain("tal_note_files");
       expect(tables).toContain("tal_message_files");
+
+      // Verify Migration 21 after() backfill: marks pre-existing file-linked/file-tool conversations
+      // as doc_protected=1, leaves plain conversations untouched, and reconciles ledger & last_generation.
+      const m21 = MIGRATIONS.find((m) => m.version === 21)!;
+      const convPlain = a.services.conversations.create("Plain v20 conv");
+      const convLinked = a.services.conversations.create("File-linked v20 conv");
+      const convTool = a.services.conversations.create("File-tool v20 conv");
+      const msgLinked = a.services.conversations.addMessage({ conversation_id: convLinked.id, role: "user", content: "hi" });
+      a.services.conversations.addMessage({
+        conversation_id: convTool.id,
+        role: "assistant",
+        content: "found file",
+        tools: [{ id: "tool-1", name: "search_files", label: "Search files", status: "success" }],
+      });
+      const ts = new Date().toISOString();
+      const fId = crypto.randomUUID();
+      const vId = crypto.randomUUID();
+      db.run(
+        `INSERT INTO tal_files (id, name, name_key, current_version_id, state, created_at, updated_at) VALUES (?, 'backfill.txt', 'backfill.txt', ?, 'active', ?, ?)`,
+        fId,
+        vId,
+        ts,
+        ts,
+      );
+      db.run(
+        `INSERT INTO tal_file_versions (id, file_id, version_number, object_key, size_bytes, declared_mime, detected_mime, state, created_at)
+         VALUES (?, ?, 1, ?, 42, 'text/plain', 'text/plain', 'ready', ?)`,
+        vId,
+        fId,
+        `talorys/mig-test/originals/${fId}/${vId}/1`,
+        ts,
+      );
+      db.run(
+        `INSERT INTO tal_message_files (id, message_id, file_id, version_id, created_at) VALUES (?, ?, ?, ?, ?)`,
+        crypto.randomUUID(),
+        msgLinked.id,
+        fId,
+        vId,
+        ts,
+      );
+      db.run(
+        `INSERT INTO tal_file_documents (version_id, active_generation, pending_generation, last_generation, status, updated_at)
+         VALUES (?, 2, NULL, 0, 'ready', ?)`,
+        vId,
+        ts,
+      );
+      db.run(`UPDATE tal_conversations SET doc_protected = 0, doc_protected_at = NULL, doc_protected_reason = NULL`);
+      db.run(`UPDATE tal_file_usage SET committed_bytes = 999999, file_count = 999 WHERE id = 1`);
+
+      m21.after!(db);
+
+      expect(a.services.conversations.isDocumentProtected(convPlain.id)).toBe(false);
+      expect(a.services.conversations.isDocumentProtected(convLinked.id)).toBe(true);
+      expect(a.services.conversations.isDocumentProtected(convTool.id)).toBe(true);
+      expect(db.one<{ last_generation: number }>(`SELECT last_generation FROM tal_file_documents WHERE version_id = ?`, vId)?.last_generation).toBe(2);
+      expect(a.services.files.quota.checkLedgerConsistency().ok).toBe(true);
+
+      // Clean up test rows so subsequent tests start clean
+      db.run(`DELETE FROM tal_message_files WHERE file_id = ?`, fId);
+      db.run(`DELETE FROM tal_file_documents WHERE version_id = ?`, vId);
+      db.run(`UPDATE tal_files SET current_version_id = NULL WHERE id = ?`, fId);
+      db.run(`DELETE FROM tal_file_versions WHERE id = ?`, vId);
+      db.run(`DELETE FROM tal_files WHERE id = ?`, fId);
+      db.run(`DELETE FROM tal_messages WHERE conversation_id IN (?, ?, ?)`, convPlain.id, convLinked.id, convTool.id);
+      db.run(`DELETE FROM tal_conversations WHERE id IN (?, ?, ?)`, convPlain.id, convLinked.id, convTool.id);
+      a.services.files.quota.recomputeLedger(true);
     });
   });
 });

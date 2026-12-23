@@ -1,12 +1,62 @@
+import { createHash } from "node:crypto";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Markdown } from "../src/components/Markdown";
-import { formatBytes, importCompleteFilesBackup } from "../src/lib/file-transfer";
+import {
+  exportCompleteFilesBackup,
+  formatBytes,
+  importCompleteFilesBackup,
+  StreamingSha256,
+  type DirectoryHandleLike,
+} from "../src/lib/file-transfer";
 import { fileKeys } from "../src/hooks/files";
 
 const UUID = "11111111-1111-4111-8111-111111111111";
+
+function sha256Node(data: Uint8Array | string): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function makeMemoryDir() {
+  const files = new Map<string, Uint8Array>();
+  const removed: string[] = [];
+  const handle: DirectoryHandleLike = {
+    async getFileHandle(name) {
+      return {
+        async createWritable() {
+          const chunks: Uint8Array[] = [];
+          return {
+            async write(data) {
+              if (typeof data === "string") chunks.push(new TextEncoder().encode(data));
+              else if (data instanceof Uint8Array) chunks.push(new Uint8Array(data));
+              else chunks.push(new Uint8Array(await data.arrayBuffer()));
+            },
+            async close() {
+              const total = chunks.reduce((s, c) => s + c.byteLength, 0);
+              const out = new Uint8Array(total);
+              let off = 0;
+              for (const c of chunks) {
+                out.set(c, off);
+                off += c.byteLength;
+              }
+              files.set(name, out);
+            },
+            async abort() {
+              chunks.length = 0;
+            },
+          };
+        },
+      };
+    },
+    async removeEntry(name) {
+      files.delete(name);
+      removed.push(name);
+    },
+  };
+  return { handle, files, removed };
+}
 
 describe("Files frontend utilities and Markdown integration", () => {
   it("formats byte sizes cleanly", () => {
@@ -15,6 +65,18 @@ describe("Files frontend utilities and Markdown integration", () => {
     expect(formatBytes(1536)).toBe("1.5 KiB");
     expect(formatBytes(5 * 1024 * 1024)).toBe("5 MiB");
     expect(formatBytes(2_500_000_000)).toBe("2.5 GB");
+  });
+
+  it("computes exact FIPS 180-4 SHA-256 across multi-chunk streams", () => {
+    for (const sample of ["", "abc", "a".repeat(55), "a".repeat(56), "a".repeat(64), "hello world ".repeat(1000)]) {
+      const bytes = new TextEncoder().encode(sample);
+      const hasher = new StreamingSha256();
+      // Feed in irregular chunk sizes to verify internal 64-byte block buffering!
+      for (let i = 0; i < bytes.byteLength; i += 13) {
+        hasher.update(bytes.subarray(i, i + 13));
+      }
+      expect(hasher.digestHex()).toBe(sha256Node(bytes));
+    }
   });
 
   it("builds stable hierarchical query keys", () => {
@@ -56,8 +118,195 @@ describe("Files frontend utilities and Markdown integration", () => {
   });
 });
 
-describe("Complete Files restore", () => {
+describe("Bounded-memory complete Files backup export & restore", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("streams multiple files to a directory handle with SHA-256 verification and releases pin", async () => {
+    const [v1, v2] = [crypto.randomUUID(), crypto.randomUUID()];
+    const pinId = crypto.randomUUID();
+    const b1 = new TextEncoder().encode("File one streaming body");
+    const b2 = new TextEncoder().encode("File two streaming body!");
+    const dir = makeMemoryDir();
+    let pinDeleted = false;
+
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/files/backup/export" && method === "POST") {
+        return Response.json({
+          format: "talorys-files-manifest",
+          version: 1,
+          snapshot_id: "s1",
+          pin_id: pinId,
+          exported_at: "2026-06-01T00:00:00.000Z",
+          metadata_only: false,
+          folders: [],
+          files: [],
+          versions: [
+            { id: v1, file_id: UUID, version_number: 1, size_bytes: b1.byteLength, declared_mime: "text/plain", detected_mime: "text/plain", sha256: sha256Node(b1), state: "ready", created_at: "2026-06-01T00:00:00.000Z" },
+            { id: v2, file_id: UUID, version_number: 2, size_bytes: b2.byteLength, declared_mime: "text/plain", detected_mime: "text/plain", sha256: sha256Node(b2), state: "ready", created_at: "2026-06-01T00:00:00.000Z" },
+          ],
+          links: [],
+          missing_versions: [],
+          unverified_versions: [],
+        });
+      }
+      if (url.includes(`/api/files/backup/objects/${v1}`)) return new Response(b1, { status: 200 });
+      if (url.includes(`/api/files/backup/objects/${v2}`)) return new Response(b2, { status: 200 });
+      if (url === `/api/files/backup/pins/${pinId}` && method === "DELETE") {
+        pinDeleted = true;
+        return Response.json({ released: 2 });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const progress: [number, number][] = [];
+    const res = await exportCompleteFilesBackup({
+      directoryHandle: dir.handle,
+      onProgress: (d, t) => progress.push([d, t]),
+    });
+
+    expect(res.mode).toBe("directory");
+    expect(res.exportedCount).toBe(2);
+    expect(res.failedVersions).toEqual([]);
+    expect(res.missingVersions).toEqual([]);
+    expect(res.cancelled).toBe(false);
+    expect(pinDeleted).toBe(true);
+    expect(progress).toEqual([[1, 2], [2, 2]]);
+    expect(dir.files.has("talorys-files-manifest.json")).toBe(true);
+    expect(new TextDecoder().decode(dir.files.get(`${v1}.bin`)!)).toBe("File one streaming body");
+    expect(new TextDecoder().decode(dir.files.get(`${v2}.bin`)!)).toBe("File two streaming body!");
+  });
+
+  it("enforces conservative fallback browser limits when directory handle is unavailable, and supports sequential downloads within limits", async () => {
+    const v1 = crypto.randomUUID();
+    const pinId = crypto.randomUUID();
+    const b1 = new TextEncoder().encode("Small sequential file");
+    let pinDeletes = 0;
+
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/files/backup/export" && method === "POST") {
+        return Response.json({
+          format: "talorys-files-manifest",
+          version: 1,
+          snapshot_id: "s-seq",
+          pin_id: pinId,
+          exported_at: "2026-06-01T00:00:00.000Z",
+          metadata_only: false,
+          folders: [],
+          files: [],
+          versions: [
+            { id: v1, file_id: UUID, version_number: 1, size_bytes: b1.byteLength, declared_mime: "text/plain", detected_mime: "text/plain", sha256: sha256Node(b1), state: "ready", created_at: "2026-06-01T00:00:00.000Z" },
+          ],
+          links: [],
+          missing_versions: [],
+          unverified_versions: [],
+        });
+      }
+      if (url.includes(`/api/files/backup/objects/${v1}`)) return new Response(b1, { status: 200 });
+      if (url === `/api/files/backup/pins/${pinId}` && method === "DELETE") {
+        pinDeletes++;
+        return Response.json({ released: 1 });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 1. Over fallback limit -> returns mode: "limit_exceeded" and releases pin immediately without downloading!
+    const overLimit = await exportCompleteFilesBackup({ maxFallbackBytes: 10 });
+    expect(overLimit.mode).toBe("limit_exceeded");
+    expect(overLimit.exceedsBrowserLimit?.totalBytes).toBe(b1.byteLength);
+    expect(overLimit.exportedCount).toBe(0);
+    expect(pinDeletes).toBe(1);
+
+    // 2. Within fallback limit -> downloads manifest then one file sequentially, never accumulating an array.
+    const downloadedNames: string[] = [];
+    const seq = await exportCompleteFilesBackup({
+      maxFallbackBytes: 1024,
+      onDownloadBlob: (_blob, name) => downloadedNames.push(name),
+    });
+    expect(seq.mode).toBe("sequential");
+    expect(seq.exportedCount).toBe(1);
+    expect(downloadedNames).toEqual(["talorys-files-manifest.json", `${v1}.bin`]);
+    expect(pinDeletes).toBe(2);
+  });
+
+  it("handles checksum mismatch, missing binary, network failure, cancellation, and partial retry while always releasing pins", async () => {
+    const [vBadSha, vMissing, vNetFail] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    const pinId = crypto.randomUUID();
+    const goodBytes = new TextEncoder().encode("good bytes");
+    const tamperedBytes = new TextEncoder().encode("evil bytes");
+    const dir = makeMemoryDir();
+    let pinDeletes = 0;
+    let failNetOnce = true;
+
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/files/backup/export" && method === "POST") {
+        return Response.json({
+          format: "talorys-files-manifest",
+          version: 1,
+          snapshot_id: "s-err",
+          pin_id: pinId,
+          exported_at: "2026-06-01T00:00:00.000Z",
+          metadata_only: false,
+          folders: [],
+          files: [],
+          versions: [
+            { id: vBadSha, file_id: UUID, version_number: 1, size_bytes: goodBytes.byteLength, declared_mime: "text/plain", detected_mime: "text/plain", sha256: sha256Node(goodBytes), state: "ready", created_at: "2026-06-01T00:00:00.000Z" },
+            { id: vMissing, file_id: UUID, version_number: 2, size_bytes: 10, declared_mime: "text/plain", detected_mime: "text/plain", sha256: sha256Node(goodBytes), state: "ready", created_at: "2026-06-01T00:00:00.000Z" },
+            { id: vNetFail, file_id: UUID, version_number: 3, size_bytes: goodBytes.byteLength, declared_mime: "text/plain", detected_mime: "text/plain", sha256: sha256Node(goodBytes), state: "ready", created_at: "2026-06-01T00:00:00.000Z" },
+          ],
+          links: [],
+          missing_versions: [],
+          unverified_versions: [],
+        });
+      }
+      if (url.includes(`/api/files/backup/objects/${vBadSha}`)) return new Response(tamperedBytes, { status: 200 });
+      if (url.includes(`/api/files/backup/objects/${vMissing}`)) {
+        return Response.json({ error: { code: "NOT_FOUND", message: "Missing", reason: "FILES_CONTENT_MISSING" } }, { status: 404 });
+      }
+      if (url.includes(`/api/files/backup/objects/${vNetFail}`)) {
+        if (failNetOnce) {
+          failNetOnce = false;
+          throw new TypeError("Failed to fetch");
+        }
+        return new Response(goodBytes, { status: 200 });
+      }
+      if (url === `/api/files/backup/pins/${pinId}` && method === "DELETE") {
+        pinDeletes++;
+        return Response.json({ released: 3 });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = await exportCompleteFilesBackup({ directoryHandle: dir.handle });
+    expect(first.exportedCount).toBe(0);
+    expect(first.missingVersions).toEqual([vMissing]);
+    expect(first.failedVersions.map((f) => f.versionId)).toEqual([vBadSha, vNetFail]);
+    expect(dir.removed).toContain(`${vBadSha}.bin`); // Tampered partial file removed!
+    expect(pinDeletes).toBe(1);
+
+    // Partial retry of ONLY the transiently failed version succeeds!
+    const retried = await exportCompleteFilesBackup({
+      directoryHandle: dir.handle,
+      onlyVersionIds: [vNetFail],
+    });
+    expect(retried.exportedCount).toBe(1);
+    expect(retried.failedVersions).toEqual([]);
+    expect(pinDeletes).toBe(2);
+
+    // Cancellation releases pin cleanly!
+    const ctrl = new AbortController();
+    ctrl.abort();
+    const cancelled = await exportCompleteFilesBackup({ directoryHandle: dir.handle, signal: ctrl.signal }).catch(() => "aborted");
+    expect(cancelled === "aborted" || (typeof cancelled === "object" && cancelled.cancelled)).toBe(true);
+  });
 
   it("only counts newly restored versions and preserves failures and conflicts", async () => {
     const [ready, fresh, reused, failed, conflict, absent] = Array.from({ length: 6 }, () => crypto.randomUUID());

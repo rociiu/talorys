@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { install } from "../src/install";
+import { backupFilesCli, restoreFilesCli } from "../src/backup-files";
 import { readManifest, writeManifest } from "../src/manifest";
 import { filesBucketName } from "../src/config";
 import { CliError } from "../src/errors";
@@ -74,15 +76,23 @@ describe("installer: optional Files (R2) provisioning", () => {
     expect(pagesCfg).not.toContain("r2_buckets");
   });
 
-  it("includes Files in the normal update confirmation and reuses the bucket on later updates", async () => {
+  it("defaults interactive updates to Update without Files, requires affirmative R2 billing confirmation to enable, and reuses the bucket on later updates", async () => {
     const sb = makeSandbox();
     const deps = { wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates };
     const first = await install({ dir: sb.dir, ...FAST }, { ...deps, ui: new ScriptedUi(freshAnswers()) });
     const before = sb.state().workers.acc1![first.worker_name]!;
     const update = { dir: sb.dir, mode: "update" as const, ...FAST };
-    const ui = new ScriptedUi(["Update with Files"]);
+
+    // Choosing "Update with Files" but declining affirmative billing confirmation must cancel without creating a bucket.
+    const declinedConfirmUi = new ScriptedUi(["Update with Files", false]);
+    await expect(install(update, { ...deps, ui: declinedConfirmUi, templates: makeTemplates(sb.root, "0.2.0") })).rejects.toThrow(/cancelled/i);
+    expect(declinedConfirmUi.selectChoices[0]?.labels[0]).toBe("Update without Files");
+    expect(sb.state().calls.some((c) => c.key.startsWith("r2 "))).toBe(false);
+
+    // Explicitly confirming R2 billing disclosure enables Files cleanly.
+    const ui = new ScriptedUi(["Update with Files", true]);
     const next = await install(update, { ...deps, ui, templates: makeTemplates(sb.root, "0.2.0") });
-    expect(ui.prompts).toEqual(["Confirm update?"]);
+    expect(ui.selectChoices[0]?.labels).toEqual(["Update without Files", "Update with Files", "Cancel"]);
     expect(ui.log.filter((l) => l.includes("cannot guarantee a zero Cloudflare bill"))).toHaveLength(1);
     expect(next.files?.acknowledged_at).toBeTruthy();
     expect(next.files?.provisioned).toBe(true);
@@ -123,7 +133,7 @@ describe("installer: optional Files (R2) provisioning", () => {
     expect(readManifest(sb.dir)).toEqual(before);
     expect(sb.state().workers.acc1![first.worker_name]!.deploys).toBe(1);
     sb.update((s) => { s.failNext["r2 bucket info"] = "R2 is not enabled on this account"; });
-    const ui = new ScriptedUi(["Update with Files"]);
+    const ui = new ScriptedUi(["Update with Files", true]);
     const next = await install(update, { ...deps, ui });
     expect(next.status).toBe("deployed");
     expect(next.files).toBeUndefined();
@@ -138,12 +148,12 @@ describe("installer: optional Files (R2) provisioning", () => {
     await install({ dir: sb.dir, ...FAST }, { ...deps, ui: new ScriptedUi(freshAnswers()) });
     sb.update((s) => { s.failNext["r2 bucket create"] = "Permission denied [code: 10001]"; });
     const update = { dir: sb.dir, mode: "update" as const, ...FAST };
-    const ui = new ScriptedUi(["Update with Files"]);
+    const ui = new ScriptedUi(["Update with Files", true]);
     const skipped = await install(update, { ...deps, ui });
     expect(skipped.status).toBe("deployed");
     expect(readManifest(sb.dir)?.files).toBeUndefined();
     expect(ui.log.some((l) => l.includes("Updating without Files"))).toBe(true);
-    const retry = await install(update, { ...deps, ui: new ScriptedUi(["Update with Files"]) });
+    const retry = await install(update, { ...deps, ui: new ScriptedUi(["Update with Files", true]) });
     expect(retry.files?.provisioned).toBe(true);
   }, 15000);
 
@@ -279,5 +289,143 @@ describe("installer: optional Files (R2) provisioning", () => {
         { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
       ),
     ).rejects.toThrow(/was not found/);
+  });
+
+  it("upgrades older manifests lacking optional fields cleanly", async () => {
+    const sb = makeSandbox();
+    const deps = { wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates };
+    const first = await install({ dir: sb.dir, ...FAST }, { ...deps, ui: new ScriptedUi(freshAnswers()) });
+    // Simulate a legacy v1 manifest created before semantic/files/steps/timezone existed.
+    writeFileSync(
+      join(sb.dir, "talorys.json"),
+      JSON.stringify({
+        manifest_version: 1,
+        installation_id: first.installation_id,
+        account_id: first.account_id,
+        worker_name: first.worker_name,
+        pages_project_name: first.pages_project_name,
+        status: "deployed",
+        created_at: first.created_at,
+        updated_at: first.updated_at,
+      }),
+    );
+    const parsed = readManifest(sb.dir);
+    expect(parsed?.agent_name).toBe("Talorys");
+    expect(parsed?.timezone).toBe("UTC");
+    expect(parsed?.steps).toEqual([]);
+
+    const updated = await install(
+      { dir: sb.dir, yes: true, mode: "update", ...FAST },
+      { ...deps, ui: new ScriptedUi([], false) },
+    );
+    expect(updated.status).toBe("deployed");
+    expect(updated.installation_id).toBe(first.installation_id);
+    expect(updated.files).toBeUndefined();
+  });
+
+  it("streams complete Files backup & restore via CLI with SHA-256 verification, resume, and pin release", async () => {
+    const sb = makeSandbox();
+    const outDir = join(sb.root, "backup-out");
+    mkdirSync(outDir, { recursive: true });
+
+    const ver1 = "11111111-1111-4111-8111-111111111111";
+    const ver2 = "22222222-2222-4222-8222-222222222222";
+    const bytes1 = Buffer.from("Streaming backup payload one!");
+    const bytes2 = Buffer.from("Streaming backup payload two — second file!");
+    const sha1 = createHash("sha256").update(bytes1).digest("hex");
+    const sha2 = createHash("sha256").update(bytes2).digest("hex");
+    const pinId = "33333333-3333-4333-8333-333333333333";
+
+    let pinReleased = false;
+    let exportHits = 0;
+    const restoredUploads = new Map<string, Buffer>();
+
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/auth/login") && method === "POST") {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "set-cookie": "talorys_session=test-sess; Path=/; HttpOnly" },
+        });
+      }
+      if (url.endsWith("/api/files/backup/export") && method === "POST") {
+        return Response.json({
+          format: "talorys-files-manifest",
+          version: 1,
+          snapshot_id: "snap-1",
+          pin_id: pinId,
+          versions: [
+            { id: ver1, size_bytes: bytes1.byteLength, sha256: sha1, state: "ready" },
+            { id: ver2, size_bytes: bytes2.byteLength, sha256: sha2, state: "ready" },
+          ],
+        });
+      }
+      if (url.includes(`/api/files/backup/objects/${ver1}`) && method === "GET") {
+        exportHits++;
+        return new Response(bytes1, { status: 200, headers: { "x-content-sha256": sha1 } });
+      }
+      if (url.includes(`/api/files/backup/objects/${ver2}`) && method === "GET") {
+        exportHits++;
+        return new Response(bytes2, { status: 200, headers: { "x-content-sha256": sha2 } });
+      }
+      if (url.endsWith(`/api/files/backup/pins/${pinId}`) && method === "DELETE") {
+        pinReleased = true;
+        return Response.json({ released: 2 });
+      }
+      if (url.endsWith("/api/files/backup/import/manifest") && method === "POST") {
+        return Response.json({
+          imported: {
+            files_imported: 2,
+            versions_reused: 0,
+            awaiting_version_ids: [ver1, ver2],
+            conflicts: [],
+          },
+        });
+      }
+      if (url.includes("/api/files/backup/import/objects/") && method === "PUT") {
+        const vid = url.split("/").pop()!;
+        const body = init?.body as ReadableStream<Uint8Array>;
+        const chunks: Uint8Array[] = [];
+        const reader = body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) chunks.push(value);
+        }
+        restoredUploads.set(vid, Buffer.concat(chunks));
+        return Response.json({ object: { version_id: vid, reused: false } });
+      }
+      return new Response("Not found", { status: 404 });
+    }) as typeof fetch;
+
+    // 1. Export streams both files and releases pin.
+    const firstBackup = await backupFilesCli(
+      { dir: sb.dir, targetDir: outDir, url: "https://demo.pages.dev", password: STRONG_PASSWORD, fetch: mockFetch },
+      new ScriptedUi([], false),
+    );
+    expect(firstBackup).toEqual({ exported: 2, resumed: 0, missing: 0, failed: [] });
+    expect(pinReleased).toBe(true);
+    expect(existsSync(join(outDir, "talorys-files-manifest.json"))).toBe(true);
+    expect(readFileSync(join(outDir, `${ver1}.bin`)).equals(bytes1)).toBe(true);
+    expect(readFileSync(join(outDir, `${ver2}.bin`)).equals(bytes2)).toBe(true);
+
+    // 2. Re-running backup resumes without re-downloading verified files!
+    const hitsBeforeResume = exportHits;
+    const resumedBackup = await backupFilesCli(
+      { dir: sb.dir, targetDir: outDir, url: "https://demo.pages.dev", password: STRONG_PASSWORD, fetch: mockFetch },
+      new ScriptedUi([], false),
+    );
+    expect(resumedBackup).toEqual({ exported: 0, resumed: 2, missing: 0, failed: [] });
+    expect(exportHits).toBe(hitsBeforeResume);
+
+    // 3. Streaming restore uploads both files byte-for-byte.
+    const restored = await restoreFilesCli(
+      { dir: sb.dir, targetDir: outDir, url: "https://demo.pages.dev", password: STRONG_PASSWORD, fetch: mockFetch },
+      new ScriptedUi([], false),
+    );
+    expect(restored).toEqual({ filesImported: 2, restored: 2, reused: 0, missing: 0, failed: [], conflicts: 0 });
+    expect(restoredUploads.get(ver1)?.equals(bytes1)).toBe(true);
+    expect(restoredUploads.get(ver2)?.equals(bytes2)).toBe(true);
   });
 });

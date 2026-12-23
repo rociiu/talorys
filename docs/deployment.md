@@ -181,15 +181,18 @@ re-verifies. Schema migrations run transactionally inside the Durable Object.
 
 ## Optional Files library (Cloudflare R2)
 
-Fresh installs skip R2 unless you pass `--files`. For existing installations, the normal
-`npx create-talorys@latest update` confirmation defaults to **Update with Files**. Accept the
-R2 disclosure to get Files immediately, or choose **Update without Files** to keep it off.
-Use `update --yes --accept-r2-billing` to include Files in an unattended upgrade.
-Enabling Files displays a
-Cloudflare R2 subscription and account-wide overage disclosure, creates one private R2 Standard
-bucket bound only to the agent Worker (`FILES`), persists the bucket name before creation for
-crash-safe resume, refuses to adopt unexpected pre-existing buckets, and fails closed on future
-updates if a provisioned bucket goes missing. See [docs/files.md](files.md).
+Fresh installs skip R2 unless you pass `--files` (plus `--accept-r2-billing` with `--yes`). For
+existing installations, the interactive `npx create-talorys@latest update` prompt defaults to
+**Update without Files**. Selecting **Update with Files** displays the Cloudflare R2 subscription,
+included allowance, and account-wide overage disclosure and requires an explicit affirmative
+billing confirmation before provisioning. Use `update --yes --accept-r2-billing` to include Files
+in an unattended upgrade, or `npx create-talorys@latest enable files` later.
+Provisioning creates one private R2 Standard bucket bound only to the agent Worker (`FILES`),
+persists the bucket name before creation for crash-safe resume, refuses to adopt unexpected
+pre-existing buckets, preserves previously provisioned buckets and installation prefixes, and
+fails closed on future updates if a provisioned bucket goes missing. Complete binary backups for
+large libraries are supported via `npx create-talorys@latest backup-files` and `restore-files`.
+See [docs/files.md](files.md).
 
 ## Permissions
 
@@ -213,4 +216,5 @@ cd packages/create-talorys && npm publish
 ```bash
 CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=… npm run test:smoke
 # add TALORYS_SMOKE_AI=1 to include one streamed Workers AI chat turn
+# add TALORYS_SMOKE_FILES=1 (and TALORYS_SMOKE_CLEANUP=1) to run the live Files & R2 suite
 ```

@@ -475,8 +475,13 @@ describe("Files document extraction, AI chat Q&A, tools, task plans & complete b
       body: { folder_id: folder.id, expected_revision: uploaded.file.revision },
     });
 
-    // Export manifest with active export pin
-    const manifest = await c.json("/api/files/backup/manifest?pin=1");
+    // GET /manifest is strictly read-only and never creates an export pin
+    const readOnlyManifest = await c.json("/api/files/backup/manifest");
+    expect(readOnlyManifest.format).toBe("talorys-files-manifest");
+    expect(readOnlyManifest.pin_id).toBeUndefined();
+
+    // POST /export creates a CSRF-protected pinned manifest snapshot
+    const manifest = await c.json("/api/files/backup/export", { method: "POST", body: { pin: true } });
     expect(manifest.format).toBe("talorys-files-manifest");
     expect(manifest.pin_id).toBeTruthy();
     expect(manifest.versions).toHaveLength(1);
@@ -516,11 +521,12 @@ describe("Files document extraction, AI chat Q&A, tools, task plans & complete b
     expect(impSummary.versions_awaiting_binary).toBe(1);
     expect(impSummary.awaiting_version_ids).toEqual([uploaded.version.id]);
 
-    // Step 2: tampered bytes MUST be rejected by SHA-256 verification!
+    // Step 2: tampered bytes MUST be rejected by SHA-256 verification and durably cleaned up!
     const tampered = new Uint8Array(exportedBytes);
     tampered[0] = tampered[0]! ^ 0xff;
     const badBinRes = await putBinary(c, `/api/files/backup/import/objects/${uploaded.version.id}`, tampered);
     expect(badBinRes.status).toBe(400);
+    await inAgent((a) => a.services.files.jobs.processBatch());
 
     // Step 3: genuine bytes accepted & written under fresh target installation prefix!
     const okBinRes = await putBinary(c, `/api/files/backup/import/objects/${uploaded.version.id}`, exportedBytes);

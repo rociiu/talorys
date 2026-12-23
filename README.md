@@ -59,7 +59,7 @@ npx create-talorys@latest
 - **Interactive AI task planning** — describe a goal (*"Plan the tasks to launch my iOS app next month"*) and Talorys proposes an editable plan card in chat. Review, edit, or remove tasks, pick a project, then confirm: nothing is created until you do, and confirming creates everything at once, exactly once.
 - **Note recovery** — when another editor changes the same note, autosave pauses so you can compare your draft with the saved version and choose which to keep. If saving fails when you switch notes or pages, reopen the note in the same tab to copy, restore or discard the draft. Unsaved drafts stay in memory and are lost on reload, closing the tab or signing out.
 - **Fast navigation (`⌘K`)** — global Command Palette for jumping to pages, notes, projects, recent chats, and quick actions, paired with a grouped desktop sidebar and a 5-slot mobile bar with a `More` sheet.
-- **Private Files & Connected Workspace (optional)** — opt into a private Cloudflare R2 Standard file library during an update or with `--files` on a fresh install to upload files once, organize them in folders, link them across tasks, projects, notes (`talorys-file://`), chat, and task plans without duplicating binaries, run on-demand source-cited document Q&A, and export/restore SHA-256 verified binary backups. Fresh installations skip Files by default. Files requires an active Cloudflare R2 subscription (see [docs/files.md](docs/files.md)).
+- **Private Files & Connected Workspace (optional)** — opt into a private Cloudflare R2 Standard file library (`--files` on fresh install, **Update with Files** with explicit billing confirmation during an update, or `enable files` later) to upload files once, organize them in folders, link them across tasks, projects, notes (`talorys-file://`), chat, and task plans without duplicating binaries, run on-demand source-cited document Q&A with durable conversation-level document privacy, and export/restore SHA-256 verified binary backups in the browser or via the streaming CLI. Fresh installations and default interactive updates skip Files by default. Files requires an active Cloudflare R2 subscription (see [docs/files.md](docs/files.md)).
 
 ### Memory & Intelligence
 - **Durable memory** — personal facts and preferences you can inspect, search, edit, and delete. Only the most relevant memories are sent to the model on each turn.
@@ -129,7 +129,7 @@ More detail: [docs/architecture.md](docs/architecture.md).
 | **Cloudflare Workers** | Private API Worker | Yes |
 | **Durable Objects (SQLite)** | All data + scheduling alarms | Yes |
 | **Workers AI** | Chat model (`@cf/zai-org/glm-4.7-flash`) | Yes, daily allocation |
-| **Cloudflare R2** *(optional opt-in)* | Private Files library (included with upgrade approval) | Requires R2 subscription; included monthly allowance |
+| **Cloudflare R2** *(optional opt-in)* | Private Files library (explicit opt-in + R2 billing confirmation) | Requires R2 subscription; account-wide included allowance & potential overages |
 
 On a fresh install, Talorys does **not** provision R2, D1, KV, Vectorize, AI Search, Workflows, or any paid service. R2 is created only when you explicitly opt in to Files and acknowledge Cloudflare's R2 subscription and overage terms (see [docs/files.md](docs/files.md)).
 

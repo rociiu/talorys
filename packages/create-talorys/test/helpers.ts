@@ -67,6 +67,7 @@ export class ScriptedUi implements Ui {
   readonly interactive: boolean;
   readonly log: string[] = [];
   readonly prompts: string[] = [];
+  readonly selectChoices: { message: string; labels: string[] }[] = [];
   constructor(
     private readonly answers: unknown[] = [],
     interactive = true,
@@ -119,6 +120,7 @@ export class ScriptedUi implements Ui {
     return this.next<string>(message);
   }
   async select<T>(message: string, choices: SelectChoice<T>[]) {
+    this.selectChoices.push({ message, labels: choices.map((c) => c.label) });
     const label = this.next<string>(message);
     const c = choices.find((x) => x.label === label);
     if (!c) throw new Error(`No choice ${label}`);
