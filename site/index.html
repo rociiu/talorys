@@ -51,7 +51,7 @@
   <div class="wrap hero-inner">
     <div class="pill-badge">
       <span class="pill-dot" aria-hidden="true"></span>
-      Open Source · Cloudflare Workers &amp; R2
+      Open Source · Cloudflare Workers Free Plan
     </div>
     <h1>Your personal AI assistant,<br><span class="accent">in your own cloud.</span></h1>
     <p class="lead">One person. One Cloudflare account. One command. Talorys chats with you, remembers what matters, manages tasks, files, notes &amp; projects, and runs schedules — with zero third-party backend.</p>
@@ -184,12 +184,12 @@
     <div>
       <p class="eyebrow light">Privacy &amp; Architecture</p>
       <h2 class="section-title">Your workspace lives in your Cloudflare account</h2>
-      <p>The frontend talks only to your own Pages site, which forwards API calls over a private service binding to a Worker with no public URL. All conversations, tasks, notes, and memories live inside your own SQLite Durable Object. A private R2 bucket stores uploaded files and their versions.</p>
+      <p>The frontend talks only to your own Pages site, which forwards API calls over a private service binding to a Worker with no public URL. All conversations, tasks, notes, and memories live inside your own SQLite Durable Object, with an optional private R2 bucket if you enable Files.</p>
       <ul class="arch-checks">
         <li>Single-user owner password</li>
         <li>No public agent Worker URL</li>
         <li>Zero telemetry or tracking</li>
-        <li>Workspace and file backups</li>
+        <li>Workspace &amp; multipart file backups</li>
       </ul>
     </div>
 
@@ -242,7 +242,7 @@
     <li>
       <span class="step-num">1</span>
       <h4>Prepare your environment</h4>
-      <p>Use Node.js 22.12+ and a Cloudflare account with an active R2 subscription. Usage above included allowances may incur charges.</p>
+      <p>Have a free Cloudflare account and Node.js 22.12+ ready. Wrangler is bundled automatically — no R2 subscription is required unless you opt in to Files.</p>
     </li>
     <li>
       <span class="step-num">2</span>
@@ -251,23 +251,23 @@
         <code>npx create-talorys@latest</code>
         <button type="button" class="copy-dark" data-copy="npx create-talorys@latest" aria-label="Copy install command">Copy</button>
       </div>
-      <p>Safe to re-run anytime: it reconciles existing resources without ever deleting data.</p>
+      <p>Safe to re-run anytime: it reconciles existing resources without ever deleting data. Add <code>--files</code> (or run <code>enable files</code> later) for optional R2 file storage.</p>
     </li>
     <li>
       <span class="step-num">3</span>
       <h4>Unlock your cloud</h4>
-      <p>Authorize Cloudflare in your browser, set your owner password, confirm the R2 billing disclosure, and open the live <code>pages.dev</code> URL printed at the end.</p>
+      <p>Authorize Cloudflare in your browser, set your owner password, and open the live <code>pages.dev</code> URL printed at the end.</p>
     </li>
   </ol>
 
   <div class="deploy-strip">
     <div class="cf-services">
-      <span>Cloudflare services</span>
+      <span>Runs on Cloudflare Free Plan:</span>
       <span class="cf-pill">Pages</span>
       <span class="cf-pill">Workers</span>
       <span class="cf-pill">Durable Objects (SQLite)</span>
       <span class="cf-pill">Workers AI</span>
-      <span class="cf-pill">R2</span>
+      <span class="cf-pill">R2 (optional)</span>
     </div>
     <div class="appflare-box">
       <span>Prefer one-click?</span>
@@ -288,7 +288,7 @@
   <div class="faq-grid">
     <details class="faq-item" open>
       <summary>Is Talorys really free?</summary>
-      <p>Talorys is free, MIT-licensed software. You can use the Workers Free plan. Files requires a separate R2 subscription, and Cloudflare may charge for storage or operations above your account’s included allowances.</p>
+      <p>Yes. Core Talorys is MIT open source and engineered to fit Cloudflare’s Workers Free plan (Pages, Workers, SQLite Durable Objects, and daily Workers AI Neuron allocation). It never provisions R2 without your explicit opt-in — optional Files storage requires a separate R2 subscription, and usage above your account’s included allowances may incur Cloudflare charges.</p>
     </details>
     <details class="faq-item" open>
       <summary>What happens if I hit the daily free AI quota?</summary>
@@ -296,7 +296,7 @@
     </details>
     <details class="faq-item">
       <summary>Where does my data live?</summary>
-      <p>Your Cloudflare account stores workspace records in a SQLite-backed Durable Object and file contents in a private R2 bucket. There are no Talorys developer servers, no signups, and zero analytics or telemetry.</p>
+      <p>Your Cloudflare account stores workspace records in a SQLite-backed Durable Object (and uploaded file contents in an optional private R2 bucket if you enable Files). There are no Talorys developer servers, no signups, and zero analytics or telemetry.</p>
     </details>
     <details class="faq-item">
       <summary>Can I use Talorys on my phone?</summary>
@@ -304,11 +304,11 @@
     </details>
     <details class="faq-item">
       <summary>How do updates and backups work?</summary>
-      <p>Run <code>npx create-talorys@latest update</code> from your install folder to redeploy in place while preserving your data, password, and sessions. Older installations may prompt for R2 billing acknowledgment. Back up workspace JSON under Settings → Privacy and file contents separately under Settings → Integrations → Files &amp; Storage.</p>
+      <p>Run <code>npx create-talorys@latest update</code> from your install folder to redeploy in place while preserving your data, password, sessions, and Files choice. Back up workspace JSON under Settings → Privacy and optional file contents via Settings → Integrations → Files &amp; Storage or the streaming <code>backup-files</code> CLI.</p>
     </details>
     <details class="faq-item">
       <summary>Do I need to be a developer to install it?</summary>
-      <p>No. With Node.js 22.12+ and a Cloudflare account with R2 enabled, the guided installer handles login, secrets, bucket setup, deployment, and health checks.</p>
+      <p>Not really. You just need a free Cloudflare account and Node.js 22.12+. The guided installer handles login, secrets, deployment, and health checks — or you can deploy via Appflare with zero CLI setup.</p>
     </details>
   </div>
 </section>

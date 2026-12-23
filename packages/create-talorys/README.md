@@ -9,8 +9,10 @@ npx create-talorys@latest
 
 The installer signs you in to Cloudflare (browser OAuth), asks for an agent name
 and an owner password, then deploys a private Worker with a SQLite Durable
-Object and a private R2 bucket, configures secrets, deploys the Cloudflare Pages frontend with a service
-binding, verifies the live deployment and prints your `pages.dev` URL.
+Object, configures secrets, deploys the Cloudflare Pages frontend with a service
+binding, verifies the live deployment and prints your `pages.dev` URL. Optional
+private R2 Files storage can be enabled during install (`--files`) or later via
+`enable files`.
 
 It ships its own Wrangler and prebuilt artifacts, so no build tools are needed.
 
@@ -24,17 +26,35 @@ It ships its own Wrangler and prebuilt artifacts, so no build tools are needed.
 
 | Command | Description |
 | --- | --- |
-| `npx create-talorys@latest [dir]` | Install or resume setup with private R2 storage |
-| `npx create-talorys@latest update` | Update in place and verify or provision Files storage |
-| `npx create-talorys@latest backup-files` | Stream a complete SHA-256 verified Files backup one file at a time to a local directory |
-| `npx create-talorys@latest restore-files` | Stream a complete Files backup back into a Talorys installation with SHA-256 verification |
+| `npx create-talorys@latest [dir]` | Install or resume setup (Cloudflare Workers Free by default; pass `--files` to opt in to optional R2 storage) |
+| `npx create-talorys@latest update` | Update in place (preserves existing data, secrets, and Files choice) |
+| `npx create-talorys@latest enable files` | Enable optional private R2 Files storage on an existing installation |
+| `npx create-talorys@latest backup-files` | Stream a complete bounded multipart, SHA-256 verified Files backup to a local directory |
+| `npx create-talorys@latest restore-files` | Stream a multipart (or legacy v1) Files backup back into Talorys with resumable parts and SHA-256 verification |
 | `npx create-talorys@latest status` | Show deployment info and health |
 | `npx create-talorys@latest doctor` | Diagnose common problems |
 | `npx create-talorys@latest reset-password` | Set a new owner password (signs out all devices) |
 
-Files is always enabled. New installs and upgrades without storage require an active Cloudflare R2 subscription and billing acknowledgment. For unattended setup, pass `--yes --accept-r2-billing`. Later updates reuse the existing bucket. If R2 setup or verification fails, deployment stops.
+### Optional Files (R2) provisioning
 
-Options: `--dir <path>`, `--account-id <id>`, `--name <agent name>`, `--accept-r2-billing`, `--url <site url>`, `--out <dir>`, `--from <dir>`, `--yes`.
+Default installs and unattended updates do not require Cloudflare R2 or an R2
+billing acknowledgment. Opting in (`--files` on install, choosing **Update with
+Files** interactively, or running `enable files`) requires an active Cloudflare
+R2 subscription and explicit billing acknowledgment (or `--accept-r2-billing`
+unattended). Declining billing or encountering an R2 permission denial during
+first-time setup lets deployment continue without Files. Previously provisioned
+R2 buckets are always preserved on update (never deleted even with `--no-files`)
+and fail closed if missing in Cloudflare.
+
+### Backup & restore exit codes
+
+`backup-files` and `restore-files` use explicit completion semantics:
+
+- `0` — **Complete**: every required metadata part and binary was processed, verified, or legitimately reused (or **Partial** when `--allow-partial` is passed explicitly; warnings are still shown and partial runs are never labeled complete).
+- `1` — **Failed**: hard error, invalid/corrupted manifest or parts, or zero-progress transfer failure.
+- `2` — **Partial**: incomplete run with missing binaries (known missing source, unexpected 404, or missing local `.bin`), checksum/size mismatches, unresolved version conflicts, skipped links, or interrupted transfer. Re-run to resume cleanly.
+
+Options: `--dir <path>`, `--account-id <id>`, `--name <agent name>`, `--semantic` / `--no-semantic`, `--files` / `--no-files`, `--accept-r2-billing`, `--url <site url>`, `--out <dir>`, `--from <dir>`, `--allow-partial`, `--yes`.
 Environment: `TALORYS_OWNER_PASSWORD` (non-interactive), `CLOUDFLARE_API_TOKEN`.
 
 Re-running is idempotent: existing resources are reconciled, existing passwords

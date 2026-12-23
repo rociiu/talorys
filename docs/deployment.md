@@ -17,7 +17,7 @@ npx create-talorys@latest
 | Allocate collision-free names | `install.ts › allocateNames` |
 | Prompt for password (hidden, strength-checked) | `ui.ts`, `secrets.ts` |
 | Write manifest `talorys.json` (no secrets) | `manifest.ts` |
-| Verify or create the private R2 bucket | `capabilities/files.ts` |
+| Optionally verify or create private R2 bucket (only when opted in) | `capabilities/files.ts` |
 | Write Worker bundle, frontend, generated `wrangler.jsonc` files | `scaffold.ts`, `config.ts` |
 | Check the Workers AI model exists (no inference) | `wrangler ai models schema` |
 | Deploy the private Worker (creates the SQLite DO on first deploy) | `wrangler deploy` |
@@ -39,7 +39,8 @@ refers to it.
   "workers_dev": false,
   "preview_urls": false,
   "ai": { "binding": "AI" },
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "talorys-<id>-files" }],
+  // Present only when optional Files (R2) storage is enabled:
+  // "r2_buckets": [{ "binding": "FILES", "bucket_name": "talorys-<id>-files" }],
   "durable_objects": { "bindings": [{ "name": "TalorysAgent", "class_name": "TalorysAgent" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TalorysAgent"] }],
   "vars": { "TALORYS_INSTALLATION_ID": "…", "TALORYS_DEPLOYED_VERSION": "…", "TALORYS_DEFAULT_TIMEZONE": "…", "TALORYS_AGENT_NAME": "…" }
@@ -68,7 +69,8 @@ npm run build -w @talorys/web
 cd apps/agent
 npx wrangler secret put OWNER_PASSWORD -c wrangler.standalone.jsonc
 npx wrangler secret put SESSION_SECRET -c wrangler.standalone.jsonc   # 32+ random characters
-npx wrangler r2 bucket create talorys-files  # first deployment only
+# Optional: only if enabling R2-backed Files (also uncomment r2_buckets in wrangler.standalone.jsonc)
+# npx wrangler r2 bucket create talorys-files
 npx wrangler deploy -c wrangler.standalone.jsonc
 ```
 
@@ -78,7 +80,7 @@ to add the keys. To connect MCP servers that need a token, also set
 GitHub webhook sources with encrypted signing secrets, set `EVENT_CREDENTIAL_KEY`
 (see [Event Ingestion Pipeline](event-ingestion.md)). For web
 search, set `TAVILY_API_KEY` or `EXA_API_KEY`, or optionally `YDC_API_KEY` for
-You.com, which also works without a key (see [Web search](web-search.md)). Use a dedicated private bucket matching the `FILES` binding in `wrangler.standalone.jsonc` (see [Files](files.md)).
+You.com, which also works without a key (see [Web search](web-search.md)). To enable optional Files storage, create a private R2 bucket and uncomment the `FILES` binding in `wrangler.standalone.jsonc` (see [Files](files.md)).
 
 `OWNER_PASSWORD` is the plain password, for deploys that cannot hash it
 beforehand. It must pass the installer's strength check (10+ characters, mixed
@@ -180,22 +182,26 @@ device limit. Existing production keys should not be rotated for this test.
 and Durable Object class, appends (never edits) migrations, keeps secrets, and
 re-verifies. Schema migrations run transactionally inside the Durable Object.
 
-## Files library (Cloudflare R2)
+## Files library (optional Cloudflare R2)
 
-Files is always enabled. New installs and upgrades without storage require an active Cloudflare R2 subscription and billing acknowledgment. For unattended setup, pass `--yes --accept-r2-billing`. Later updates reuse the existing bucket. If R2 setup or verification fails, deployment stops.
+Core installations and default unattended updates (`update --yes`) run on Cloudflare Workers Free with no R2 bucket or billing acknowledgment required.
+
+- **Fresh install with Files**: pass `--files` (interactive confirmation, or `--yes --files --accept-r2-billing` unattended). Pass `--no-files` to skip and remember the choice.
+- **Enable later on an existing install**: run `npx create-talorys@latest enable files` (or `enable files --yes --accept-r2-billing` unattended).
+- **Interactive updates without Files**: default to **Update without Files** and remember declined choices; declining billing or encountering an R2 permission denial during first-time setup lets deployment continue without Files.
+- **Existing Files installations**: updates always preserve the existing bucket and data (even if `--no-files` is passed) and **fail closed** if a previously provisioned bucket is missing in Cloudflare (never silently creating a blank replacement).
 
 Provisioning creates one private R2 Standard bucket bound only to the agent Worker (`FILES`),
-persists the bucket name before creation for crash-safe resume, refuses to adopt unexpected
-pre-existing buckets, preserves previously provisioned buckets and installation prefixes, and
-fails closed on future updates if a provisioned bucket goes missing. Complete binary backups for
-large libraries are supported via `npx create-talorys@latest backup-files` and `restore-files`.
+persists the bucket name before creation for crash-safe resume, and refuses to adopt unexpected
+pre-existing buckets. Bounded multipart binary backups for large libraries (with explicit `0`/`1`/`2` exit codes and `--allow-partial`) are supported via `npx create-talorys@latest backup-files` and `restore-files`.
 See [docs/files.md](files.md).
 
 ## Permissions
 
 OAuth login (default) uses Wrangler's standard scopes. API tokens need Workers
-Scripts:Edit, Cloudflare Pages:Edit, Workers AI:Read, Account Settings:Read
-and `Account › Workers R2 Storage › Edit`.
+Scripts:Edit, Cloudflare Pages:Edit, Workers AI:Read, and Account Settings:Read
+(add `Account › Workers R2 Storage › Edit` only when provisioning or updating
+optional Files storage).
 A Global API Key is never required.
 
 ## Publishing the npm package (maintainers)
@@ -211,7 +217,7 @@ cd packages/create-talorys && npm publish
 ## Real-account smoke test
 
 ```bash
-CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=… TALORYS_SMOKE_FILES=1 npm run test:smoke
+CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=… npm run test:smoke
+# add TALORYS_SMOKE_FILES=1 to also run `enable files --accept-r2-billing` and full R2 Files checks (acknowledges possible R2 charges)
 # add TALORYS_SMOKE_AI=1 to include one streamed Workers AI chat turn
-# TALORYS_SMOKE_FILES=1 acknowledges possible R2 charges
 ```

@@ -1,53 +1,63 @@
 # Talorys Files & Connected Workspace
 
-Talorys Files includes a private personal file library backed by **Cloudflare R2 Standard** storage inside your own Cloudflare account.
+Talorys Files is an **optional** private personal file library backed by **Cloudflare R2 Standard** storage inside your own Cloudflare account. Core Talorys runs on the Cloudflare Workers Free plan with no R2 bucket or R2 subscription required.
 
 Files are **independent workspace entities** — upload once and link across tasks, projects, notes, chat conversations, and AI task plans without duplicating binaries. Renaming or moving a file updates metadata only and never rewrites R2 objects. Deleting a task, note, project, or conversation removes only its link; the file stays safely in your library until you explicitly trash and permanently purge it.
 
 ---
 
-## Cloudflare R2 Billing Disclosure
+## Optional R2 Provisioning & Billing Disclosure
 
-Files is always enabled. New installs and upgrades without storage require an active Cloudflare R2 subscription and billing acknowledgment. For unattended setup, pass `--yes --accept-r2-billing`. Later updates reuse the existing bucket. If R2 setup or verification fails, deployment stops.
+Files is **opt-in**. Default installations (`npx create-talorys@latest`) and default unattended upgrades (`npx create-talorys@latest update --yes`) never create an R2 bucket or require an R2 billing acknowledgment.
 
 > **Important Cloudflare R2 disclosure:**
-> - **Workers Free plan vs. R2 subscription**: Talorys runs on the Cloudflare Workers Free plan, but Cloudflare R2 requires an **active R2 subscription** on your Cloudflare account, even when your usage stays within [Cloudflare’s included monthly allowances for R2 Standard](https://developers.cloudflare.com/r2/pricing/).
+> - **Workers Free plan vs. R2 subscription**: Core Talorys runs on the Cloudflare Workers Free plan without R2. Enabling optional Files storage requires an **active R2 subscription** on your Cloudflare account, even when your usage stays within [Cloudflare’s included monthly allowances for R2 Standard](https://developers.cloudflare.com/r2/pricing/).
 > - **Account-wide allowances & overages**: Included allowances are **account-wide**, not per bucket or per Talorys installation. Usage exceeding Cloudflare's included allowances may incur Cloudflare charges. **Talorys' local storage cap does not guarantee a zero Cloudflare bill.**
 > - **Local estimates**: Storage and operation meters shown in Talorys are conservative local estimates — always check the Cloudflare R2 dashboard for authoritative account-level billing and quota usage.
 
----
+### Provisioning & Upgrade Matrix
 
-## Installation and upgrades
-
-Run `npx create-talorys@latest` for a new installation or `npx create-talorys@latest update` in your installation directory to upgrade. Review the R2 disclosure before confirming. Declining cancels deployment.
+| Scenario | Behavior |
+| --- | --- |
+| Fresh install without Files (`npx create-talorys@latest` or `--no-files`) | Succeeds on Workers Free with no R2 bucket or billing prompt (`--no-files` records `files_declined: true`) |
+| Fresh install with Files (`--files`) | Displays R2 billing disclosure and requires explicit consent (interactive confirmation or `--accept-r2-billing`) |
+| User declines billing acknowledgment on install or update | Warns, remembers `files_declined: true`, and continues deployment without Files |
+| R2 permission denied during first-time setup | Cleans up uncommitted state and lets you continue installation/update without Files |
+| Existing install without Files (`update`) | Interactive defaults to **Update without Files** and remembers declined choices; `update --yes` upgrades without R2 |
+| Existing install with Files (`update` or `update --no-files`) | Always preserves the existing bucket and data; never deletes or detaches R2 |
+| Enable Files later (`npx create-talorys@latest enable files`) | Opts an existing installation into R2 (works even if previously declined); requires billing confirmation or `--accept-r2-billing` |
+| Previously provisioned bucket missing remotely | **Fails closed** — never silently creates a blank replacement bucket |
 
 What the installer guarantees:
 1. Never runs delete commands against your R2 bucket or files.
 2. Refuses to silently adopt an unrelated pre-existing bucket name.
 3. Persists the intended bucket name (`talorys-<installation-id>-files`) in `talorys.json` before requesting creation so interrupted provisioning can resume safely.
 4. Binds the single private R2 Standard bucket (`FILES`) **only** to the private agent Worker — never to Cloudflare Pages.
-5. Validates and preserves compatibility with older `talorys.json` manifests.
+5. Validates and preserves compatibility with older `talorys.json` manifests without blocking upgrades for installations that do not use R2.
 
 ### Connect storage from Settings
 
-If Files shows setup instructions, select **Enable Files** or open **Settings → Integrations → Files & Storage**.
+If Files is not yet enabled, select **Enable Files** on Today or open **Settings → Integrations → Files & Storage**.
 
 1. Open the [Cloudflare R2 dashboard](https://dash.cloudflare.com/?to=/:account/r2/overview) for the account hosting Talorys. Under **Storage & databases → R2 → Overview**, complete checkout if prompted.
-2. From the directory containing `talorys.json`, run `npx create-talorys@latest update` and confirm the prompts. For a standalone Worker, use the binding instructions below instead.
+2. From the directory containing `talorys.json`, run `npx create-talorys@latest enable files` and confirm the billing prompt (or pass `--yes --accept-r2-billing` unattended). For a standalone Worker, use the binding instructions below instead.
 3. Return to Settings and select **Check storage**. Talorys refreshes the connection without a page reload. Select **Open Files** after the check succeeds.
 
 ### API token permissions (if not using browser OAuth)
 
-When using `CLOUDFLARE_API_TOKEN` to provision or update Files, add:
+When using `CLOUDFLARE_API_TOKEN` to provision or update an installation with Files enabled, add:
 - `Account › Workers R2 Storage › Edit`
+
+*(Installations without Files do not need R2 permissions.)*
 
 ### One-Worker standalone deployment (`wrangler.standalone.jsonc`)
 
+Files is commented out by default in `apps/agent/wrangler.standalone.jsonc`. To opt in:
 1. Create a private R2 bucket in your Cloudflare account:
    ```bash
    npx wrangler r2 bucket create talorys-files
    ```
-2. Check the `r2_buckets` block in `apps/agent/wrangler.standalone.jsonc` with `binding: "FILES"` and your bucket name, then redeploy the Worker.
+2. Uncomment the `r2_buckets` block in `apps/agent/wrangler.standalone.jsonc` with `binding: "FILES"` and your bucket name, then redeploy the Worker.
 
 ---
 
@@ -57,7 +67,7 @@ When using `CLOUDFLARE_API_TOKEN` to provision or update Files, add:
   - Originals: `talorys/<installation_id>/originals/<file_id>/<version_id>/<attempt_id>`
   - Derived extracted Markdown: `talorys/<installation_id>/derived/<version_id>/<generation>/<artifact_id>`
 - Object keys are server-generated UUID paths — never derived from user filenames or folders.
-- **Authoritative metadata** lives in your Durable Object SQLite database (Migrations 20–22): virtual folders, immutable versions, upload sessions/attempts, durable restore attempts (`tal_file_restore_attempts`), background jobs, cleanup queue, extracted FTS5 chunks, usage/ops ledgers, export pins, conversation document privacy flags, and typed entity links.
+- **Authoritative metadata** lives in your Durable Object SQLite database (Migrations 20–23): virtual folders, immutable versions, upload sessions/attempts, durable restore attempts (`tal_file_restore_attempts`), background jobs, cleanup queue, extracted FTS5 chunks, usage/ops ledgers, export pins, conversation document privacy flags, restore targets, and multipart backup export/import staging tables with catalog-epoch invalidation triggers.
 
 ### Exact, idempotent storage accounting
 
@@ -79,8 +89,9 @@ total_managed_bytes =
 
 ### Durable upload & restore lifecycles
 
-- **Uploads**: `POST /api/files/uploads` (idempotent capacity reservation) → `PUT /api/files/uploads/:id/content` (raw binary streaming with exact byte-length enforcement, incremental SHA-256 hashing, and magic-byte sniffing) → `POST /api/files/uploads/:id/complete` (atomic commit). SQLite transactions never remain open across R2 network I/O.
-- **Backup binary restores**: Follow the same durable lifecycle via `tal_file_restore_attempts` — validating the manifest, reserving storage/transfer/daily-op capacity, claiming a fenced restore attempt before R2 I/O, streaming verified bytes to a unique installation-scoped key, verifying SHA-256 and exact length, committing the immutable version atomically, and durably scheduling cleanup for any failed or expired attempt.
+- **Uploads**: `POST /api/files/uploads` (idempotent capacity reservation) → `PUT /api/files/uploads/:id/content` (pre-claim body/stream validation followed by raw binary streaming with exact byte-length enforcement, incremental SHA-256 hashing, and magic-byte sniffing) → `POST /api/files/uploads/:id/complete` (atomic commit). SQLite transactions never remain open across R2 network I/O.
+- **Deterministic attempt settlement**: Missing, empty, invalid, or already-locked request bodies are rejected before claiming an upload or restore attempt (preserving reservations and daily op budgets so clients can legitimately retry). Potentially throwing stream initialization runs inside the protected `try/catch` lifecycle: synchronous init failures deterministically settle the attempt to `failed` immediately without waiting for background lease expiration, release active transfer slots and readers/writers cleanly, avoid duplicate quota adjustments, and enqueue R2 cleanup only if an R2 `put()` actually started.
+- **Backup binary restores**: Follow the same durable lifecycle via `tal_file_restore_attempts` — validating the manifest, reserving storage/transfer/daily-op capacity, pre-validating request streams, claiming a fenced restore attempt before R2 I/O, streaming verified bytes to a unique installation-scoped key, verifying SHA-256 (`FILES_CHECKSUM_MISMATCH`) and exact length, committing the immutable version atomically, and durably scheduling cleanup only for objects that may exist in R2.
 
 ### Durable background scheduling & reconciliation
 
@@ -165,9 +176,14 @@ Once a conversation consumes private document context or accesses file metadata 
 
 ---
 
-## Availability
+## Availability & Files-Disabled Capability Matrix
 
-Files stays visible in navigation. If the Worker lacks the `FILES` binding, the library shows setup instructions and uploads return `503 FILES_NOT_CONFIGURED`. Legacy disabled preferences are ignored. Automatic text extraction remains a separate setting under **Settings → Integrations → Files & Storage**.
+- **Unconfigured (`FILES` binding absent)**: Core Talorys works normally on Workers Free. The **Files** nav item stays hidden; visiting `/files` directly or opening **Settings → Integrations → Files & Storage** displays the R2 activation guide (`npx create-talorys@latest enable files`). File write routes return `503 FILES_NOT_CONFIGURED`.
+- **Configured & enabled (`settings.files.enabled = true`)**: Full Files library, uploads, extraction, workspace links, chat attachments, and read-only AI file tools are available.
+- **Configured & disabled (`settings.files.enabled = false`)**: Turning off **Allow new uploads & processing** in **Settings → Integrations → Files & Storage** never deletes your R2 bucket or stored data:
+  - **Allowed**: browsing files/folders, downloading originals, legacy & multipart v2 backup export, pin management, moving to Trash, restoring from Trash, permanent purge, and background orphan cleanup.
+  - **Blocked (`403 FILES_DISABLED`)**: new uploads, file replacements, document extraction, non-metadata-only binary restores, chat attachments, and AI file tools.
+- **Automatic text extraction** (`settings.files.autoExtract`) remains a separate opt-in toggle under **Settings → Integrations → Files & Storage**.
 
 ---
 
@@ -193,28 +209,53 @@ Files stays visible in navigation. If the Worker lacks the `FILES` binding, the 
 Talorys clearly separates two backup types:
 
 1. **Workspace metadata backup** (`Settings → Privacy → Download backup`): Portable JSON archive of tasks, notes, projects, memories, conversations (including `doc_protected`), and metadata. Never contains binary file bytes, raw R2 keys, or credentials. Untrusted workspace backup imports ignore `settings.files` overrides.
-2. **Complete Files & binary backup** (`Settings → Integrations → Files & Storage` or streaming CLI): Portable `manifest.json` with SHA-256 checksums plus immutable version binaries.
+2. **Complete Files & binary backup** (`Settings → Integrations → Files & Storage` or streaming CLI): Portable versioned manifest with SHA-256 checksums plus immutable version binaries (`<version_id>.bin`).
 
-### Bounded-memory export options
+### Bounded multipart backup format (v2) & v1 compatibility
 
-- **Streaming directory export (modern desktop browsers)**: Uses the progressive File System Access API (`showDirectoryPicker`) to stream **one file at a time** directly to disk with incremental SHA-256 verification and `O(1)` browser memory, supporting cancellation and partial retries.
+Maximum-size libraries (up to 10,000 files, 20,000 versions, and 2,000-character multibyte descriptions) can exceed the 25 MiB `BACKUP_MAX_BYTES` single-request limit. Talorys therefore uses a bounded, cursor-based **v2 multipart Files backup format** while preserving full backward compatibility with legacy **v1 single-manifest** backups:
+
+- **Index file (`talorys-files-manifest.json`, `version: 2`, `format: "talorys-files-manifest"`)**: Contains `snapshot_id`, `exported_at`, `app_version`, `metadata_only`, `part_max_bytes`, `total_parts`, aggregate `totals`, ordered `parts` descriptors (`part_index`, `part_id`, `filename`, `byte_length`, `sha256`, `records_sha256`, per-part `counts`), and overall `manifest_sha256`.
+- **Bounded part files (`talorys-files-manifest-part-0001.json`, …, `format: "talorys-files-manifest-part"`)**: Split strictly by actual serialized **UTF-8 byte length** (default 4 MiB target, hard ceiling 8 MiB — safely below the 25 MiB `BACKUP_MAX_BYTES` request body cap), never by character count. Each part is streamed from SQLite via bounded keyset cursors (`O(1)` Worker memory) without buffering the full library manifest.
+- **Snapshot consistency (`tal_file_catalog_epoch`)**: SQLite triggers increment a monotonic catalog epoch on mutations to folders, files, versions, or links. If the library changes mid-export, subsequent part reads abort with `409 FILES_EXPORT_SNAPSHOT_CHANGED` and release the export pin so backups never mix inconsistent states.
+- **Export pinning & renewal**: Starting a v2 export session (`POST /api/files/backup/export/sessions`) pins all ready versions in a single SQL statement for 2 hours, preventing concurrent purges mid-transfer. Long-running backups renew active pins via `POST /api/files/backup/pins/:id/renew` (up to a 24-hour maximum lifetime); pins and abandoned sessions are released explicitly in `finally` blocks and expired automatically by `runFileJobs`.
+- **Resumable, idempotent staged import**:
+  1. `POST /api/files/backup/import/sessions` validates the v2 index structure and `manifest_sha256` and creates (or resumes) an isolated staging session for `snapshot_id`.
+  2. `PUT /api/files/backup/import/sessions/:sessionId/parts/:partIndex` verifies exact UTF-8 byte length, raw `sha256`, `records_sha256`, and counts, and stages records into isolated `tal_file_import_*` tables. Duplicate uploads with identical bytes are idempotent; failed or missing parts can be retried individually without restarting.
+  3. `POST /api/files/backup/import/sessions/:sessionId/commit` validates all cross-part relationships (folder parents/cycles/depth, file folders, version ownership, current-version pointers, global file/version caps) before committing in bounded 250-row batches — incomplete or invalid imports never mutate live library data or replace valid local versions.
+  4. `GET /api/files/backup/import/sessions/:sessionId/pending` paginates versions awaiting binary upload (`PUT /api/files/backup/import/objects/:versionId`), verifying exact size and SHA-256 on every binary.
+- **Legacy v1 compatibility**: Existing v1 single-file manifests remain directly importable via `POST /api/files/backup/import/manifest` in both the browser and CLI. Legacy `POST /api/files/backup/export` rejects libraries whose serialized metadata exceeds `BACKUP_MAX_BYTES` with `413 FILES_BACKUP_TOO_LARGE` and directs clients to the v2 multipart endpoints.
+
+### Bounded-memory export & restore procedures
+
+- **Streaming directory export (modern desktop browsers)**: Uses the progressive File System Access API (`showDirectoryPicker`) to stream multipart manifest files and **one binary at a time** directly to disk with incremental SHA-256 verification and `O(1)` browser memory, supporting cancellation and partial retries. In Settings, multi-select `talorys-files-manifest.json` + `talorys-files-manifest-part-*.json` (or legacy v1 `manifest.json`) and then choose `<version_id>.bin` files to restore; failed or missing parts can be retried without restarting.
 - **Conservative browser fallback**: In browsers without File System Access API support, sequential individual downloads are capped at **256 MiB total / 50 files** (releasing each temporary Blob before fetching the next). Libraries exceeding that cap are guided to the streaming CLI below.
-- **Streaming CLI (recommended for large libraries up to 8 GB+)**:
+- **Streaming CLI (recommended for large libraries up to 10,000 files / 20,000 versions / 8 GB+)**:
   ```bash
   npx create-talorys@latest backup-files --url https://<your-site>.pages.dev --out ./talorys-files-backup
   npx create-talorys@latest restore-files --url https://<your-site>.pages.dev --from ./talorys-files-backup
   ```
-  Streams one file at a time directly to/from disk with SHA-256 verification, resumes cleanly by skipping already-verified local files, and always releases export pins on completion, cancellation, or error.
+  Exports bounded multipart metadata parts and streams one binary at a time directly to/from disk with SHA-256 verification and automatic pin renewal, resumes cleanly by skipping already-verified local files and already-uploaded restore parts, and always releases export pins on completion, cancellation, or error.
 
-### Backup lifecycle & integrity guarantees
+### Completion semantics & CLI exit codes
 
-1. **Export pinning**: `POST /api/files/backup/export` creates a temporary 2-hour export pin preventing concurrent purges from deleting exported versions mid-transfer. Pins are explicitly released via `DELETE /api/files/backup/pins/:id` in `finally` blocks and automatically expire via the background scheduler.
-2. **Staged restore (`POST /api/files/backup/import/manifest` → `PUT /api/files/backup/import/objects/:versionId`)**:
-   - Validates manifest structure as untrusted input: rejects duplicate IDs, cross-file version pointers, folder cycles/excessive depth, and limit violations; reports immutable version collisions and unavailable link targets explicitly (`conflicts`, `skipped_links`) without silently linking unrelated objects.
-   - Generates fresh installation-scoped R2 keys (never accepting foreign keys or credentials from backups) and preserves `doc_protected = 1` on restored file-linked conversations.
-   - Verifies exact byte length and SHA-256 checksum on every restored binary. Newly generated complete backups always include SHA-256 checksums; legacy manifests without checksums are handled conservatively (`verified: false`, reported in `unverified_version_ids`) and are never described as cryptographically verified.
-   - For a multipart workspace backup, import each part in order. Files can appear as missing until the part with their version metadata arrives. Restore the binaries separately.
-   - When a newer backup replaces an active file, the original stays available until the replacement passes verification. Editing the file locally before verification cancels the switch. The restored version remains in version history.
+Both the CLI and web UI share an explicit completion classifier (`complete` | `partial` | `failed`). A run is labeled **complete** only when every required metadata part and binary was processed, verified, or legitimately reused with zero unresolved integrity failures or conflicts.
+
+| Status | CLI exit code | Meaning |
+| --- | --- | --- |
+| `complete` | `0` | All required metadata parts and binaries verified or legitimately reused |
+| `failed` | `1` | Hard error, invalid/corrupted manifest or parts, or zero-progress transfer failure |
+| `partial` | `2` | Incomplete run with missing binaries, checksum/size errors, unresolved conflicts, skipped links, or interruption |
+
+- Pass `--allow-partial` to `backup-files` or `restore-files` in automation scripts that intentionally accept `partial` results with exit code `0`. Warnings remain visible, the operation is still labeled `partial` (never `complete`), and `failed` runs still exit `1`.
+- Reports distinguish all nine outcome categories: **known missing source binaries**, **unexpected missing R2 objects (HTTP 404)**, **missing local restore binaries**, **failed transfers**, **SHA-256/size mismatches**, **version conflicts**, **skipped/unresolved entity links**, **cancelled operations**, and **reused versions**.
+
+### Additional integrity guarantees
+
+- Generates fresh installation-scoped R2 keys (never accepting foreign keys or credentials from backups) and preserves `doc_protected = 1` on restored file-linked conversations.
+- Verifies exact byte length and SHA-256 checksum on every restored binary. Newly generated complete backups always include SHA-256 checksums; legacy manifests without checksums are handled conservatively (`verified: false`, reported in `unverified_version_ids`) and are never described as cryptographically verified.
+- For a multipart workspace backup, import each part in order. Files can appear as missing until the part with their version metadata arrives. Restore the binaries separately.
+- When a newer backup replaces an active file, the original stays available until the replacement passes verification. Editing the file locally before verification cancels the switch. The restored version remains in version history.
 
 ---
 
@@ -238,7 +279,7 @@ In **Settings → Integrations → Files & Storage**:
 
 ### Real-account Cloudflare smoke test
 
-Real-account Cloudflare tests require explicit credentials and authorization (they never run silently in CI or unit tests). To run the end-to-end live Files smoke suite (covering fresh install with R2 provisioning, upgrade preserving bucket, upload, byte-for-byte & byte-range download, replace, task/project links, native extraction, optional Workers AI conversion, scoped chat, trash/restore, purge, accounting, and backup/restore):
+Real-account Cloudflare tests require explicit credentials and authorization (they never run silently in CI or unit tests). By default `npm run test:smoke` verifies a fresh Workers Free installation without Files (`configured: false`); set `TALORYS_SMOKE_FILES=1` to also exercise `enable files --yes --accept-r2-billing`, upgrade preserving bucket, upload, byte-for-byte & byte-range download, replace, task/project links, native extraction, optional Workers AI conversion, scoped chat, trash/restore, purge, accounting, and backup/restore:
 
 ```bash
 CLOUDFLARE_API_TOKEN=... \
