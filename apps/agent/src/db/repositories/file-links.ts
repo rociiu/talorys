@@ -265,6 +265,7 @@ export class FileLinkRepository {
       chunk_id: string | null;
       heading: string | null;
       page_locator: string | null;
+      chunk_locator?: string | null;
       generation: number;
     }[],
   ): void {
@@ -272,8 +273,9 @@ export class FileLinkRepository {
     const ts = now();
     for (const c of citations) {
       this.db.run(
-        `INSERT INTO tal_message_citations (id, message_id, citation_key, file_id, version_id, chunk_id, heading, page_locator, generation, unavailable, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        `INSERT INTO tal_message_citations (
+          id, message_id, citation_key, file_id, version_id, chunk_id, heading, page_locator, chunk_locator, generation, unavailable, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
         newId(),
         messageId,
         c.citation_key,
@@ -282,6 +284,7 @@ export class FileLinkRepository {
         c.chunk_id,
         c.heading,
         c.page_locator,
+        c.chunk_locator ?? null,
         c.generation,
         ts,
       );
@@ -299,19 +302,20 @@ export class FileLinkRepository {
       chunk_id: string | null;
       heading: string | null;
       page_locator: string | null;
+      chunk_locator: string | null;
       unavailable: number;
       f_name: string | null;
       f_state: string | null;
       v_state: string | null;
     }
     const rows = this.db.all<CitRow>(
-      `SELECT c.message_id, c.citation_key, c.file_id, c.version_id, c.chunk_id, c.heading, c.page_locator, c.unavailable,
+      `SELECT c.message_id, c.citation_key, c.file_id, c.version_id, c.chunk_id, c.heading, c.page_locator, c.chunk_locator, c.unavailable,
          f.name AS f_name, f.state AS f_state, v.state AS v_state
        FROM tal_message_citations c
        LEFT JOIN tal_files f ON f.id = c.file_id
        LEFT JOIN tal_file_versions v ON v.id = c.version_id
        WHERE c.message_id IN (SELECT value FROM json_each(?))
-       ORDER BY c.citation_key ASC`,
+       ORDER BY c.created_at ASC, c.citation_key ASC`,
       JSON.stringify(messageIds),
     );
     for (const row of rows) {
@@ -325,6 +329,7 @@ export class FileLinkRepository {
         chunk_id: purged ? null : row.chunk_id,
         heading: purged ? null : row.heading,
         page_locator: purged ? null : row.page_locator,
+        ...(purged || !row.chunk_locator ? {} : { chunk_locator: row.chunk_locator }),
         unavailable,
       };
       const arr = out.get(row.message_id) ?? [];
@@ -422,7 +427,7 @@ export class FileLinkRepository {
     );
     this.db.run(
       `UPDATE tal_message_citations
-       SET file_id = NULL, version_id = NULL, chunk_id = NULL, heading = NULL, page_locator = NULL, unavailable = 1
+       SET file_id = NULL, version_id = NULL, chunk_id = NULL, heading = NULL, page_locator = NULL, chunk_locator = NULL, unavailable = 1
        WHERE file_id = ?`,
       fileId,
     );
@@ -439,7 +444,7 @@ export class FileLinkRepository {
   }
 
   /** Returns active versions linked to a project (for explicit project-scoped document Q&A). */
-  activeProjectFileVersions(projectId: string, limit = 20): { file_id: string; version_id: string; name: string }[] {
+  activeProjectFileVersions(projectId: string, limit = FILE_LIMITS.maxProjectScopedFiles): { file_id: string; version_id: string; name: string }[] {
     return this.db.all<{ file_id: string; version_id: string; name: string }>(
       `SELECT f.id AS file_id, coalesce(l.version_id, f.current_version_id) AS version_id, f.name
        FROM tal_project_files l
@@ -450,6 +455,20 @@ export class FileLinkRepository {
        LIMIT ?`,
       projectId,
       limit,
+    );
+  }
+
+  /** Total count of active ready files linked to a project (used to disclose bounded subset scope). */
+  countActiveProjectFileVersions(projectId: string): number {
+    return (
+      this.db.one<{ n: number }>(
+        `SELECT count(*) AS n
+         FROM tal_project_files l
+         JOIN tal_files f ON f.id = l.file_id
+         JOIN tal_file_versions v ON v.id = coalesce(l.version_id, f.current_version_id)
+         WHERE l.project_id = ? AND f.state = 'active' AND v.state = 'ready'`,
+        projectId,
+      )?.n ?? 0
     );
   }
 }

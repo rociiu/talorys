@@ -101,29 +101,44 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
     }
     const projectExists = (id: unknown) => typeof id === "string" && !!db.one(`SELECT 1 AS x FROM tal_projects WHERE id = ?`, id);
     for (const c of d.conversations) {
+      const protectedFlag = c.doc_protected === true || c.doc_protected === 1 ? 1 : 0;
       // Summaries go into the system prompt but are invisible in the UI, so imported ones are
       // dropped and regenerated from the (visible) messages when needed.
-      // The guard is row-level last-writer-wins on updated_at, which also moves when a
-      // message is added (ConversationRepository.touch()): a backup exported after newer
-      // chat activity beats a rename made earlier. If renames ever need to win on their
-      // own, they need a separate title timestamp; the tests pin this behaviour.
+      // Document protection is strictly monotonic: an imported protected conversation stays
+      // protected, and an already-protected local conversation can never be unprotected by a backup.
       db.run(
-        `INSERT INTO tal_conversations (id, title, summary, summary_upto, created_at, updated_at) VALUES (?, ?, NULL, NULL, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at
-         WHERE excluded.updated_at > tal_conversations.updated_at`,
-        c.id, c.title, c.created_at, iso(c.updated_at),
+        `INSERT INTO tal_conversations (id, title, summary, summary_upto, doc_protected, doc_protected_at, doc_protected_reason, created_at, updated_at)
+         VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = CASE WHEN excluded.updated_at > tal_conversations.updated_at THEN excluded.title ELSE tal_conversations.title END,
+           updated_at = CASE WHEN excluded.updated_at > tal_conversations.updated_at THEN excluded.updated_at ELSE tal_conversations.updated_at END,
+           doc_protected = max(tal_conversations.doc_protected, excluded.doc_protected),
+           doc_protected_at = coalesce(tal_conversations.doc_protected_at, excluded.doc_protected_at),
+           doc_protected_reason = coalesce(tal_conversations.doc_protected_reason, excluded.doc_protected_reason)`,
+        c.id,
+        c.title,
+        protectedFlag,
+        protectedFlag === 1 ? now : null,
+        protectedFlag === 1 ? "backup_import" : null,
+        c.created_at,
+        iso(c.updated_at),
       );
     }
+    const FILE_TOOL_NAMES = new Set(["search_files", "get_file_info", "search_document_content", "read_document_excerpt"]);
     let messages = 0;
     for (const m of d.messages) {
       if (!db.one(`SELECT 1 AS x FROM tal_conversations WHERE id = ?`, m.conversation_id)) continue;
+      const decodedTools = decodeTools(m.tools).map(({ approval: _a, plan: _p, ...t }) => t);
       db.run(
         `INSERT INTO tal_messages (id, conversation_id, role, content, tools, status, error, created_at, source)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'import') ON CONFLICT(id) DO NOTHING`,
         // Approvals and task plans refer to drafts in the exporting instance; an imported one could only mislead.
-        m.id, m.conversation_id, m.role, m.content, JSON.stringify(decodeTools(m.tools).map(({ approval: _a, plan: _p, ...t }) => t)),
+        m.id, m.conversation_id, m.role, m.content, JSON.stringify(decodedTools),
         pick(m.status, ["complete", "error", "cancelled"], "complete"), strOrNull(m.error), m.created_at,
       );
+      if (decodedTools.some((t) => FILE_TOOL_NAMES.has(t.name))) {
+        s.conversations.markDocumentProtected(m.conversation_id, "backup_import_file_tool");
+      }
       messages++;
     }
     const statedDate = (v: unknown) => (typeof v === "string" && /^\d{4}(-\d{2}(-\d{2})?)?$/.test(v) ? v : null);

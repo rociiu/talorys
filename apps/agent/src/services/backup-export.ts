@@ -24,7 +24,13 @@ function collections({ db }: Services): Partial<Record<Collection, Iterable<Reco
     || !!db.one(`SELECT 1 AS x FROM tal_files WHERE state IN ('active','trashed','missing') LIMIT 1`);
   return {
     projects: rows(`SELECT * FROM tal_projects ORDER BY created_at`),
-    conversations: rows(`SELECT id, title, summary, summary_upto, created_at, updated_at FROM tal_conversations ORDER BY created_at`),
+    conversations: rows(
+      `SELECT id, title, summary, summary_upto, doc_protected, created_at, updated_at FROM tal_conversations ORDER BY created_at`,
+      (row) => {
+        const { doc_protected, ...rest } = row;
+        return doc_protected === 1 ? { ...rest, doc_protected: true } : rest;
+      },
+    ),
     messages: rows(`SELECT id, conversation_id, role, content, tools, status, error, created_at FROM tal_messages ORDER BY created_at ASC, rowid ASC`),
     // Walk backwards from current facts. LEFT JOIN also retains orphaned rows.
     memories: rows(`WITH RECURSIVE chain(id, depth) AS (

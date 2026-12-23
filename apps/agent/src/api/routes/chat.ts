@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../app";
 import { body, query } from "../middleware";
-import { AppError, NotFoundError } from "../errors";
+import { AppError, NotFoundError, ValidationError } from "../errors";
 import { ALL_TOOLS, runApprovedAction } from "../../tools";
 import { webSearchTools } from "../../tools/web";
 
@@ -22,7 +22,15 @@ chatRoutes.post("/conversations", async (c) => {
 chatRoutes.get("/conversations/:id", (c) => {
   const s = c.env.agent.services;
   const conversation = s.conversations.require(c.req.param("id"));
-  const { summary: _s, summary_upto: _u, summary_upto_id: _i, summary_upto_offset: _o, ...rest } = conversation;
+  const {
+    summary: _s,
+    summary_upto: _u,
+    summary_upto_id: _i,
+    summary_upto_offset: _o,
+    doc_protected_at: _pa,
+    doc_protected_reason: _pr,
+    ...rest
+  } = conversation;
   const rawMessages = s.taskPlans.withCurrentState(s.pendingActions.withCurrentStatus(s.conversations.messages(conversation.id)));
   const msgIds = rawMessages.map((m) => m.id);
   const attachmentsByMsg = s.files.links.listForMessages(msgIds);
@@ -45,7 +53,15 @@ chatRoutes.get("/conversations/:id", (c) => {
 
 chatRoutes.patch("/conversations/:id", async (c) => {
   const { title } = await body(c, conversationUpdateSchema);
-  const { summary: _s, summary_upto: _u, summary_upto_id: _i, summary_upto_offset: _o, ...rest } = c.env.agent.services.conversations.rename(c.req.param("id"), title);
+  const {
+    summary: _s,
+    summary_upto: _u,
+    summary_upto_id: _i,
+    summary_upto_offset: _o,
+    doc_protected_at: _pa,
+    doc_protected_reason: _pr,
+    ...rest
+  } = c.env.agent.services.conversations.rename(c.req.param("id"), title);
   return c.json({ conversation: rest });
 });
 
@@ -71,6 +87,9 @@ chatRoutes.delete("/conversations", async (c) => {
 chatRoutes.post("/chat", async (c) => {
   const input = await body(c, chatRequestSchema, 64 * 1024);
   const agent = c.env.agent;
+  if (input.retry && (input.attachments?.length || input.project_id)) {
+    throw new ValidationError("Retrying a message cannot expand or change attached files or project scope.");
+  }
   if ((input.attachments?.length || input.project_id) && (c.get("remote") || !c.get("sessionId"))) {
     throw new AppError("FORBIDDEN", "File attachments require an owner session.");
   }
@@ -79,6 +98,9 @@ chatRoutes.post("/chat", async (c) => {
   }
   // Validate attachments and project scope before starting the SSE stream so invalid requests fail with clean HTTP errors.
   if (!input.retry && input.attachments?.length) {
+    if (!agent.services.files.capability().enabled) {
+      throw new AppError("FORBIDDEN", "Files is disabled in Settings.", undefined, undefined, "FILES_DISABLED");
+    }
     for (const att of input.attachments) {
       agent.services.files.links.validateAttachable(att.file_id, att.version_id);
     }
