@@ -272,8 +272,10 @@ test.describe("PR #142 UI/UX regressions", () => {
 
     try {
       // Switch to Dark and verify persistence across reload
+      const darkSave = page.waitForResponse((r) => r.url().endsWith("/api/settings") && r.request().method() === "PATCH");
       await page.getByRole("button", { name: "Dark", exact: true }).click();
       await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+      expect((await darkSave).ok()).toBeTruthy();
       await page.reload();
       await expect(page.locator("html")).toHaveClass(/\bdark\b/);
 
@@ -290,10 +292,15 @@ test.describe("PR #142 UI/UX regressions", () => {
         return route.continue();
       });
 
-      await page.getByRole("button", { name: "Light", exact: true }).click();
-      await expect(page.getByRole("alert").or(page.getByRole("status")).first()).toBeVisible();
-      await expect.poll(() => page.evaluate(() => localStorage.getItem("talorys.theme"))).toBe("system");
-      await page.unroute("**/api/settings");
+      try {
+        const failSave = page.waitForResponse((r) => r.url().endsWith("/api/settings") && r.request().method() === "PATCH");
+        await page.getByRole("button", { name: "Light", exact: true }).click();
+        expect((await failSave).status()).toBe(500);
+        await expect(page.getByRole("alert").or(page.getByRole("status")).first()).toBeVisible();
+        await expect.poll(() => page.evaluate(() => localStorage.getItem("talorys.theme"))).toBe("system");
+      } finally {
+        if (!page.isClosed()) await page.unrouteAll({ behavior: "wait" });
+      }
 
       // Serialized persistence: clicking Dark then Light while Dark is delayed must never overlap writes
       // and must persist Light on the server across reload.
@@ -302,6 +309,7 @@ test.describe("PR #142 UI/UX regressions", () => {
         releaseFirst = r;
       });
       const seenThemes: string[] = [];
+      const completedThemes: string[] = [];
       let activeWrites = 0;
       let maxActiveWrites = 0;
       await page.route("**/api/settings", async (route) => {
@@ -309,23 +317,40 @@ test.describe("PR #142 UI/UX regressions", () => {
         const body = route.request().postDataJSON() as { theme?: string };
         if (!body?.theme) return route.continue();
         seenThemes.push(body.theme);
+        const isFirst = seenThemes.length === 1;
         activeWrites++;
         maxActiveWrites = Math.max(maxActiveWrites, activeWrites);
-        if (seenThemes.length === 1) await firstGate;
-        const response = await route.fetch();
-        activeWrites--;
-        return route.fulfill({ response });
+        let response: Awaited<ReturnType<typeof route.fetch>>;
+        try {
+          if (isFirst) await firstGate;
+          response = await route.fetch();
+        } finally {
+          activeWrites--;
+        }
+        await route.fulfill({ response });
+        completedThemes.push(body.theme);
       });
 
-      await page.getByRole("button", { name: "Dark", exact: true }).click();
-      await expect.poll(() => seenThemes.length).toBe(1);
-      await page.getByRole("button", { name: "Light", exact: true }).click();
-      // While Dark is still pending, Light must remain queued (no overlapping PATCH)
-      expect(seenThemes).toEqual(["dark"]);
-      releaseFirst();
-      await expect.poll(() => seenThemes).toEqual(["dark", "light"]);
-      expect(maxActiveWrites).toBe(1);
-      await page.unroute("**/api/settings");
+      try {
+        await page.getByRole("button", { name: "Dark", exact: true }).click();
+        await expect.poll(() => seenThemes.length).toBe(1);
+        await page.getByRole("button", { name: "Light", exact: true }).click();
+        // While Dark is still pending, Light must remain queued (no overlapping PATCH)
+        expect(seenThemes).toEqual(["dark"]);
+        const lightSave = page.waitForResponse((r) => {
+          if (!r.url().endsWith("/api/settings") || r.request().method() !== "PATCH") return false;
+          const body = r.request().postDataJSON() as { theme?: string } | null;
+          return body?.theme === "light";
+        });
+        releaseFirst();
+        await expect.poll(() => completedThemes.length).toBe(2);
+        expect((await lightSave).ok()).toBeTruthy();
+        expect(seenThemes).toEqual(["dark", "light"]);
+        expect(maxActiveWrites).toBe(1);
+      } finally {
+        releaseFirst();
+        if (!page.isClosed()) await page.unrouteAll({ behavior: "wait" });
+      }
 
       await page.reload();
       await expect(page.locator("html")).not.toHaveClass(/\bdark\b/);
