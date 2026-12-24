@@ -410,6 +410,7 @@ describe("installer: optional Files (R2) provisioning", () => {
           format: "talorys-files-manifest",
           version: 1,
           snapshot_id: "snap-1",
+          app_version: "legacy",
           pin_id: pinId,
           versions: [
             { id: ver1, size_bytes: bytes1.byteLength, sha256: sha1, state: "ready" },
@@ -488,6 +489,22 @@ describe("installer: optional Files (R2) provisioning", () => {
       failed: [],
     });
     expect(exportHits).toBe(hitsBeforeResume);
+    const manifestPath = join(outDir, "talorys-files-manifest.json");
+    const previous = readFileSync(manifestPath, "utf8");
+    expect(JSON.parse(previous).app_version).toBe("legacy");
+    pinReleased = false;
+    await expect(backupFilesCli({
+      dir: sb.dir, targetDir: outDir, url: origin, password: STRONG_PASSWORD,
+      fetch: async (input, init) => {
+        const response = await mockFetch(input, init);
+        if (!String(input).endsWith("/api/files/backup/export")) return response;
+        const payload = await response.json() as { versions: [{ id: string }] };
+        payload.versions[0].id = "invalid";
+        return Response.json(payload);
+      },
+    }, new ScriptedUi([], false))).rejects.toThrow();
+    expect(pinReleased).toBe(true);
+    expect(readFileSync(manifestPath, "utf8")).toBe(previous);
 
     // 3. Streaming restore uploads both files byte-for-byte.
     const restored = await restoreFilesCli(

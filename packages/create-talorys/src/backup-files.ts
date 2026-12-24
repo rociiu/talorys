@@ -10,6 +10,7 @@ import {
   evaluateRestoreCompletion,
   fileBackupIndexSchema,
   fileBackupManifestSchema,
+  fileBackupVersionSchema,
   fileBackupPartSchema,
   fileBackupPartFilename,
   manifestDigestInput,
@@ -96,6 +97,14 @@ export interface RestoreCliResult {
     unverified: string[];
   };
 }
+
+// Older servers may omit descriptive fields. Validate the transfer contract
+// while retaining the original payload for restore, including unknown metadata.
+const legacyExportSchema = fileBackupManifestSchema.pick({
+  format: true, version: true, snapshot_id: true, pin_id: true,
+}).extend({
+  versions: fileBackupVersionSchema.pick({ id: true, size_bytes: true, sha256: true, state: true }).array(),
+});
 
 interface ServerImportSummary {
   folders_imported?: number;
@@ -421,13 +430,13 @@ async function exportSnapshot(opts: BackupCliOptions, ui: Ui, stagedParts: strin
         errBody.message,
       );
     }
-    const manifest = fileBackupManifestSchema.parse(await manifestRes.json());
-    pinId = manifest.pin_id;
-    snapshotId = manifest.snapshot_id;
+    const payload: unknown = await manifestRes.json();
+    pinId = fileBackupManifestSchema.pick({ pin_id: true }).parse(payload).pin_id;
     metadataPartsTotal = 1;
 
     try {
-      pendingManifest = `${JSON.stringify(manifest, null, 2)}\n`;
+      const manifest = legacyExportSchema.parse(payload);
+      pendingManifest = `${JSON.stringify(payload, null, 2)}\n`;
       metadataPartsExported = 1;
 
       for (const v of manifest.versions) {
