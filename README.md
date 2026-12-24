@@ -194,7 +194,7 @@ npx create-talorys@latest reset-password
 This replaces the password secret and signs out every device.
 
 ### Where your data lives
-Your Cloudflare account stores workspace records and file metadata in a SQLite-backed Durable Object (`personal-agent`). When optional Files storage is enabled, a private R2 bucket holds uploaded files and their versions. Talorys contains zero telemetry, analytics, tracking, or advertising code and sends nothing to its developers.
+Your Cloudflare account stores workspace records and file metadata in a SQLite-backed Durable Object (`personal-agent`). When optional Files storage is enabled, a private R2 bucket holds uploaded files and their versions. Talorys contains no telemetry, analytics, tracking or advertising code. If you choose [shared Cloudflare authorization](docs/files-cloudflare-oauth.md) for Files, your browser shares your installation origin with the maintainer’s sign-in page. Manual setup bypasses that page.
 
 Cloudflare processes your data to provide its services — including running Workers AI inference on chat messages and relevant memories included in each prompt. If you connect a remote MCP server, calling an enabled tool sends that call's arguments to that server (see [docs/mcp.md#privacy](docs/mcp.md#privacy)).
 

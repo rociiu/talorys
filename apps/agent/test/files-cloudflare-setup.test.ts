@@ -17,7 +17,7 @@ const start = async (values = new Map<string, unknown>()) => {
   return { values, store, params, callback };
 };
 
-function provider() {
+function provider(redirect = target.redirect) {
   const bindings = [
     { name: "TALORYS_INSTALLATION_ID", type: "plain_text", text: target.installation },
     { name: "TalorysAgent", type: "durable_object_namespace" },
@@ -35,7 +35,7 @@ function provider() {
       cf.exchanges++;
       const body = init?.body as URLSearchParams;
       expect(body.get("client_secret")).toBeNull();
-      expect(body.get("redirect_uri")).toBe(target.redirect);
+      expect(body.get("redirect_uri")).toBe(redirect);
       cf.verifier = body.get("code_verifier")!;
       return Response.json({ access_token: "ephemeral-access" });
     }
@@ -133,5 +133,56 @@ describe("Files Cloudflare authorization", () => {
     await expect(finishSetup(store, target, "owner", next.callback, request)).resolves.toEqual({ status: "deploying" });
     expect(cf.creates).toBe(1);
     expect(cf.revoked).toBe(2);
+  });
+});
+
+describe("Maintainer Cloudflare client", () => {
+  const env = { TALORYS_INSTALLATION_ID: "alpha123", TALORYS_ACCOUNT_ID: account } as Env;
+  const site = "https://talorys-alpha123-web.pages.dev";
+  const config = { origin: "https://auth.example.org", clientId: "published", trustedOrigins: ["https://team.example.org"] };
+  const managed = setupTarget(env, site, config)!;
+  const shared = { shared: true, accept_billing: true } as const;
+
+  it("selects the release client only for supported installations and rejects caller overrides", async () => {
+    expect(managed.shared?.client).toBe(config.clientId);
+    expect(setupTarget(env, config.trustedOrigins[0]!, config)?.shared).toEqual(managed.shared);
+    for (const origin of [site + ".evil.test", "https://talorys-other-web.pages.dev", "https://other.example.org"]) {
+      expect(setupTarget(env, origin, config)?.shared).toBeNull();
+    }
+    expect(setupTarget({ ...env, TALORYS_ACCOUNT_ID: undefined }, site, config)?.shared).toBeNull();
+    for (const origin of ["", "https://auth.test/path", "http://auth.test", "https://user@evil.test"]) {
+      expect(setupTarget(env, site, { ...config, origin })?.shared).toBeNull();
+    }
+    for (const extra of [{ accept_billing: false }, { client_id: "fake" }, { account_id: account }, { redirect: site }]) {
+      expect(startSchema.safeParse({ ...shared, ...extra }).success).toBe(false);
+    }
+    const { store } = await start();
+    await expect(beginSetup(store, { ...managed, shared: null }, "owner", shared)).rejects.toThrow();
+    const manual = await beginSetup(store, managed, "owner", input);
+    expect(new URL(manual.url).searchParams.get("redirect_uri")).toBe(managed.redirect);
+  });
+
+  it("exchanges the code locally with the fixed relay callback and original verifier only once", async () => {
+    const { store, values } = await start();
+    const { url } = await beginSetup(store, managed, "owner", startSchema.parse(shared));
+    const relay = new URL(url);
+    expect(relay.origin).toBe(config.origin);
+    expect(relay.search).toBe("");
+    const params = new URLSearchParams(relay.hash.slice(1));
+    expect([...params.keys()].sort()).toEqual(["challenge", "client", "state"]);
+    expect(params.get("client")).toBe(config.clientId);
+    const callback = { code: "one-time-code", state: params.get("state")! };
+    const { cf, request } = provider(config.origin + "/");
+    for (const changed of [{ ...managed, shared: null }, { ...managed, redirect: "https://foreign.test/settings/cloudflare" }]) {
+      await expect(finishSetup(store, changed, "owner", callback, request)).rejects.toThrow();
+    }
+    expect(cf.exchanges).toBe(0);
+    await expect(finishSetup(store, managed, "owner", callback, request)).resolves.toEqual({ status: "deploying" });
+    expect(Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(cf.verifier))).toString("base64url"))
+      .toBe(params.get("challenge"));
+    await expect(finishSetup(store, managed, "owner", callback, request)).rejects.toThrow();
+    expect(cf.exchanges).toBe(1);
+    expect(cf.revoked).toBe(1);
+    expect(JSON.stringify([...values])).not.toMatch(/ephemeral-access|one-time-code|verifier/);
   });
 });

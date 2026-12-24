@@ -1351,6 +1351,8 @@ export const ko = {
   "files.chatDisabled": "파일에 관해 대화하려면 설정에서 처리를 켜세요",
   "files.restoreDisabled": "전체 백업을 복원하려면 위에서 업로드를 켜세요.",
   "files.metadataExported": "색인과 모든 JSON 부분을 함께 저장하세요. 원본은 제외됩니다.",
+  "files.oauthShared": "Cloudflare는 계정 전체의 Workers 및 R2 쓰기 권한을 부여합니다. 로그인 페이지 {origin}에 사이트 주소가 전달됩니다. 신뢰하는 본인 설치만 승인하세요.",
+  "files.oauthBilling": "Cloudflare 인증을 선택하면 파일 활성화와 계정 허용량 초과 시 발생할 수 있는 R2 요금에 동의합니다.",
   "files.oauthIntro": "호스팅 계정에 비공개 OAuth 클라이언트를 등록하거나 기존 ID를 사용하세요.",
   "files.oauthClients": "Cloudflare OAuth 클라이언트 열기",
   "files.oauthRegistration": "Create client에서 이름을 Talorys Files로 지정하고 비공개로 유지하세요. 응답 유형 Code, 승인 방식 Authorization Code, 토큰 인증 None(PKCE)을 선택하세요.",

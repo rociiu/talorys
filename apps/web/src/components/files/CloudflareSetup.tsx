@@ -8,7 +8,7 @@ import { api, ApiError } from "../../lib/api";
 import { type PlainMessageKey, useI18n } from "../../lib/i18n";
 import { Button, CopyCode, Input, Spinner } from "../ui";
 
-type Target = { account: string | null; worker: string; bucket: string; redirect: string };
+type Target = { shared?: { origin: string } | null; account: string | null; worker: string; bucket: string; redirect: string };
 const settings = "/settings?tab=Integrations";
 
 function problem(error: unknown): PlainMessageKey {
@@ -35,6 +35,12 @@ export function CloudflareSetup({ fallback }: { fallback: React.ReactNode }) {
   const [accepted, setAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<PlainMessageKey>();
+  // A blocked relay or Back from the consent page can restore the loading state from BFCache.
+  useEffect(() => {
+    const reset = () => setBusy(false);
+    window.addEventListener("pageshow", reset);
+    return () => window.removeEventListener("pageshow", reset);
+  }, []);
   const target = setup.data?.target;
   if (setup.isLoading) return <Spinner />;
   if (setup.isError) return (
@@ -46,16 +52,27 @@ export function CloudflareSetup({ fallback }: { fallback: React.ReactNode }) {
   );
   if (!target) return <>{fallback}</>;
 
-  async function authorize() {
-    if (busy || !accepted || !target) return;
+  async function authorize(shared = false) {
+    if (busy || (!shared && !accepted) || !target) return;
     setBusy(true);
     setError(undefined);
     try {
       const { url } = await api<{ url: string }>("/files/setup/start", {
         method: "POST",
-        body: { client_id: client.trim(), ...(!target.account && { account_id: account.trim() }), accept_billing: true },
+        body: shared ? { shared: true, accept_billing: true } : { client_id: client.trim(), ...(!target.account && { account_id: account.trim() }), accept_billing: true },
       });
       const destination = new URL(url);
+      if (shared) {
+        if (destination.protocol !== "https:" || destination.origin !== target.shared?.origin ||
+          destination.pathname !== "/" || destination.search || destination.username || destination.password) throw new Error();
+        // Override the site's same-origin referrer policy only for this navigation.
+        // The relay accepts the browser's origin, never a supplied return URL.
+        const link = document.createElement("a");
+        link.href = destination.href;
+        link.referrerPolicy = "origin";
+        link.click();
+        return;
+      }
       if (destination.origin !== "https://dash.cloudflare.com" || destination.pathname !== "/oauth2/auth") throw new Error();
       window.location.assign(destination.href);
     } catch (err) {
@@ -64,7 +81,7 @@ export function CloudflareSetup({ fallback }: { fallback: React.ReactNode }) {
     }
   }
 
-  return (
+  const manual = (
     <div className="space-y-3">
       <p>{t("files.oauthIntro")}</p>
       <a href="https://dash.cloudflare.com/?to=/:account/oauth-clients" target="_blank" rel="noopener noreferrer"
@@ -93,10 +110,25 @@ export function CloudflareSetup({ fallback }: { fallback: React.ReactNode }) {
           {t("files.oauthConsent")}
         </label>
         <Button type="submit" size="sm" loading={busy} disabled={!accepted || !client.trim()}>{t("files.oauthAuthorize")}</Button>
-        {error && <p role="alert" className="text-xs text-danger">{t(error)}</p>}
       </form>
+    </div>
+  );
+  return (
+    <div className="space-y-3">
+      {target.shared ? (
+        <>
+          <p className="break-words">{t("files.oauthTarget", { bucket: target.bucket, worker: target.worker })}</p>
+          <p className="break-words text-xs leading-5">{t("files.oauthShared", { origin: target.shared.origin })}</p>
+          <p className="text-xs leading-5">{t("files.oauthBilling")}</p>
+          <Button type="button" size="sm" loading={busy} onClick={() => void authorize(true)}>
+            {t("files.oauthAuthorize")}
+          </Button>
+        </>
+      ) : manual}
+      {error && <p role="alert" className="text-xs text-danger">{t(error)}</p>}
       <details className="space-y-2">
         <summary className="cursor-pointer font-medium text-accent">{t("files.oauthManual")}</summary>
+        {target.shared && manual}
         {fallback}
       </details>
     </div>

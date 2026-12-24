@@ -1515,6 +1515,8 @@ export const pl = {
   "files.chatDisabled": "Włącz przetwarzanie w ustawieniach, aby rozmawiać o plikach",
   "files.restoreDisabled": "Włącz przesyłanie powyżej, aby przywrócić pełną kopię.",
   "files.metadataExported": "Zapisz indeks i wszystkie części JSON razem. Kopia nie zawiera oryginałów.",
+  "files.oauthShared": "Cloudflare przyznaje dostęp do zapisu w Workers i R2 na całym koncie. Strona logowania {origin} otrzyma adres witryny. Zatwierdź tylko własną zaufaną instalację.",
+  "files.oauthBilling": "Wybierając autoryzację przez Cloudflare, zgadzasz się na włączenie Plików i możliwe opłaty R2 po przekroczeniu limitu konta.",
   "files.oauthIntro": "Zarejestruj prywatnego klienta OAuth na koncie z Talorys lub użyj jego ID.",
   "files.oauthClients": "Otwórz klientów OAuth Cloudflare",
   "files.oauthRegistration": "Wybierz Create client. Nazwij go Talorys Files i zachowaj prywatność. Wybierz typ odpowiedzi Code, grant Authorization Code i uwierzytelnianie None (PKCE).",

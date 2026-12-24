@@ -25,6 +25,7 @@ Files is **opt-in**. Default installations (`npx create-talorys@latest`) and def
 | R2 permission denied during first-time setup | Cleans up uncommitted state and lets you continue installation/update without Files |
 | Existing install without Files (`update`) | Interactive defaults to **Update without Files** and remembers declined choices; `update --yes` upgrades without R2 |
 | Existing install with Files (`update` or `update --no-files`) | Always preserves the existing bucket and data; never deletes or detaches R2 |
+| Enable Files in Settings | Releases with a [shared client](files-cloudflare-oauth.md) support Cloudflare consent without entering a client ID. Private client setup remains available. |
 | Enable Files later (`npx create-talorys@latest enable files`) | Opts an existing installation into R2 (works even if previously declined); requires billing confirmation or `--accept-r2-billing` |
 | Previously provisioned bucket missing remotely | **Fails closed** — never silently creates a blank replacement bucket |
 
@@ -40,12 +41,21 @@ What the installer guarantees:
 If Files is not yet enabled, select **Enable Files** on Today or open **Settings → Integrations → Files & Storage**.
 
 1. Open the [Cloudflare R2 dashboard](https://dash.cloudflare.com/?to=/:account/r2/overview) for the account hosting Talorys. Under **Storage & databases → R2 → Overview**, complete checkout if prompted.
-2. On an HTTPS installation managed by create-talorys, open **Cloudflare OAuth clients** from Settings. In the hosting account, choose **Manage Account → OAuth clients → Create client**. Register a [private client](https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/) for this site once, or reuse one with the same settings.
+2. If **Authorize with Cloudflare** appears without a client ID field, review the bucket, permissions and R2 charges. Select the button. Check your exact Talorys address if prompted, then approve the hosting account in Cloudflare. Stay in the same tab.
+3. Talorys creates the private bucket, connects it to the agent Worker and checks storage. Choose **Open Files** once the check passes. If deployment takes longer, select **Check storage** before retrying.
+
+The [shared authorization page](files-cloudflare-oauth.md) receives your installation origin only when you start this flow. The one-time code passes through the browser. Token exchange happens in your own installation. You can avoid the shared page by opening **Other setup options**.
+
+#### Manual authorization
+
+When the shared client is unavailable, the private client form appears directly. If you blocked the relay or closed the consent page, return to Settings and expand **Other setup options**.
+
+1. On an HTTPS installation managed by create-talorys, open **Cloudflare OAuth clients** from Settings. In the hosting account, choose **Manage Account → OAuth clients → Create client**. Register a [private client](https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/) for this site once, or reuse one with the same settings.
    - Name it **Talorys Files**. Choose **Code**, **Authorization Code** and token endpoint authentication **None** (PKCE).
    - Copy the exact redirect URL from Talorys. It ends in `/settings/cloudflare`.
    - Require only Workers Scripts Write (`workers-scripts.write`) and Workers R2 Storage Write (`workers-r2.write`). These permissions allow changes across the account. Only authorize a deployment you trust.
-3. Paste the **client ID** into Settings. Older installations may also ask for the hosting account ID. Never enter a client secret or API token. Review the Worker and bucket names, acknowledge R2 billing, then choose **Authorize with Cloudflare**. Approve access for the hosting account.
-4. Cloudflare returns you to Talorys. It creates a private bucket, adds the `FILES` binding to the agent Worker and checks storage. Select **Open Files** once the check passes. If deployment takes longer, select **Check storage** in Settings before retrying.
+2. Paste the **client ID** into Settings. Older installations may also ask for the hosting account ID. Never enter a client secret or API token. Review the Worker and bucket names, acknowledge R2 billing, then choose **Authorize with Cloudflare**. Approve access for the hosting account.
+3. Cloudflare returns you to Talorys. It creates a private bucket, adds the `FILES` binding to the agent Worker and checks storage. Select **Open Files** once the check passes. If deployment takes longer, select **Check storage** in Settings before retrying.
 
 The request expires after ten minutes and must finish in the same signed-in session. Talorys uses [PKCE](https://developers.cloudflare.com/fundamentals/oauth/integrate-with-cloudflare/), requests no offline access, keeps the access token in memory and attempts to revoke it after setup. Files uses the Worker binding afterward. You may remove the dedicated client after setup.
 
@@ -196,7 +206,7 @@ Once a conversation consumes private document context or accesses file metadata 
 
 ## Availability & Files-Disabled Capability Matrix
 
-- **Unconfigured (`FILES` binding absent)**: Core Talorys works normally on Workers Free. The **Files** nav item stays hidden; visiting `/files` directly or opening **Settings → Integrations → Files & Storage** displays the R2 activation guide (`npx create-talorys@latest enable files`). File write routes return `503 FILES_NOT_CONFIGURED`.
+- **Unconfigured (`FILES` binding absent)**: Core Talorys works normally on Workers Free. The **Files** nav item stays hidden; visiting `/files` directly or opening **Settings → Integrations → Files & Storage** displays the [R2 activation guide](#connect-storage-from-settings). File write routes return `503 FILES_NOT_CONFIGURED`.
 - **Configured & enabled (`settings.files.enabled = true`)**: Full Files library, uploads, extraction, workspace links, chat attachments, and read-only AI file tools are available.
 - **Configured & disabled (`settings.files.enabled = false`)**: Turning off **Allow new uploads & processing** in **Settings → Integrations → Files & Storage** never deletes your R2 bucket or stored data:
   - **Allowed**: browsing files/folders, downloading originals, legacy & multipart v2 backup export, pin management, moving to Trash, restoring from Trash, permanent purge, and background orphan cleanup.

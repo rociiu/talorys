@@ -1350,6 +1350,8 @@ export const zhTW = {
   "files.chatDisabled": "在設定中啟用處理後即可討論檔案內容",
   "files.restoreDisabled": "請先在上方啟用上傳，再從完整備份還原。",
   "files.metadataExported": "請將索引和所有 JSON 分卷儲存在一起。不含原始檔案。",
+  "files.oauthShared": "Cloudflare 將授予整個帳戶的 Workers 和 R2 寫入權限。登入頁面 {origin} 將收到您的網站網址。請僅核准您自己信任的部署。",
+  "files.oauthBilling": "選擇透過 Cloudflare 授權即表示您同意啟用檔案，並接受超出帳戶額度後可能產生的 R2 費用。",
   "files.oauthIntro": "在託管帳戶中註冊私人 OAuth 用戶端，或使用現有的用戶端 ID。",
   "files.oauthClients": "開啟 Cloudflare OAuth 用戶端",
   "files.oauthRegistration": "選取 Create client，命名為 Talorys Files，保持私人。回應類型選 Code，授權方式選 Authorization Code，權杖驗證選 None (PKCE)。",

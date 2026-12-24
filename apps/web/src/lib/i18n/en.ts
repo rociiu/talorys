@@ -1358,6 +1358,8 @@ export const en = {
   "files.chatDisabled": "Enable processing in Settings to chat about files",
   "files.restoreDisabled": "Enable uploads above to restore from a full backup.",
   "files.metadataExported": "Save the index and every JSON part together. Originals are excluded.",
+  "files.oauthShared": "Cloudflare grants account-wide write access to Workers and R2. The sign-in page at {origin} receives your site address. Only approve your own trusted installation.",
+  "files.oauthBilling": "By selecting Authorize with Cloudflare, you agree to enable Files and accept potential R2 charges above your account allowance.",
   "files.oauthIntro": "Register a private OAuth client once in the hosting account, or use its existing client ID.",
   "files.oauthClients": "Open Cloudflare OAuth clients",
   "files.oauthRegistration": "Select Create client. Name it Talorys Files, keep it private and choose response type Code, grant Authorization Code and token authentication None (PKCE).",
