@@ -97,3 +97,23 @@ test("relay rejects lookalikes and unsolicited callbacks, and cancellation retur
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page).toHaveURL(managed + "/settings/cloudflare#state=" + state);
 });
+
+test("relay rejects invalid stored destinations and confines callback data to the fragment", async ({ page }) => {
+  await serveRelay(page);
+  await page.goto(auth);
+  await expect(page.getByRole("status")).toContainText("Could not verify");
+  const callback = async (site: string) => {
+    await page.evaluate(({ site, state }) => {
+      sessionStorage.setItem("talorys.files.handoff", JSON.stringify({ site, nonce: state, state, expires: Date.now() + 60000 }));
+    }, { site, state });
+    await page.goto(auth + "/?callback#state=" + state + "&code=a%23b%26state%3Dother");
+  };
+  for (const invalid of ["http://team.example.org", managed + ".example.org", managed + "/other", "javascript:void(0)", "https://team.example.org"]) {
+    await callback(invalid);
+    await expect(page.getByRole("status")).toContainText("Could not verify");
+    await expect(page).toHaveURL(auth + "/");
+  }
+  await page.route(managed + "/**", (r) => r.fulfill({ body: "Returned" }));
+  await callback(managed);
+  await expect(page).toHaveURL(managed + "/settings/cloudflare#state=" + state + "&code=a%23b%26state%3Dother");
+});

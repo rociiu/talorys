@@ -10,18 +10,32 @@ async function connect() {
     credentials: "omit", cache: "no-store", redirect: "error",
   })).json();
   if (!clientId || !Array.isArray(trustedOrigins) || location.origin !== origin || location.protocol !== "https:") throw new Error();
-  const trusted = (site) => trustedOrigins.includes(site);
-  const allowed = (site) => /^https:\/\/talorys-[a-z][a-z0-9]{3,15}-web\.pages\.dev$/.test(site) ||
-    (trusted(site) && new URL(site).origin === site && site.startsWith("https://"));
+  // Resolve to a configured HTTPS origin or reconstruct a managed host from its ID.
+  // Never navigate to a URL read directly from referrer, storage or callback data.
+  function callbackFor(site) {
+    if (typeof site !== "string") throw new Error();
+    const trusted = trustedOrigins.find((entry) => entry === site);
+    if (trusted) {
+      const url = new URL(trusted);
+      if (url.protocol !== "https:" || url.origin !== trusted) throw new Error();
+      return new URL("/settings/cloudflare", url);
+    }
+    const id = /^https:\/\/talorys-([a-z][a-z0-9]{3,15})-web\.pages\.dev$/.exec(site)?.[1];
+    if (!id) throw new Error();
+    return new URL(`https://talorys-${id}-web.pages.dev/settings/cloudflare`);
+  }
+  const validState = (value) => typeof value === "string" &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
   const state = params.get("state");
-  if (!state || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(state)) throw new Error();
+  if (!validState(state)) throw new Error();
 
   if (params.has("challenge")) {
     sessionStorage.removeItem(key);
     // No caller-supplied return URL. The browser identifies the initiating site.
     const site = new URL(document.referrer).origin;
     const challenge = params.get("challenge");
-    if (!allowed(site) || !/^[a-zA-Z0-9_-]{43}$/.test(challenge) ||
+    const callback = callbackFor(site);
+    if (!/^[a-zA-Z0-9_-]{43}$/.test(challenge) ||
       params.get("client") !== clientId || params.has("code") || params.has("error")) throw new Error();
     const proceed = () => {
       const nonce = crypto.randomUUID();
@@ -33,24 +47,29 @@ async function connect() {
       });
       location.replace("https://dash.cloudflare.com/oauth2/auth?" + query);
     };
-    if (trusted(site)) return proceed();
+    if (trustedOrigins.includes(site)) return proceed();
     statusText.textContent = "Check that this is your Talorys address before authorizing Cloudflare access.";
     document.querySelector("#site").textContent = site;
     document.querySelector("section").hidden = false;
     document.querySelector("button").onclick = () => {
       try { proceed(); } catch { failed(); }
     };
-    document.querySelector("#cancel").onclick = () => location.replace(site + "/settings/cloudflare#state=" + state);
+    document.querySelector("#cancel").onclick = () => {
+      callback.hash = new URLSearchParams({ state }).toString();
+      location.replace(callback.href);
+    };
     return;
   }
 
   const pending = JSON.parse(sessionStorage.getItem(key));
-  if (!pending || pending.nonce !== state || pending.expires <= Date.now() || !allowed(pending.site)) throw new Error();
+  if (!pending || pending.nonce !== state || !Number.isFinite(pending.expires) || pending.expires <= Date.now() || !validState(pending.state)) throw new Error();
   sessionStorage.removeItem(key);
+  const callback = callbackFor(pending.site);
   const result = new URLSearchParams({ state: pending.state });
   const code = params.get("code");
   if (code && !params.has("error")) result.set("code", code);
-  location.replace(pending.site + "/settings/cloudflare#" + result);
+  callback.hash = result.toString();
+  location.replace(callback.href);
 }
 
 function failed() {
