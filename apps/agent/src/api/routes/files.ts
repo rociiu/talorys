@@ -20,6 +20,7 @@ import { z } from "zod";
 import type { AppEnv } from "../app";
 import { body, query, readLimitedBytes, readSessionToken } from "../middleware";
 import { AppError, NotFoundError, ValidationError } from "../errors";
+import { beginSetup, finishSetup, finishSchema, setupTarget, startSchema } from "../../files/cloudflare-setup";
 import { contentDispositionAttachment } from "../../files/security";
 
 export const fileRoutes = new Hono<AppEnv>();
@@ -60,6 +61,24 @@ fileRoutes.use("/notes/:id/files/*", requireOwnerSession);
 
 fileRoutes.get("/files/capability", (c) => {
   return c.json(c.env.agent.services.files.capability());
+});
+
+fileRoutes.get("/files/setup", (c) => {
+  return c.json({ target: setupTarget(c.env.env, new URL(c.req.url).origin) });
+});
+
+fileRoutes.post("/files/setup/start", async (c) => {
+  const target = setupTarget(c.env.env, new URL(c.req.url).origin);
+  if (!target) throw new AppError("CONFLICT", "Cloudflare setup is unavailable.");
+  const input = await body(c, startSchema, 1024);
+  return c.json(await beginSetup(c.env.agent.services.settings, target, c.get("sessionId")!, input));
+});
+
+fileRoutes.post("/files/setup/finish", async (c) => {
+  const target = setupTarget(c.env.env, new URL(c.req.url).origin);
+  if (!target) throw new AppError("CONFLICT", "Cloudflare setup is unavailable.");
+  const input = await body(c, finishSchema, 8192);
+  return c.json(await finishSetup(c.env.agent.services.settings, target, c.get("sessionId")!, input));
 });
 
 fileRoutes.get("/files/usage", (c) => {

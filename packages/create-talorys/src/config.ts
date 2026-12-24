@@ -46,6 +46,7 @@ export function resourceNames(installationId: string): ResourceNames {
 }
 
 export interface AgentConfigInput {
+  accountId?: string;
   workerName: string;
   installationId: string;
   version: string;
@@ -77,6 +78,7 @@ export function generateAgentConfig(input: AgentConfigInput): Record<string, unk
     migrations: DO_MIGRATIONS,
     vars: {
       TALORYS_INSTALLATION_ID: input.installationId,
+      ...(input.accountId ? { TALORYS_ACCOUNT_ID: input.accountId, TALORYS_WORKER_NAME: input.workerName } : {}),
       TALORYS_DEPLOYED_VERSION: input.version,
       TALORYS_DEFAULT_TIMEZONE: input.timezone,
       TALORYS_AGENT_NAME: input.agentName,

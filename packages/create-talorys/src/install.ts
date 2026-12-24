@@ -208,6 +208,18 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
 
   // Which secrets still need to be created? Never overwrite an existing owner password.
   const workerExists = manifest ? await wrangler.workerExists(names.workerName) : false;
+  // Settings can connect R2 without access to the owner's local talorys.json.
+  if (workerExists && manifest) {
+    const bucket = await wrangler.deployedFilesBucket(names.workerName);
+    if (bucket && bucket !== (manifest.files?.bucket_name ?? filesBucketName(names.installationId))) {
+      throw new CliError("The deployed FILES bucket does not match this installation. Check talorys.json before updating.");
+    }
+    if (bucket && !manifest.files?.provisioned) {
+      delete manifest.files_declined;
+      manifest.files = { enabled: true, provisioned: true, bucket_name: bucket };
+      ui.info(`Preserving Files storage connected in Settings (${bucket}).`);
+    }
+  }
   const existingSecrets = workerExists ? await wrangler.listSecrets(names.workerName) : [];
   const missingSecrets = REQUIRED_SECRETS.filter((s) => !existingSecrets.includes(s));
   // Existing push keys are kept: replacing them would silently disconnect every subscribed device.
@@ -394,6 +406,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
           timezone,
           agentName,
           semanticDefault,
+          accountId: account.id,
           filesBucketName: filesBucket,
         },
         templates,

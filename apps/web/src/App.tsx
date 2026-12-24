@@ -18,6 +18,7 @@ const FilesPage = lazy(() => import("./pages/FilesPage"));
 const AutomationsPage = lazy(() => import("./pages/AutomationsPage"));
 const EventsPage = lazy(() => import("./pages/EventsPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const CloudflareCallback = lazy(() => import("./components/files/CloudflareSetup").then((m) => ({ default: m.CloudflareCallback })));
 const McpOAuthCallback = lazy(() => import("./components/McpServersCard").then((m) => ({ default: m.McpOAuthCallback })));
 
 function FullScreen({ children }: { children: React.ReactNode }) {
@@ -56,6 +57,7 @@ export function App() {
           <Route path="automations" element={<Lazy><AutomationsPage /></Lazy>} />
           <Route path="events" element={<Lazy><EventsPage /></Lazy>} />
           <Route path="settings" element={<Lazy><SettingsPage /></Lazy>} />
+          <Route path="settings/cloudflare" element={<Lazy><CloudflareCallback /></Lazy>} />
           <Route path="settings/mcp-oauth" element={<Lazy><McpOAuthCallback /></Lazy>} />
           <Route path="*" element={<Navigate to="/today" replace />} />
         </Route>

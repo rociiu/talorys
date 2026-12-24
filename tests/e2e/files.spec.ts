@@ -14,6 +14,64 @@ const VERSION_ID = "22222222-2222-4222-8222-222222222222";
 const FOLDER_ID = "33333333-3333-4333-8333-333333333333";
 
 test.describe("Talorys Files & Connected Workspace", () => {
+  test("connects Files through owner consent and verifies the Worker after OAuth @mobile", async ({ page, isMobile }) => {
+    await login(page);
+    const origin = new URL(page.url()).origin;
+    const redirect = origin + "/settings/cloudflare";
+    let configured = false;
+    let callbacks = 0;
+    let checks = 0;
+    await page.route("**/api/files/setup", (r) => r.fulfill({ json: { target: {
+      account: "a".repeat(32), worker: "talorys-alpha123-agent", bucket: "talorys-alpha123-files", redirect,
+    } } }));
+    await page.route("**/api/files/capability", (r) => r.fulfill({ json: { configured, enabled: true, degraded: false } }));
+    await page.route("**/api/files/setup/start", (r) => {
+      expect(r.request().postDataJSON()).toEqual({ client_id: "private-client", accept_billing: true });
+      return r.fulfill({ json: { url: "https://dash.cloudflare.com/oauth2/auth?client_id=private-client" } });
+    });
+    await page.route("https://dash.cloudflare.com/**", (r) => r.fulfill({
+      contentType: "text/html", body: `<script>location.replace("${redirect}#code=test-only&state=${FILE_ID}")</script>`,
+    }));
+    await page.route("**/api/files/setup/finish", (r) => {
+      callbacks++;
+      expect(r.request().postDataJSON()).toEqual({ state: FILE_ID, code: "test-only" });
+      configured = true;
+      // A Worker self-update can interrupt the response after the binding is applied.
+      if (isMobile) return r.abort("connectionreset");
+      return r.fulfill({ json: { status: "deploying" } });
+    });
+    await page.route("**/api/files/health-check", (r) => {
+      checks++;
+      return r.fulfill({ json: { ok: true, latency_ms: 3 } });
+    });
+    await page.goto("/settings?tab=Integrations");
+    await expect(page.getByText(redirect, { exact: true })).toBeVisible();
+    await expect(page.getByText("npx create-talorys@latest enable files", { exact: true })).not.toBeVisible();
+    await page.getByLabel("OAuth client ID", { exact: true }).fill("private-client");
+    const authorize = page.getByRole("button", { name: "Authorize with Cloudflare" });
+    await expect(authorize).toBeDisabled();
+    await page.getByRole("checkbox", { name: /I understand R2/ }).check();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await authorize.click();
+    await expect(page.getByRole("link", { name: "Open Files" })).toBeVisible({ timeout: 12_000 });
+    await expect(page).toHaveURL(origin + "/settings?tab=Integrations");
+    expect(callbacks).toBe(1);
+    expect(checks).toBe(1);
+  });
+
+  test("cancelling authorization clears the callback and returns to setup", async ({ page }) => {
+    await login(page);
+    await page.route("**/api/files/setup/finish", (r) => {
+      expect(r.request().postDataJSON()).toEqual({ state: FILE_ID });
+      return r.fulfill({ json: { status: "cancelled" } });
+    });
+    await page.goto(`/settings/cloudflare#error=access_denied&state=${FILE_ID}`);
+    await expect(page.getByText(/Authorization cancelled/)).toBeVisible();
+    await expect(page).toHaveURL(/settings\?tab=Integrations$/);
+    await page.getByRole("link", { name: "Open Settings" }).click();
+    await expect(page.getByRole("heading", { name: "Enable Files" })).toBeVisible();
+  });
+
   test("the Files announcement stays dismissed after reload @mobile", async ({ page }) => {
     await login(page);
     const notice = page.getByRole("region", { name: "New in Talorys: Files" });

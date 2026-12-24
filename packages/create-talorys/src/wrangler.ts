@@ -121,6 +121,23 @@ export class Wrangler {
     throw explainWranglerFailure("Checking the Worker", `${r.stderr}\n${r.stdout}`);
   }
 
+  /** Read the active version, not a draft. Never redeploy over an ambiguous Files binding. */
+  async deployedFilesBucket(worker: string): Promise<string | null> {
+    const status = await this.runOk("Checking active deployment", ["deployments", "status", "--name", worker, "--json"]);
+    const deployment = parseJsonOutput<{ versions?: { version_id: string }[] }>(status.stdout);
+    const id = deployment.versions?.[0]?.version_id;
+    if (!id || deployment.versions?.length !== 1) {
+      throw new CliError("Cannot determine a single active Worker version. Finish the deployment before updating.");
+    }
+    const view = await this.runOk("Checking deployed bindings", ["versions", "view", id, "--name", worker, "--json"]);
+    const bindings = parseJsonOutput<{ resources?: { bindings?: { name: string; type: string; bucket_name?: string }[] } }>(view.stdout).resources?.bindings;
+    if (!Array.isArray(bindings)) throw new CliError("Unable to verify deployed Worker bindings.");
+    const files = bindings.find((b) => b.name === "FILES");
+    if (!files) return null;
+    if (files.type !== "r2_bucket" || !files.bucket_name) throw new CliError("Unexpected deployed FILES binding. Check the Worker before updating.");
+    return files.bucket_name;
+  }
+
   async listSecrets(workerName: string): Promise<string[]> {
     const r = await this.run(["secret", "list", "--name", workerName, "--format", "json"], { timeoutMs: 120_000 });
     if (r.code !== 0) {

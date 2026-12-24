@@ -70,7 +70,7 @@ async function status(dir: string, deps: Deps): Promise<number> {
       `Account        ${manifest.account_name ?? manifest.account_id}`,
       `Worker         ${manifest.worker_name}`,
       `Pages project  ${manifest.pages_project_name}`,
-      `Files (R2)     ${manifest.files?.enabled ? `enabled (${manifest.files.bucket_name})` : "off"}`,
+      `Files (R2)     ${manifest.files?.enabled ? `enabled (${manifest.files.bucket_name})` : "not recorded locally — check Settings → Integrations"}`,
       `URL            ${manifest.public_url ?? "(not deployed yet)"}`,
     ].join("\n"),
   );
@@ -113,7 +113,9 @@ async function doctor(dir: string, deps: Deps): Promise<number> {
   } else {
     wrangler.accountId = account.id;
     ui.success(`Account ${account.name}`);
+    let filesBucket = manifest.files?.bucket_name;
     if (await wrangler.workerExists(manifest.worker_name)) {
+      filesBucket ??= (await wrangler.deployedFilesBucket(manifest.worker_name)) ?? undefined;
       ui.success(`Worker ${manifest.worker_name} exists`);
       const secrets = await wrangler.listSecrets(manifest.worker_name);
       const missing = REQUIRED_SECRETS.filter((s) => !secrets.includes(s));
@@ -133,11 +135,11 @@ async function doctor(dir: string, deps: Deps): Promise<number> {
       problems.push(`Pages project ${manifest.pages_project_name} not found — re-run the installer.`);
       ui.error(problems.at(-1)!);
     }
-    if (manifest.files?.enabled) {
-      if (await wrangler.r2BucketExists(manifest.files.bucket_name)) {
-        ui.success(`Files R2 bucket ${manifest.files.bucket_name} exists`);
+    if (filesBucket) {
+      if (await wrangler.r2BucketExists(filesBucket)) {
+        ui.success(`Files R2 bucket ${filesBucket} exists`);
       } else {
-        problems.push(`Files R2 bucket ${manifest.files.bucket_name} not found in account ${account.name}.`);
+        problems.push(`Files R2 bucket ${filesBucket} not found in account ${account.name}.`);
         ui.error(problems.at(-1)!);
       }
     } else {

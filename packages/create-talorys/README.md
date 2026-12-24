@@ -11,8 +11,8 @@ The installer signs you in to Cloudflare (browser OAuth), asks for an agent name
 and an owner password, then deploys a private Worker with a SQLite Durable
 Object, configures secrets, deploys the Cloudflare Pages frontend with a service
 binding, verifies the live deployment and prints your `pages.dev` URL. Optional
-private R2 Files storage can be enabled during install (`--files`) or later via
-`enable files`.
+private R2 Files storage can be enabled during install (`--files`) or later in
+**Settings → Integrations → Files & Storage** or via `enable files`.
 
 It ships its own Wrangler and prebuilt artifacts, so no build tools are needed.
 
@@ -36,6 +36,8 @@ It ships its own Wrangler and prebuilt artifacts, so no build tools are needed.
 | `npx create-talorys@latest reset-password` | Set a new owner password (signs out all devices) |
 
 ### Optional Files (R2) provisioning
+
+On HTTPS installations, Settings guides you through registering a private Cloudflare OAuth client and authorizing the Worker and R2 changes. You need an active R2 subscription. The next update detects the connected bucket on the active Worker and records it in `talorys.json`.
 
 Default installs and unattended updates do not require Cloudflare R2 or an R2
 billing acknowledgment. Opting in (`--files` on install, choosing **Update with

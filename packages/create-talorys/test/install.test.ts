@@ -391,6 +391,7 @@ describe("installer: semantic compatibility", () => {
     const m = await install({ dir: sb.dir, yes: true, semantic: false, password: STRONG_PASSWORD, ...FAST }, { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates });
     const upstream = toJsonc(
       generateAgentConfig({
+        accountId: m.account_id,
         workerName: m.worker_name,
         installationId: m.installation_id,
         version: m.deployment_version!,

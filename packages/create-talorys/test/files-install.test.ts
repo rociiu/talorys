@@ -265,6 +265,27 @@ describe("installer: optional Files (R2) provisioning", () => {
     expect(sb.state().calls.filter((c) => c.key === "r2 bucket create")).toHaveLength(1);
   });
 
+  it("preserves in-app activation on a previously declined installation and refuses a conflicting binding", async () => {
+    const sb = makeSandbox();
+    const deps = { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates };
+    const opts = { dir: sb.dir, yes: true, files: false, password: STRONG_PASSWORD, ...FAST };
+    const m = await install(opts, deps);
+    const bucket = filesBucketName(m.installation_id);
+    sb.update((s) => {
+      const w = s.workers.acc1![m.worker_name]!;
+      expect(w.vars).toMatchObject({ TALORYS_ACCOUNT_ID: "acc1", TALORYS_WORKER_NAME: m.worker_name });
+      w.r2_buckets = [{ binding: "FILES", bucket_name: bucket }];
+      s.r2 = { acc1: { [bucket]: { created_at: new Date().toISOString() } } };
+    });
+    const updated = await install({ ...opts, mode: "update" }, deps);
+    expect(updated.files_declined).toBeUndefined();
+    expect(readManifest(sb.dir)?.files).toMatchObject({ enabled: true, provisioned: true, bucket_name: bucket });
+    expect(sb.state().workers.acc1![m.worker_name]!.r2_buckets?.[0]?.bucket_name).toBe(bucket);
+    expect(sb.state().calls.some((c) => c.key === "r2 bucket create")).toBe(false);
+    sb.update((s) => { s.workers.acc1![m.worker_name]!.r2_buckets![0]!.bucket_name = "other"; });
+    await expect(install({ ...opts, mode: "update" }, deps)).rejects.toThrow(/does not match/);
+  });
+
   it("rejects malformed or contradictory Files settings before updating a deployment", () => {
     const sb = makeSandbox();
     mkdirSync(sb.dir, { recursive: true });

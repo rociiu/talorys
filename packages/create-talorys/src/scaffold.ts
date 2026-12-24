@@ -36,6 +36,7 @@ export function assertSafeTarget(dir: string): "new" | "existing" {
 }
 
 export interface ScaffoldInput {
+  accountId?: string;
   dir: string;
   workerName: string;
   pagesProjectName: string;
@@ -68,6 +69,7 @@ export function scaffoldProject(input: ScaffoldInput, templates = templatesDir()
     toJsonc(
       generateAgentConfig({
         workerName: input.workerName,
+        accountId: input.accountId,
         installationId: input.installationId,
         version: input.version,
         timezone: input.timezone,

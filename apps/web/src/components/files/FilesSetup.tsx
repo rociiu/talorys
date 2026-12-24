@@ -1,6 +1,7 @@
 import { R2_DASHBOARD_URL } from "@talorys/shared";
 import { ExternalLink, HardDrive } from "lucide-react";
 import { useI18n } from "../../lib/i18n";
+import { CloudflareSetup } from "./CloudflareSetup";
 import { CopyCode } from "../ui";
 
 export function FilesSetup({ configured }: { configured: boolean }) {
@@ -31,10 +32,16 @@ export function FilesSetup({ configured }: { configured: boolean }) {
           ) : (
             <>
               <p className="font-medium text-fg">{t("files.connectStep")}</p>
-              <p>{t("files.notConfiguredSetupHint")}</p>
-              <CopyCode className="[&_code]:whitespace-normal [&_code]:break-words">npx create-talorys@latest enable files</CopyCode>
-              <InstallationHelp />
-              <p className="text-xs leading-5">{t("files.standaloneSetup")}</p>
+              <CloudflareSetup
+                fallback={
+                  <>
+                    <p>{t("files.notConfiguredSetupHint")}</p>
+                    <CopyCode className="[&_code]:whitespace-normal [&_code]:break-words">npx create-talorys@latest enable files</CopyCode>
+                    <InstallationHelp />
+                    <p className="text-xs leading-5">{t("files.standaloneSetup")}</p>
+                  </>
+                }
+              />
             </>
           )}
         </li>

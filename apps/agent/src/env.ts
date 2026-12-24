@@ -53,5 +53,7 @@ export interface Env {
   TALORYS_AGENT_NAME?: string;
   /** Informational, written by the installer. */
   TALORYS_INSTALLATION_ID?: string;
+  TALORYS_ACCOUNT_ID?: string;
+  TALORYS_WORKER_NAME?: string;
   TALORYS_DEPLOYED_VERSION?: string;
 }
