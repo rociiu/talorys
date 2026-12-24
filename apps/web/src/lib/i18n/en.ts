@@ -1419,6 +1419,7 @@ export const en = {
   "files.backupHint": "Keep all JSON parts and original files together. The standard workspace backup saves only file metadata.",
   "files.exportComplete": "Export Files backup",
   "files.exportingProgress": "Exporting {progress}…",
+  "files.exportFolder": "New backup folder: {name}",
   "files.backupExported": "Exported manifest and {count} file binary(s)",
   "files.selectManifest": "Choose files manifest",
   "files.manifestLoaded": "Manifest loaded — select binary files or restore metadata only",

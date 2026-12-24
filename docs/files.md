@@ -265,6 +265,12 @@ Maximum-size libraries (up to 10,000 files, 20,000 versions, and 2,000-character
   ```
   Exports bounded multipart metadata parts and streams one binary at a time directly to/from disk with SHA-256 verification and automatic pin renewal, resumes cleanly by skipping already-verified local files and already-uploaded restore parts, and always releases export pins on completion, cancellation, or error.
 
+### Reusing a backup folder
+
+When Settings finds an existing manifest in the selected folder, it creates a new `talorys-files-<uuid>` subfolder and displays its name. Retry failed downloads in that same subfolder. Restore from a single snapshot at a time.
+
+The CLI reuses verified binaries and writes new metadata parts under unique names. On a repeat export, it replaces the main manifest only after a complete, verified run. A failed, cancelled or partial refresh leaves the previous manifest usable, even with `--allow-partial`. If an existing binary cannot be verified, choose a fresh `--out` folder. Only the parts listed in the current manifest are needed for restore. Use separate folders to retain multiple independently restorable snapshots.
+
 ### Completion semantics & CLI exit codes
 
 Both the CLI and web UI share an explicit completion classifier (`complete` | `partial` | `failed`). A run is labeled **complete** only when every required metadata part and binary was processed, verified, or legitimately reused with zero unresolved integrity failures or conflicts.

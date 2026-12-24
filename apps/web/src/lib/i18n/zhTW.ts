@@ -1411,6 +1411,7 @@ export const zhTW = {
   "files.backupHint": "請將所有 JSON 分卷和原始檔案儲存在一起。一般工作區備份僅儲存檔案中繼資料。",
   "files.exportComplete": "匯出完整檔案備份",
   "files.exportingProgress": "正在匯出 {progress}…",
+  "files.exportFolder": "新備份資料夾：{name}",
   "files.backupExported": "已匯出清單與 {count} 個原始檔案",
   "files.selectManifest": "選擇檔案清單",
   "files.manifestLoaded": "清單已載入 — 請選擇二進位檔案或僅還原中繼資料",

@@ -24,7 +24,11 @@ function makeMemoryDir() {
   const files = new Map<string, Uint8Array>();
   const removed: string[] = [];
   const handle: DirectoryHandleLike = {
-    async getFileHandle(name) {
+    async getDirectoryHandle() {
+      return makeMemoryDir().handle;
+    },
+    async getFileHandle(name, options) {
+      if (!options?.create && !files.has(name)) throw new DOMException("Missing", "NotFoundError");
       return {
         async createWritable() {
           const chunks: Uint8Array[] = [];
@@ -499,6 +503,22 @@ describe("Bounded-memory complete Files backup export & restore", () => {
     expect(dir.files.has("talorys-files-manifest.json")).toBe(true);
     expect(dir.files.has(p1.filename)).toBe(true);
     expect(dir.files.has(p2.filename)).toBe(true);
+
+    // A failed refresh must not change the manifest, metadata or binaries of the earlier backup.
+    const oldFiles = new Map(dir.files);
+    const next = makeMemoryDir();
+    dir.handle.getDirectoryHandle = vi.fn(async () => next.handle);
+    const onNewDirectory = vi.fn();
+    const previous = p1;
+    p1 = makePart(1, f2, v2, b2);
+    const originalSha = p2.sha;
+    p2.sha = "0".repeat(64);
+    await expect(exportCompleteFilesBackup({ directoryHandle: dir.handle, onNewDirectory })).rejects.toThrow("SHA-256");
+    expect(onNewDirectory).toHaveBeenCalledWith(next.handle, expect.stringMatching(/^talorys-files-/));
+    expect(next.files.get(p1.filename)).toEqual(p1.raw);
+    expect(dir.files).toEqual(oldFiles);
+    p1 = previous;
+    p2.sha = originalSha;
 
     // 2. Import v2 multipart: part 2 fails once (session preserved!), retry uploads ONLY part 2 and succeeds completely!
     const indexJson = JSON.parse(new TextDecoder().decode(dir.files.get("talorys-files-manifest.json")!));

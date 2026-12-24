@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -333,6 +333,52 @@ describe("P1: CLI backup and restore completion semantics, exit codes, and multi
   const v2 = "22222222-2222-4222-8222-222222222222";
   const b1 = Buffer.from("First verified file content");
   const b2 = Buffer.from("Second verified file content");
+
+  it("keeps the last restorable snapshot through failed refreshes and commits a complete retry", async () => {
+    const sb = makeSandbox();
+    const targetDir = join(sb.root, "refresh");
+    const first = { id: v1, fileId: f1, bytes: b1 };
+    const second = { id: v2, fileId: f2, bytes: b2 };
+    const original = makeFakeFilesServer({ versions: [first] });
+    const options = { dir: sb.dir, targetDir, url: "https://demo.pages.dev", password: STRONG_PASSWORD };
+    const run = (fetch: typeof globalThis.fetch) =>
+      backupFilesCli({ ...options, fetch }, new ScriptedUi([], false));
+    expect((await run(original.fetchMock)).status).toBe("complete");
+    const read = (name: string) => readFileSync(join(targetDir, name));
+    const index = () => JSON.parse(read(FILE_BACKUP_MANIFEST_FILENAME).toString()) as FileBackupManifestIndex;
+    const before = index();
+    const previousFiles = readdirSync(targetDir);
+    const verify = (manifest: FileBackupManifestIndex) => {
+      expect(index()).toEqual(manifest);
+      for (const part of manifest.parts) expect(sha256(read(part.filename))).toBe(part.sha256);
+      expect(read(`${v1}.bin`)).toEqual(b1);
+    };
+
+    const update = makeFakeFilesServer({ versions: [second, first] });
+    await expect(run(async (url, init) => String(url).includes("cursor=part-2")
+      ? new Response("Unavailable", { status: 503 })
+      : update.fetchMock(url, init))).rejects.toThrow("metadata part");
+    expect(update.isPinReleased()).toBe(true);
+    verify(before);
+
+    const partial = makeFakeFilesServer({ versions: [first, { ...second, exportStatus: 404 }] });
+    expect((await run(partial.fetchMock)).status).toBe("partial");
+    verify(before);
+    const collision = makeFakeFilesServer({ versions: [{ ...first, bytes: b2 }] });
+    expect((await run(collision.fetchMock)).status).toBe("failed");
+    verify(before);
+    expect(readdirSync(targetDir)).toEqual(previousFiles);
+    const restored = await restoreFilesCli({ ...options, fetch: original.fetchMock }, new ScriptedUi([], false));
+    expect(restored.status).toBe("complete");
+
+    const retry = await run(update.fetchMock);
+    expect(retry.status).toBe("complete");
+    expect(retry.resumed).toBe(1);
+    expect(index().parts).toHaveLength(2);
+    verify(index());
+    expect(read(`${v2}.bin`)).toEqual(b2);
+    expect((await restoreFilesCli({ ...options, fetch: update.fetchMock }, new ScriptedUi([], false))).status).toBe("complete");
+  });
 
   it("returns exit code 0 and 'Backup complete.' / 'Restore complete.' on full multipart backup & restore", async () => {
     const sb = makeSandbox();

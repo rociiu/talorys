@@ -1576,6 +1576,7 @@ export const pl = {
   "files.backupHint": "Przechowuj wszystkie części JSON i oryginały razem. Standardowa kopia obszaru roboczego zawiera tylko metadane plików.",
   "files.exportComplete": "Eksportuj kopię plików",
   "files.exportingProgress": "Eksportowanie {progress}…",
+  "files.exportFolder": "Nowy folder kopii zapasowej: {name}",
   "files.backupExported": "Wyeksportowano manifest i pliki binarne ({count})",
   "files.selectManifest": "Wybierz manifest plików",
   "files.manifestLoaded": "Manifest wczytany — wybierz pliki binarne lub przywróć same metadane",

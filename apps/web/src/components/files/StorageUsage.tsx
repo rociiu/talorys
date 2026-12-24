@@ -40,6 +40,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<CompleteFilesRestoreResult | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
+  const [exportFolder, setExportFolder] = useState<string>();
   const exportDirRef = useRef<DirectoryHandleLike | null>(null);
   const manifestInputRef = useRef<HTMLInputElement>(null);
   const objectsInputRef = useRef<HTMLInputElement>(null);
@@ -111,12 +112,17 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
 
     const controller = new AbortController();
     exportAbortRef.current = controller;
+    if (!opts.reuseDirectory) setExportFolder(undefined);
     setExporting(true);
     setExportProgress(null);
     setExportResult(null);
     try {
       const result = await exportCompleteFilesBackup({
         directoryHandle: dirHandle,
+        onNewDirectory: (directory, name) => {
+          exportDirRef.current = directory;
+          setExportFolder(name);
+        },
         metadataOnly: opts.metadataOnly,
         onlyVersionIds: opts.onlyVersionIds,
         signal: controller.signal,
@@ -451,6 +457,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                   )}
                 </div>
 
+                {exportFolder && <p className="break-all text-xs">{t("files.exportFolder", { name: exportFolder })}</p>}
                 {exportResult?.mode === "limit_exceeded" && exportResult.exceedsBrowserLimit && (
                   <div className="space-y-2 rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs text-fg">
                     <p>

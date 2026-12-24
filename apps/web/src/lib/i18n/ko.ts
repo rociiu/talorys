@@ -1412,6 +1412,7 @@ export const ko = {
   "files.backupHint": "모든 JSON 부분과 원본 파일을 함께 보관하세요. 일반 작업 공간 백업에는 파일 메타데이터만 포함됩니다.",
   "files.exportComplete": "파일 백업 내보내기",
   "files.exportingProgress": "내보내는 중 {progress}…",
+  "files.exportFolder": "새 백업 폴더: {name}",
   "files.backupExported": "매니페스트와 파일 바이너리 {count}개를 내보냈습니다",
   "files.selectManifest": "파일 매니페스트 선택",
   "files.manifestLoaded": "매니페스트 로드됨 — 바이너리 파일을 선택하거나 메타데이터만 복원하세요",

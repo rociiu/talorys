@@ -9,7 +9,9 @@ import {
   evaluateBackupCompletion,
   evaluateRestoreCompletion,
   fileBackupIndexSchema,
+  fileBackupManifestSchema,
   fileBackupPartSchema,
+  fileBackupPartFilename,
   manifestDigestInput,
   validateFileBackupIndexStructure,
   type BackupCompletionStatus,
@@ -22,7 +24,7 @@ import {
   type FilesBackupCounters,
   type FilesRestoreCounters,
 } from "@talorys/shared";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   createReadStream,
   createWriteStream,
@@ -93,21 +95,6 @@ export interface RestoreCliResult {
     skippedLinks: { link_id: string; reason: string }[];
     unverified: string[];
   };
-}
-
-interface LegacyManifestVersionEntry {
-  id: string;
-  size_bytes: number;
-  sha256: string | null;
-  state: string;
-}
-
-interface LegacyFilesBackupManifestPayload {
-  format: string;
-  version: number;
-  snapshot_id: string;
-  pin_id?: string;
-  versions: LegacyManifestVersionEntry[];
 }
 
 interface ServerImportSummary {
@@ -209,8 +196,8 @@ async function sha256File(filePath: string): Promise<{ sha256: string; bytes: nu
 }
 
 function writeFileAtomic(destPath: string, content: Uint8Array | string): void {
-  const tmpPath = `${destPath}.tmp`;
-  writeFileSync(tmpPath, content, { mode: 0o600 });
+  const tmpPath = `${destPath}.${randomUUID()}.tmp`;
+  writeFileSync(tmpPath, content, { mode: 0o600, flag: "wx" });
   renameSync(tmpPath, destPath);
 }
 
@@ -240,10 +227,27 @@ function isIntegrityError(err: { reason?: string; message?: string }): boolean {
  * periodically renews long-running pins, and always releases the server export pin.
  */
 export async function backupFilesCli(opts: BackupCliOptions, ui: Ui): Promise<BackupCliResult> {
+  const stagedParts: string[] = [];
+  try {
+    return await exportSnapshot(opts, ui, stagedParts);
+  } finally {
+    // Only files written with this run's unique suffix can be discarded here.
+    for (const path of stagedParts) {
+      try { unlinkSync(path); } catch { ui.warn(`Could not remove unused metadata part: ${path}`); }
+    }
+  }
+}
+
+async function exportSnapshot(opts: BackupCliOptions, ui: Ui, stagedParts: string[]): Promise<BackupCliResult> {
   const fetchImpl = opts.fetch ?? fetch;
   const origin = resolveOrigin(opts);
   const outDir = resolve(opts.targetDir);
   mkdirSync(outDir, { recursive: true });
+  const manifestPath = join(outDir, FILE_BACKUP_MANIFEST_FILENAME);
+  const replacing = existsSync(manifestPath);
+  // The root manifest is the commit point. Never modify anything it may reference.
+  const generation = randomUUID();
+  let pendingManifest: string | undefined;
 
   const password = await resolveOwnerPassword(ui, opts.password);
   const cookie = await ui.step("Signing in to Talorys", () => loginSession(origin, password, fetchImpl), () => "Authenticated");
@@ -302,9 +306,13 @@ export async function backupFilesCli(opts: BackupCliOptions, ui: Ui): Promise<Ba
       }
     }
 
+    if (replacing && existsSync(destPath)) {
+      details.integrityMismatches.push(`${v.id} (existing binary differs or cannot be verified, use a fresh --out directory)`);
+      return;
+    }
     await maybeRenewPin();
 
-    const tmpPath = `${destPath}.part`;
+    const tmpPath = `${destPath}.${generation}.part`;
     try {
       const qs = pinId ? `?pin_id=${encodeURIComponent(pinId)}` : "";
       const objRes = await fetchImpl(`${origin}/api/files/backup/objects/${encodeURIComponent(v.id)}${qs}`, {
@@ -413,14 +421,13 @@ export async function backupFilesCli(opts: BackupCliOptions, ui: Ui): Promise<Ba
         errBody.message,
       );
     }
-    const manifest = (await manifestRes.json()) as LegacyFilesBackupManifestPayload;
+    const manifest = fileBackupManifestSchema.parse(await manifestRes.json());
     pinId = manifest.pin_id;
     snapshotId = manifest.snapshot_id;
     metadataPartsTotal = 1;
 
     try {
-      const manifestPath = join(outDir, FILE_BACKUP_MANIFEST_FILENAME);
-      writeFileAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+      pendingManifest = `${JSON.stringify(manifest, null, 2)}\n`;
       metadataPartsExported = 1;
 
       for (const v of manifest.versions) {
@@ -487,8 +494,14 @@ export async function backupFilesCli(opts: BackupCliOptions, ui: Ui): Promise<Ba
           throw new CliError(`Metadata part ${part.part_index} failed records_sha256 verification.`);
         }
 
-        const filename = partRes.headers.get("x-backup-part-filename") ?? `talorys-files-manifest-part-${String(part.part_index).padStart(4, "0")}.json`;
+        if (part.snapshot_id !== snapshotId || part.part_index !== descriptors.length + 1) {
+          throw new CliError("Metadata part does not match the current export session or expected part number.");
+        }
+        // Derive local paths ourselves. A provider header must never select a file to overwrite.
+        const base = fileBackupPartFilename(part.part_index);
+        const filename = replacing ? base.replace(".json", `-${generation}.json`) : base;
         writeFileAtomic(join(outDir, filename), rawBytes);
+        if (replacing) stagedParts.push(join(outDir, filename));
         descriptors.push({
           part_index: part.part_index,
           part_id: part.part_id,
@@ -527,11 +540,11 @@ export async function backupFilesCli(opts: BackupCliOptions, ui: Ui): Promise<Ba
           parts: descriptors,
           manifest_sha256: sha256Hex(manifestDigestInput(descriptors)),
         };
-        const structErr = validateFileBackupIndexStructure(index);
+        const structErr = validateFileBackupIndexStructure(fileBackupIndexSchema.parse(index));
         if (structErr) {
           throw new CliError(`Exported backup index failed integrity check: ${structErr}`);
         }
-        writeFileAtomic(join(outDir, FILE_BACKUP_MANIFEST_FILENAME), `${JSON.stringify(index, null, 2)}\n`);
+        pendingManifest = `${JSON.stringify(index, null, 2)}\n`;
 
         // Phase 2: Read each part from disk one at a time and stream its binaries with bounded RAM.
         for (const desc of descriptors) {
@@ -564,6 +577,7 @@ export async function backupFilesCli(opts: BackupCliOptions, ui: Ui): Promise<Ba
     }
   }
 
+  cancelled ||= opts.signal?.aborted === true;
   const counters: FilesBackupCounters = {
     metadataPartsExported,
     metadataPartsTotal,
@@ -577,6 +591,14 @@ export async function backupFilesCli(opts: BackupCliOptions, ui: Ui): Promise<Ba
     cancelled,
   };
   const evaluation = evaluateBackupCompletion(counters);
+  // A first partial export is useful for recovery. A partial refresh must never
+  // displace a previous snapshot, even when --allow-partial is set.
+  if (pendingManifest && (!replacing || evaluation.status === "complete")) {
+    writeFileAtomic(manifestPath, pendingManifest);
+    stagedParts.length = 0;
+  } else if (replacing) {
+    ui.warn("The previous backup manifest was preserved. Retry or choose a fresh --out directory for a separate partial backup.");
+  }
   const failed = [...details.integrityMismatches, ...details.failedTransfers];
   const missing = counters.knownMissingSource + counters.unexpectedMissingR2;
 

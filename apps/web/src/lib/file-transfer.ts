@@ -9,6 +9,7 @@ import {
   evaluateRestoreCompletion,
   fileBackupIndexSchema,
   fileBackupPartSchema,
+  fileBackupPartFilename,
   manifestDigestInput,
   validateFileBackupIndexStructure,
   type ApiErrorBody,
@@ -369,6 +370,7 @@ export interface FileHandleLike {
 }
 
 export interface DirectoryHandleLike {
+  getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<DirectoryHandleLike>;
   getFileHandle(name: string, options?: { create?: boolean }): Promise<FileHandleLike>;
   removeEntry?(name: string): Promise<void>;
 }
@@ -464,6 +466,7 @@ function isIntegrityApiError(body: Partial<ApiErrorBody>): boolean {
  */
 export async function exportCompleteFilesBackup(opts: {
   directoryHandle?: DirectoryHandleLike | null;
+  onNewDirectory?: (directory: DirectoryHandleLike, name: string) => void;
   onlyVersionIds?: readonly string[];
   onProgress?: (done: number, total: number, currentVersionId?: string) => void;
   onDownloadBlob?: (blob: Blob, filename: string) => void;
@@ -476,6 +479,23 @@ export async function exportCompleteFilesBackup(opts: {
   const metadataOnly = opts.metadataOnly === true;
   const sessionOptions = metadataOnly ? { pin: false, metadata_only: true } : { pin: true };
   const filterSet = opts.onlyVersionIds ? new Set(opts.onlyVersionIds) : null;
+  // Browser directory handles cannot atomically replace a set of files. Isolate
+  // subsequent snapshots, keeping targeted binary retries in the chosen snapshot.
+  if (opts.directoryHandle && !filterSet) {
+    for (const manifest of [FILE_BACKUP_MANIFEST_FILENAME, "manifest.json"]) {
+      try {
+        await opts.directoryHandle.getFileHandle(manifest);
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "NotFoundError") continue;
+        throw error;
+      }
+      const name = `talorys-files-${crypto.randomUUID()}`;
+      const directoryHandle = await opts.directoryHandle.getDirectoryHandle(name, { create: true });
+      opts.onNewDirectory?.(directoryHandle, name);
+      opts = { ...opts, directoryHandle };
+      break;
+    }
+  }
   const downloadBlob = opts.onDownloadBlob ?? triggerBlobDownload;
   const maxFallbackBytes = opts.maxFallbackBytes ?? FILE_LIMITS.browserFallbackExportMaxBytes;
   const maxFallbackFiles = opts.maxFallbackFiles ?? FILE_LIMITS.browserFallbackExportMaxFiles;
@@ -683,7 +703,10 @@ export async function exportCompleteFilesBackup(opts: {
         if (recordsSha !== part.records_sha256.toLowerCase()) {
           throw new Error(`Backup metadata part ${part.part_index} failed records_sha256 verification.`);
         }
-        const filename = res.headers.get("x-backup-part-filename") ?? `talorys-files-manifest-part-${String(part.part_index).padStart(4, "0")}.json`;
+        if (part.snapshot_id !== sessionInfo.snapshot_id || part.part_index !== descriptors.length + 1) {
+          throw new Error("Metadata part does not match the current export session or expected part number.");
+        }
+        const filename = fileBackupPartFilename(part.part_index);
         if (!filterSet) {
           if (opts.directoryHandle) {
             const fh = await opts.directoryHandle.getFileHandle(filename, { create: true });
@@ -741,6 +764,8 @@ export async function exportCompleteFilesBackup(opts: {
       };
 
       if (!cancelled && !filterSet) {
+        const error = validateFileBackupIndexStructure(index);
+        if (error) throw new Error(error);
         const indexJson = JSON.stringify(index, null, 2);
         if (opts.directoryHandle) {
           const fh = await opts.directoryHandle.getFileHandle(FILE_BACKUP_MANIFEST_FILENAME, { create: true });

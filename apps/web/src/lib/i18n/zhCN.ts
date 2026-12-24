@@ -1411,6 +1411,7 @@ export const zhCN = {
   "files.backupHint": "请将所有 JSON 分卷和原始文件保存在一起。常规工作区备份仅保存文件元数据。",
   "files.exportComplete": "导出完整文件备份",
   "files.exportingProgress": "正在导出 {progress}…",
+  "files.exportFolder": "新备份文件夹：{name}",
   "files.backupExported": "已导出清单和 {count} 个原始文件",
   "files.selectManifest": "选择文件清单",
   "files.manifestLoaded": "清单已加载 — 请选择对应的二进制文件或仅恢复元数据",
