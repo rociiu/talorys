@@ -1,6 +1,0 @@
-:root { color-scheme: light dark; font: 1rem/1.55 system-ui, sans-serif; }
-main { max-width: 30rem; margin: 12vh auto; padding: 1.5rem; }
-h1 { font-size: 1.55rem; }
-strong { overflow-wrap: anywhere; }
-button { font: inherit; font-weight: 600; padding: .7rem 1rem; cursor: pointer; border-radius: .65rem; border: none; }
-button:first-of-type { color: white; background: #126354; }

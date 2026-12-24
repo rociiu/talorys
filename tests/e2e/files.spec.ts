@@ -14,7 +14,7 @@ const VERSION_ID = "22222222-2222-4222-8222-222222222222";
 const FOLDER_ID = "33333333-3333-4333-8333-333333333333";
 
 test.describe("Talorys Files & Connected Workspace", () => {
-  test("connects Files through owner consent and verifies the Worker after OAuth @mobile", async ({ page, isMobile }) => {
+  test("connects Files with a private OAuth client and retries verification without reauthorization @mobile", async ({ page, isMobile }) => {
     await login(page);
     const origin = new URL(page.url()).origin;
     const redirect = origin + "/settings/cloudflare";
@@ -48,9 +48,10 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await page.goto("/settings?tab=Integrations");
     await expect(page.getByText("npx create-talorys@latest enable files", { exact: true })).toBeVisible();
     await expect(page.getByLabel("OAuth client ID", { exact: true })).not.toBeVisible();
-    await page.getByText("Other setup options", { exact: true }).click();
+    await page.getByText("Set up without a terminal (private OAuth)", { exact: true }).click();
     await expect(page.getByText(redirect, { exact: true })).toBeVisible();
-    await page.getByLabel("OAuth client ID", { exact: true }).fill("private-client");
+    await expect(page.getByRole("link", { name: "Open Cloudflare OAuth clients" })).toHaveAttribute("href", "https://dash.cloudflare.com/?to=/:account/oauth-clients");
+    await page.getByLabel("OAuth client ID", { exact: true }).fill(" private-client ");
     const authorize = page.getByRole("button", { name: "Authorize with Cloudflare" });
     await expect(authorize).toBeDisabled();
     await page.getByRole("checkbox", { name: /I understand R2/ }).check();

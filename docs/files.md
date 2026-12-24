@@ -25,7 +25,7 @@ Files is **opt-in**. Default installations (`npx create-talorys@latest`) and def
 | R2 permission denied during first-time setup | Cleans up uncommitted state and lets you continue installation/update without Files |
 | Existing install without Files (`update`) | Interactive defaults to **Update without Files** and remembers declined choices; `update --yes` upgrades without R2 |
 | Existing install with Files (`update` or `update --no-files`) | Always preserves the existing bucket and data; never deletes or detaches R2 |
-| Enable Files in Settings | Releases with a [shared client](files-cloudflare-oauth.md) support Cloudflare consent without entering a client ID. Private client setup remains available. |
+| Enable Files in Settings | Use your own private Cloudflare OAuth client on an HTTPS installation managed by create-talorys. |
 | Enable Files later (`npx create-talorys@latest enable files`) | Opts an existing installation into R2 (works even if previously declined); requires billing confirmation or `--accept-r2-billing` |
 | Previously provisioned bucket missing remotely | **Fails closed** — never silently creates a blank replacement bucket |
 
@@ -41,16 +41,14 @@ What the installer guarantees:
 If Files is not yet enabled, select **Enable Files** on Today or open **Settings → Integrations → Files & Storage**.
 
 1. Open the [Cloudflare R2 dashboard](https://dash.cloudflare.com/?to=/:account/r2/overview) for the account hosting Talorys. Under **Storage & databases → R2 → Overview**, complete checkout if prompted.
-2. Follow the connection option shown in Settings.
+2. Choose one connection method in Settings.
    - **Installer command** — Open a terminal in the folder containing `talorys.json`, run `npx create-talorys@latest enable files` and confirm the billing prompt. No OAuth client registration is needed.
-   - **Authorize with Cloudflare** — Review the bucket, permissions and R2 charges. Select the button. Check your exact Talorys address if prompted, then approve the hosting account in Cloudflare. Stay in the same tab.
+   - **Set up without a terminal (private OAuth)** — Expand this option to register or reuse a private client in your hosting account. Follow the [browser setup steps](#private-oauth-setup) below.
 3. Talorys creates the private bucket, connects it to the agent Worker and checks storage. Choose **Open Files** once the check passes, then upload your first file. If deployment takes longer, select **Check storage** before retrying.
 
-The [shared authorization page](files-cloudflare-oauth.md) receives your installation origin only when you start this flow. The one-time code passes through the browser. Token exchange happens in your own installation. You can avoid the shared page by opening **Other setup options**.
+#### Private OAuth setup
 
-#### Manual authorization
-
-To connect without the installer or shared authorization, expand **Other setup options** in Settings.
+In Settings, select **Set up without a terminal (private OAuth)**. If you already have a matching private client, go to step 2.
 
 1. On an HTTPS installation managed by create-talorys, open **Cloudflare OAuth clients** from Settings. In the hosting account, choose **Manage Account → OAuth clients → Create client**. Register a [private client](https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/) for this site once, or reuse one with the same settings.
    - Name it **Talorys Files**. Choose **Code**, **Authorization Code** and token endpoint authentication **None** (PKCE).
@@ -63,7 +61,7 @@ The request expires after ten minutes and must finish in the same signed-in sess
 
 If authorization fails, check the account, permissions and redirect URL before starting again. If binding fails after creation, retry with the same account. Talorys checks the bucket creation timestamp and refuses to adopt an unrelated bucket. Do not delete a conflicting bucket to retry.
 
-**Other setup options.** For a standalone Worker without an installation ID, create a private R2 Standard bucket in Cloudflare, open **Workers & Pages → your agent Worker → Bindings**, add an R2 binding named `FILES` and deploy. Keep the binding in your deployment configuration. Return to Settings and select **Check storage**.
+**Standalone deployment.** For a standalone Worker without an installation ID, create a private R2 Standard bucket in Cloudflare, open **Workers & Pages → your agent Worker → Bindings**, add an R2 binding named `FILES` and deploy. Keep the binding in your deployment configuration. Return to Settings and select **Check storage**.
 
 For later updates, open **Settings → About** and copy `npx create-talorys@latest update`. Run it in the original directory containing `talorys.json`. If you moved computers, copy that directory from the original machine or restore it from your backup first. Use an installer version that supports in-app setup. It checks the active Worker version before deployment and records the connected bucket in the local manifest.
 

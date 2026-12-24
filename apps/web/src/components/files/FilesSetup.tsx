@@ -38,7 +38,6 @@ export function FilesSetup({ configured }: { configured: boolean }) {
                     <p>{t("files.notConfiguredSetupHint")}</p>
                     <CopyCode className="[&_code]:whitespace-normal [&_code]:break-words">npx create-talorys@latest enable files</CopyCode>
                     <InstallationHelp />
-                    <p className="text-xs leading-5">{t("files.standaloneSetup")}</p>
                   </>
                 }
               />
@@ -61,6 +60,7 @@ export function InstallationHelp() {
       <summary className="cursor-pointer font-medium text-accent">{t("files.setupHelp")}</summary>
       <p className="mt-2">{t("files.findFolder")}</p>
       <p className="mt-2">{t("files.tokenHelp")}</p>
+      <p className="mt-2">{t("files.standaloneSetup")}</p>
     </details>
   );
 }

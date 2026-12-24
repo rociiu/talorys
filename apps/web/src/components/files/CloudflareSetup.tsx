@@ -8,7 +8,7 @@ import { api, ApiError } from "../../lib/api";
 import { type PlainMessageKey, useI18n } from "../../lib/i18n";
 import { Button, CopyCode, Input, Spinner } from "../ui";
 
-type Target = { shared?: { origin: string } | null; account: string | null; worker: string; bucket: string; redirect: string };
+type Target = { account: string | null; worker: string; bucket: string; redirect: string };
 const settings = "/settings?tab=Integrations";
 
 function problem(error: unknown): PlainMessageKey {
@@ -35,7 +35,7 @@ export function CloudflareSetup({ fallback }: { fallback: React.ReactNode }) {
   const [accepted, setAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<PlainMessageKey>();
-  // A blocked relay or Back from the consent page can restore the loading state from BFCache.
+  // Going back from the consent page can restore the loading state from BFCache.
   useEffect(() => {
     const reset = () => setBusy(false);
     window.addEventListener("pageshow", reset);
@@ -52,27 +52,16 @@ export function CloudflareSetup({ fallback }: { fallback: React.ReactNode }) {
   );
   if (!target) return <>{fallback}</>;
 
-  async function authorize(shared = false) {
-    if (busy || (!shared && !accepted) || !target) return;
+  async function authorize() {
+    if (busy || !accepted || !target) return;
     setBusy(true);
     setError(undefined);
     try {
       const { url } = await api<{ url: string }>("/files/setup/start", {
         method: "POST",
-        body: shared ? { shared: true, accept_billing: true } : { client_id: client.trim(), ...(!target.account && { account_id: account.trim() }), accept_billing: true },
+        body: { client_id: client.trim(), ...(!target.account && { account_id: account.trim() }), accept_billing: true },
       });
       const destination = new URL(url);
-      if (shared) {
-        if (destination.protocol !== "https:" || destination.origin !== target.shared?.origin ||
-          destination.pathname !== "/" || destination.search || destination.username || destination.password) throw new Error();
-        // Override the site's same-origin referrer policy only for this navigation.
-        // The relay accepts the browser's origin, never a supplied return URL.
-        const link = document.createElement("a");
-        link.href = destination.href;
-        link.referrerPolicy = "origin";
-        link.click();
-        return;
-      }
       if (destination.origin !== "https://dash.cloudflare.com" || destination.pathname !== "/oauth2/auth") throw new Error();
       window.location.assign(destination.href);
     } catch (err) {
@@ -81,7 +70,7 @@ export function CloudflareSetup({ fallback }: { fallback: React.ReactNode }) {
     }
   }
 
-  const manual = (
+  const privateClient = (
     <div className="space-y-3">
       <p>{t("files.oauthIntro")}</p>
       <a href="https://dash.cloudflare.com/?to=/:account/oauth-clients" target="_blank" rel="noopener noreferrer"
@@ -98,38 +87,28 @@ export function CloudflareSetup({ fallback }: { fallback: React.ReactNode }) {
       <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void authorize(); }}>
         {!target.account && (
           <label className="block">{t("files.oauthAccount")}
-            <Input required autoComplete="off" value={account} pattern="[a-f0-9]{32}" onChange={(e) => setAccount(e.target.value)} />
+            <Input required autoComplete="off" value={account} pattern="[a-f0-9]{32}" onChange={(e) => setAccount(e.target.value.trim())} />
           </label>
         )}
         <label className="block">{t("files.oauthClient")}
-          <Input required autoComplete="off" maxLength={128} pattern="[a-zA-Z0-9._\-]+" value={client} onChange={(e) => setClient(e.target.value)} />
+          <Input required autoComplete="off" maxLength={128} pattern="[a-zA-Z0-9._\-]+" value={client} onChange={(e) => setClient(e.target.value.trim())} />
         </label>
         <p className="break-words text-xs leading-5">{t("files.oauthTarget", { bucket: target.bucket, worker: target.worker })}</p>
         <label className="flex items-start gap-2 text-sm leading-5">
           <input type="checkbox" required checked={accepted} onChange={(e) => setAccepted(e.target.checked)} className="mt-1 shrink-0" />
           {t("files.oauthConsent")}
         </label>
+        {error && <p role="alert" className="text-xs text-danger">{t(error)}</p>}
         <Button type="submit" size="sm" loading={busy} disabled={!accepted || !client.trim()}>{t("files.oauthAuthorize")}</Button>
       </form>
     </div>
   );
   return (
     <div className="space-y-3">
-      {target.shared ? (
-        <>
-          <p className="break-words">{t("files.oauthTarget", { bucket: target.bucket, worker: target.worker })}</p>
-          <p className="break-words text-xs leading-5">{t("files.oauthShared", { origin: target.shared.origin })}</p>
-          <p className="text-xs leading-5">{t("files.oauthBilling")}</p>
-          <Button type="button" size="sm" loading={busy} onClick={() => void authorize(true)}>
-            {t("files.oauthAuthorize")}
-          </Button>
-        </>
-      ) : fallback}
-      {error && <p role="alert" className="text-xs text-danger">{t(error)}</p>}
-      <details className="space-y-2">
+      {fallback}
+      <details className="space-y-3 rounded-lg border border-border p-3">
         <summary className="cursor-pointer font-medium text-accent">{t("files.oauthManual")}</summary>
-        {target.shared && fallback}
-        {manual}
+        {privateClient}
       </details>
     </div>
   );
