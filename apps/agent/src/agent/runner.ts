@@ -327,7 +327,7 @@ export class AgentRunner {
       userMessage = prev;
     } else {
       const requestedAttachments = input.attachments ?? [];
-      if (requestedAttachments.length > 0 && !filesEnabled) {
+      if ((requestedAttachments.length > 0 || input.projectId) && !filesEnabled) {
         throw new AppError("FORBIDDEN", "Files is disabled in Settings.", undefined, undefined, "FILES_DISABLED");
       }
       const created = s.db.transaction(() => {

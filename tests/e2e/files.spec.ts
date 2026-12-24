@@ -46,6 +46,8 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await expect(page.getByText(/Storage & databases → R2 → Overview/)).toBeVisible();
     await expect(page.getByText(/Cloudflare R2 requires its own subscription/i)).toBeVisible();
     await expect(page.getByText("npx create-talorys@latest enable files", { exact: true })).toBeVisible();
+    await page.getByText("Find your folder or fix access").click();
+    await expect(page.getByText(/Workers R2 Storage → Edit/)).toBeVisible();
     const check = page.getByRole("button", { name: "Check storage" });
     await check.click();
     await expect(page.getByRole("status").filter({ hasText: /No bucket connected yet/ })).toBeVisible();
@@ -92,11 +94,60 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await page.route("**/api/folders*", (route) => route.fulfill({ status: 200, json: { folders: [] } }));
     await page.route(/\/api\/files(\?.*)?$/, (route) => route.fulfill({ status: 200, json: { files: [], next_cursor: null } }));
 
-    await check.click();
-    await expect(page.getByRole("status").filter({ hasText: /Storage reachable/ })).toBeVisible();
+    if (test.info().project.name === "desktop") {
+      await check.click();
+    } else {
+      // Returning from the Cloudflare dashboard also discovers a newly bound bucket.
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    }
+    await expect(page.getByRole("status").filter({ hasText: /Storage reachable/ })).toBeVisible({ timeout: 20_000 });
     await page.getByRole("link", { name: "Open Files" }).click();
     await expect(page).toHaveURL(/\/files$/);
     await expect(page.getByText("Files storage is not enabled")).toHaveCount(0);
+  });
+
+  test("a selected document stays out of the next conversation", async ({ page }) => {
+    await page.route("**/api/files/capability", (route) => route.fulfill({ json: { configured: true, enabled: true } }));
+    await page.route(/\/api\/files\?/, (route) => route.fulfill({ json: { files: [{
+      id: FILE_ID, current_version_id: VERSION_ID, name: "private.txt", size_bytes: 20,
+      detected_mime: "text/plain", mime_type: "text/plain", state: "active", processing_status: "ready",
+    }] } }));
+    await login(page);
+    await page.goto("/chat");
+    const composer = page.getByRole("textbox", { name: "Message", exact: true });
+    await composer.fill("first conversation");
+    await composer.press("Enter");
+    await expect(page).toHaveURL(/\/chat\/[0-9a-f-]{36}$/);
+    await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+    await page.getByRole("button", { name: "Attach file" }).click();
+    await page.getByText("private.txt", { exact: true }).click();
+    await page.getByRole("button", { name: "Attach selected" }).click();
+    await expect(page.getByText("private.txt", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "New conversation" }).click();
+    await expect(page.getByRole("heading", { name: "New conversation" })).toBeVisible();
+    await expect(page.getByText("private.txt", { exact: true })).toHaveCount(0);
+    const next = page.waitForRequest("**/api/chat");
+    await composer.fill("unrelated message");
+    await composer.press("Enter");
+    expect((await next).postDataJSON()).not.toHaveProperty("attachments");
+  });
+
+  test("paused uploads hide the empty library action and keep storage settings accessible @mobile", async ({ page }) => {
+    await page.route("**/api/files/capability", (route) => route.fulfill({ json: { configured: true, enabled: false } }));
+    await login(page);
+    await page.goto("/files");
+    await expect(page.getByText("No files yet")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upload", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Upload your first file" })).toHaveCount(0);
+    await page.getByRole("link", { name: "Files & Storage (R2)" }).click();
+    await expect(page.getByText("Advanced storage limits")).toBeVisible();
+    await page.getByText("Advanced storage limits").click();
+    await expect(page.getByLabel(/Managed storage \(GB\)/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.goto(`/chat?project=${FOLDER_ID}`);
+    await expect(page.getByRole("link", { name: /Enable processing in Settings/ })).toHaveAttribute("href", "/settings?tab=Integrations");
+    await page.getByRole("textbox", { name: "Message", exact: true }).fill("use project files");
+    await expect(page.getByRole("button", { name: "Send message" })).toBeDisabled();
   });
 
   test("renders full Files library, folder navigation, safe preview, details drawer, and Settings usage when configured", async ({ page }) => {
@@ -352,10 +403,48 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await expect(page.getByRole("button", { name: "Check storage" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Export Files backup" })).toBeVisible();
 
+    await expect(page.getByText(/Last successful access/)).toBeVisible();
+    const limits = page.locator("details").filter({ hasText: "Advanced storage limits" });
+    await limits.locator("summary").click();
+    const storage = limits.getByLabel(/Managed storage/);
+    const ops = limits.getByLabel(/Class A operations/);
+    await storage.fill("4.5");
+    await ops.fill("250");
+    await limits.getByRole("button", { name: "Save" }).click();
+    await expect(ops).toBeFocused();
+    await ops.fill("5000");
+    await limits.getByLabel(/Class B operations/).fill("2000");
+    await limits.getByLabel(/Extractions per day/).fill("0");
+    const save = limits.getByRole("button", { name: "Save" });
+    await save.click();
+    await expect(save).toBeDisabled();
+    await expect(limits.getByRole("button", { name: "Restore defaults" })).toBeEnabled();
+    await page.reload();
+    await limits.locator("summary").click();
+    await expect(storage).toHaveValue("4.5");
+    await expect(ops).toHaveValue("5000");
+    await expect(limits.getByLabel(/Class B operations/)).toHaveValue("2000");
+    await expect(limits.getByLabel(/Extractions per day/)).toHaveValue("0");
+    await limits.getByRole("button", { name: "Restore defaults" }).click();
+    await save.click();
+    await expect(storage).toHaveValue("8");
+    await expect(save).toBeDisabled();
+
     const allowUploads = page.getByRole("switch", { name: "Allow new uploads & processing" });
     await expect(allowUploads).toBeChecked();
     await allowUploads.click();
     await expect(allowUploads).not.toBeChecked();
+    const choose = page.getByRole("button", { name: "Choose files manifest" });
+    const importChooser = page.waitForEvent("filechooser");
+    await choose.click();
+    await (await importChooser).setFiles({ name: "full.json", mimeType: "application/json", buffer: Buffer.from('{"metadata_only":false}') });
+    await expect(page.getByRole("button", { name: "Restore metadata only" })).toBeDisabled();
+    await expect(page.getByText(/Enable uploads above/)).toBeVisible();
+    const metadataChooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "full.json" }).click();
+    await (await metadataChooser).setFiles({ name: "metadata.json", mimeType: "application/json", buffer: Buffer.from('{"metadata_only":true}') });
+    await expect(page.getByRole("button", { name: "Restore metadata only" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Restore with binary files" })).toBeDisabled();
     await allowUploads.click();
     await expect(allowUploads).toBeChecked();
     const autoExtract = page.getByRole("switch", { name: "Automatically extract text from new uploads" });

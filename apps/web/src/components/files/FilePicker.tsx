@@ -42,6 +42,7 @@ export function FilePicker({
   const { t, locale } = useI18n();
   const cap = useFileCapability();
   const { enqueue } = useFileUploads();
+  const selectionGeneration = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [folderId, setFolderId] = useState<string | null>(null);
@@ -111,9 +112,11 @@ export function FilePicker({
   function handleUploadFiles(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     const picked = [...fileList];
+    const generation = selectionGeneration.current;
     enqueue(picked, {
       folderId,
       onComplete: (res) => {
+        if (generation !== selectionGeneration.current) return;
         setSelected((prev) => {
           if (prev.size >= remainingSlots || !res.file.current_version_id) return prev;
           const next = new Map(prev);
@@ -133,17 +136,15 @@ export function FilePicker({
   }
 
   function closeAndReset() {
+    selectionGeneration.current++;
     setSelected(new Map());
     setQ("");
     onClose();
   }
 
   function confirm() {
-    const items = [...selected.values()];
-    setSelected(new Map());
-    setQ("");
-    onConfirm(items);
-    onClose();
+    onConfirm([...selected.values()]);
+    closeAndReset();
   }
 
   return (

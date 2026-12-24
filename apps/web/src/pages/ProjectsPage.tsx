@@ -191,7 +191,7 @@ function ProjectDetail({ id }: { id: string }) {
               {t("files.projectFilesHeading", { count: (projectFiles.data ?? []).filter((f) => !f.unavailable).length })}
             </h2>
             <div className="flex items-center gap-2">
-              {(projectFiles.data ?? []).some((f) => !f.unavailable) && (
+              {(projectFiles.data ?? []).some((f) => !f.unavailable) && (fileCap.data.enabled ? (
                 <Link
                   to={`/chat?project=${encodeURIComponent(id)}`}
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-medium text-fg hover:bg-subtle"
@@ -199,7 +199,11 @@ function ProjectDetail({ id }: { id: string }) {
                   <MessageSquare className="h-3.5 w-3.5 text-accent" />
                   {t("files.askAboutProjectFiles")}
                 </Link>
-              )}
+              ) : (
+                <Link to="/settings?tab=Integrations" className="text-xs font-medium text-accent hover:underline">
+                  {t("files.chatDisabled")}
+                </Link>
+              ))}
               <Button size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
                 <Paperclip className="h-3.5 w-3.5" />
                 {t("files.attachFile")}

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Download, ExternalLink, RefreshCw, ShieldCheck, Square, Upload } from "lucide-react";
 import type { Settings } from "@talorys/shared";
@@ -12,13 +12,13 @@ import {
   importCompleteFilesBackup,
   pickExportDirectory,
   supportsDirectoryExport,
-  triggerBlobDownload,
   type CompleteFilesBackupResult,
   type CompleteFilesRestoreResult,
   type DirectoryHandleLike,
 } from "../../lib/file-transfer";
 import { errorMessage, useToast } from "../../hooks/toast";
 import { useI18n } from "../../lib/i18n";
+import { StorageLimits } from "./StorageLimits";
 import { FilesSetup } from "./FilesSetup";
 import { Badge, Button, Card, CopyCode, ErrorNotice, Spinner, Switch } from "../ui";
 
@@ -30,7 +30,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
   const { t, locale } = useI18n();
   const toast = useToast();
   const qc = useQueryClient();
-  const cap = useFileCapability();
+  const cap = useFileCapability(true);
   const usage = useFileUsage(!!cap.data?.configured);
   const jobs = useFileJobs(!!cap.data?.configured);
 
@@ -64,6 +64,14 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
     ]),
   });
 
+  const wasConfigured = useRef(cap.data?.configured);
+  const checkStorage = runHealthCheck.mutate;
+  useEffect(() => {
+    const justConnected = wasConfigured.current === false && cap.data?.configured;
+    wasConfigured.current = cap.data?.configured;
+    if (justConnected && !runHealthCheck.isPending) checkStorage();
+  }, [cap.data?.configured, checkStorage, runHealthCheck.isPending]);
+
   const runReconcile = useApiMutation(
     (enqueueOrphans: boolean) =>
       api<{ reconcile: { scannedObjects: number; orphanObjects: number; missingVersions: number } }>("/files/reconcile", {
@@ -89,9 +97,9 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
     },
   );
 
-  async function runExport(opts: { onlyVersionIds?: string[]; reuseDirectory?: boolean } = {}) {
+  async function runExport(opts: { onlyVersionIds?: string[]; reuseDirectory?: boolean; metadataOnly?: boolean } = {}) {
     let dirHandle: DirectoryHandleLike | null = opts.reuseDirectory ? exportDirRef.current : null;
-    if (!dirHandle && supportsDirectoryExport()) {
+    if (!opts.metadataOnly && !dirHandle && supportsDirectoryExport()) {
       try {
         dirHandle = await pickExportDirectory();
         if (!dirHandle) return; // Owner dismissed directory picker.
@@ -109,6 +117,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
     try {
       const result = await exportCompleteFilesBackup({
         directoryHandle: dirHandle,
+        metadataOnly: opts.metadataOnly,
         onlyVersionIds: opts.onlyVersionIds,
         signal: controller.signal,
         onProgress: (done, total) => setExportProgress(`${done} / ${total}`),
@@ -128,7 +137,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
           "error",
         );
       } else {
-        toast(t("files.backupExported", { count: result.exportedCount }));
+        toast(opts.metadataOnly ? t("files.metadataExported") : t("files.backupExported", { count: result.exportedCount }));
       }
     } catch (error) {
       toast(errorMessage(error, t("common.somethingWentWrong")), "error");
@@ -141,12 +150,6 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
 
   function cancelExport() {
     exportAbortRef.current?.abort();
-  }
-
-  function downloadMetadataManifestOnly() {
-    if (!exportResult) return;
-    const blob = new Blob([JSON.stringify(exportResult.manifest, null, 2)], { type: "application/json" });
-    triggerBlobDownload(blob, "talorys-files-manifest.json");
   }
 
   async function onSelectManifest(fileList: FileList | null) {
@@ -171,13 +174,17 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
     }
   }
 
+  const metadataOnly = (stagedManifest as { metadata_only?: boolean } | null)?.metadata_only === true;
+  const filesEnabled = settings?.files.enabled ?? cap.data?.enabled ?? true;
+  const canImport = filesEnabled || metadataOnly;
+
   async function onRunImport(selectedFiles: File[]) {
-    if (!stagedManifest) return;
+    if (!stagedManifest || !canImport) return;
     setImporting(true);
     try {
       const extraParts = selectedFiles.filter((f) => f.name.endsWith(".json"));
       const mergedParts = [...stagedPartFiles, ...extraParts];
-      const res = await importCompleteFilesBackup(stagedManifest, selectedFiles, undefined, undefined, {
+      const res = await importCompleteFilesBackup(stagedManifest, metadataOnly ? [] : selectedFiles, undefined, undefined, {
         partFiles: mergedParts,
       });
       setImportResult(res);
@@ -229,9 +236,9 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
   if (cap.error && !cap.data) return <ErrorNotice error={cap.error} onRetry={() => void cap.refetch()} />;
 
   const configured = !!cap.data?.configured;
-  const filesEnabled = settings?.files.enabled ?? cap.data?.enabled ?? true;
   const health = runHealthCheck.data;
   const needsSetup = !configured || cap.data?.degraded || runHealthCheck.isError || health?.ok === false;
+  const lastOk = cap.data?.last_storage_ok_at;
   const u = usage.data;
   const storagePct = u ? Math.min(100, Math.round((u.storage.total_managed_bytes / Math.max(1, u.storage.limit_bytes)) * 100)) : 0;
 
@@ -241,6 +248,14 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
       <Card>
         <div className="divide-y divide-border">
           <div className="space-y-3 px-5 py-4">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+              <Badge tone={needsSetup ? "warning" : "success"}>
+                {t(!configured ? "files.disconnected" : needsSetup ? "files.degradedBadge" : "files.connected")}
+              </Badge>
+              {configured && lastOk && (
+                <time dateTime={lastOk}>{t("files.lastOk", { time: new Date(lastOk).toLocaleString(locale) })}</time>
+              )}
+            </div>
             {needsSetup && <FilesSetup configured={configured} />}
             <div className="flex flex-wrap items-center gap-3">
               <Button size="sm" variant={needsSetup ? "primary" : "outline"} loading={runHealthCheck.isPending} onClick={() => runHealthCheck.mutate()}>
@@ -266,7 +281,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
               <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">
                   <p className="text-sm font-medium">{t("files.enableUploads")}</p>
-                  <p className="mt-0.5 text-xs leading-5 text-fg-subtle">{t("files.enableUploadsHint")}</p>
+                  <p className="mt-0.5 text-xs leading-5 text-fg-subtle">{t("files.enableUploadsHint")} {t("files.chatHint")}</p>
                 </div>
                 <div className="flex justify-end">
                   <Switch
@@ -345,7 +360,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                     <div>
                       <dt className="text-fg-subtle">{t("files.todayOps")}</dt>
                       <dd className="font-medium tabular-nums">
-                        A: {u.today.class_a_ops} · B: {u.today.class_b_ops}
+                        A: {u.today.class_a_ops} / {u.today.class_a_ops_limit} · B: {u.today.class_b_ops} / {u.today.class_b_ops_limit}
                       </dd>
                     </div>
                     <div>
@@ -374,6 +389,11 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                   </div>
                   {!needsSetup && <p className="text-xs leading-5 text-fg-subtle">{t("files.r2BillingDisclosure")}</p>}
                 </div>
+              )}
+
+              {settings && (
+                <StorageLimits settings={settings.files} pending={updateFiles.isPending}
+                  onSave={(limits, saved) => updateFiles.mutate(limits, { onSuccess: saved })} />
               )}
 
               {/* Complete Files Backup & Restore (bounded-memory streaming + CLI alternative) */}
@@ -417,15 +437,16 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                       <Button
                         size="sm"
                         loading={importing}
-                        disabled={!filesEnabled}
+                        disabled={!filesEnabled || metadataOnly}
                         title={!filesEnabled ? t("files.uploadsDisabledBanner") : undefined}
                         onClick={() => objectsInputRef.current?.click()}
                       >
                         {t("files.restoreBinaries")}
                       </Button>
-                      <Button size="sm" variant="ghost" loading={importing} onClick={() => void onRunImport([])}>
+                      <Button size="sm" variant="ghost" disabled={!canImport} loading={importing} onClick={() => void onRunImport([])}>
                         {t("files.restoreMetadataOnly")}
                       </Button>
+                      {!canImport && <p className="text-xs text-fg-muted">{t("files.restoreDisabled")}</p>}
                     </>
                   )}
                 </div>
@@ -440,13 +461,17 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                         maxCount: exportResult.exceedsBrowserLimit.maxFiles,
                       })}
                     </p>
-                    <CopyCode>npx create-talorys@latest backup-files --out ./talorys-files-backup</CopyCode>
+                    <CopyCode className="[&_code]:whitespace-normal [&_code]:break-words">npx create-talorys@latest backup-files --out ./talorys-files-backup</CopyCode>
                     <div>
-                      <Button size="sm" variant="outline" onClick={downloadMetadataManifestOnly}>
+                      <Button size="sm" variant="outline" loading={exporting} onClick={() => void runExport({ metadataOnly: true })}>
                         {t("files.downloadManifestOnly")}
                       </Button>
                     </div>
                   </div>
+                )}
+
+                {exportResult?.manifest?.metadata_only && exportResult.status === "complete" && (
+                  <p role="status" className="text-xs leading-5 text-fg-muted">{t("files.metadataExported")}</p>
                 )}
 
                 {exportResult && exportResult.failedVersions.length > 0 && (
@@ -473,7 +498,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium uppercase">{importResult.status}</span>
                       {(importResult.failedParts?.length || importResult.missingPartFiles?.length) ? (
-                        <Button size="sm" variant="outline" loading={importing} onClick={() => objectsInputRef.current?.click()}>
+                        <Button size="sm" variant="outline" loading={importing} disabled={!canImport} onClick={() => objectsInputRef.current?.click()}>
                           {t("common.retry")}
                         </Button>
                       ) : null}
@@ -496,7 +521,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                 )}
 
                 <p className="text-xs leading-5 text-fg-subtle">{t("files.backupCliHint")}</p>
-                <CopyCode>npx create-talorys@latest backup-files --out ./talorys-files-backup</CopyCode>
+                <CopyCode className="[&_code]:whitespace-normal [&_code]:break-words">npx create-talorys@latest backup-files --out ./talorys-files-backup</CopyCode>
               </div>
 
               {/* Failed / pending jobs diagnostics */}

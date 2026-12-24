@@ -397,7 +397,7 @@ export interface CompleteFilesBackupResult {
   status: BackupCompletionStatus;
   issues: BackupIssueCode[];
   counters: FilesBackupCounters;
-  manifest: FileBackupManifest | FileBackupManifestIndex;
+  manifest: FileBackupManifest | FileBackupManifestIndex | null;
   index?: FileBackupManifestIndex;
   totalVersions: number;
   exportedCount: number;
@@ -468,10 +468,13 @@ export async function exportCompleteFilesBackup(opts: {
   onProgress?: (done: number, total: number, currentVersionId?: string) => void;
   onDownloadBlob?: (blob: Blob, filename: string) => void;
   signal?: AbortSignal;
+  metadataOnly?: boolean;
   maxFallbackBytes?: number;
   maxFallbackFiles?: number;
   partMaxBytes?: number;
 } = {}): Promise<CompleteFilesBackupResult> {
+  const metadataOnly = opts.metadataOnly === true;
+  const sessionOptions = metadataOnly ? { pin: false, metadata_only: true } : { pin: true };
   const filterSet = opts.onlyVersionIds ? new Set(opts.onlyVersionIds) : null;
   const downloadBlob = opts.onDownloadBlob ?? triggerBlobDownload;
   const maxFallbackBytes = opts.maxFallbackBytes ?? FILE_LIMITS.browserFallbackExportMaxBytes;
@@ -583,7 +586,7 @@ export async function exportCompleteFilesBackup(opts: {
   try {
     const startRes = await api<{ session: FileBackupExportSessionInfo }>("/files/backup/export/sessions", {
       method: "POST",
-      body: { pin: true, ...(opts.partMaxBytes ? { part_max_bytes: opts.partMaxBytes } : {}) },
+      body: { ...sessionOptions, ...(opts.partMaxBytes ? { part_max_bytes: opts.partMaxBytes } : {}) },
       signal: opts.signal,
     });
     sessionInfo = startRes.session;
@@ -594,7 +597,7 @@ export async function exportCompleteFilesBackup(opts: {
     if (err instanceof ApiError && err.status === 404) {
       legacyManifest = await api<FileBackupManifest>("/files/backup/export", {
         method: "POST",
-        body: { pin: true },
+        body: sessionOptions,
         signal: opts.signal,
       });
       pinId = legacyManifest.pin_id;
@@ -606,27 +609,15 @@ export async function exportCompleteFilesBackup(opts: {
   }
 
   try {
+    if (metadataOnly && !(sessionInfo ?? legacyManifest)?.metadata_only) {
+      throw new Error(i18nNow().t("settings.invalidJsonFile"));
+    }
     if (sessionInfo) {
       // Check browser fallback limits BEFORE streaming metadata/binaries when no directory handle is present.
-      if (!opts.directoryHandle) {
+      if (!opts.directoryHandle && !metadataOnly) {
         const totalBytes = sessionInfo.totals.total_binary_bytes;
         const fileCount = sessionInfo.totals.ready_versions;
         if (totalBytes > maxFallbackBytes || fileCount > maxFallbackFiles) {
-          const placeholderIndex: FileBackupManifestIndex = {
-            format: FILE_BACKUP_FORMAT,
-            version: FILE_BACKUP_MULTIPART_VERSION,
-            multipart: true,
-            snapshot_id: sessionInfo.snapshot_id,
-            ...(sessionInfo.pin_id ? { pin_id: sessionInfo.pin_id } : {}),
-            exported_at: sessionInfo.exported_at,
-            app_version: sessionInfo.app_version,
-            metadata_only: sessionInfo.metadata_only,
-            part_max_bytes: sessionInfo.part_max_bytes,
-            total_parts: 1,
-            totals: sessionInfo.totals,
-            parts: [],
-            manifest_sha256: "",
-          };
           const counters: FilesBackupCounters = {
             metadataPartsExported: 0,
             metadataPartsTotal: 1,
@@ -647,8 +638,7 @@ export async function exportCompleteFilesBackup(opts: {
             status: evaluation.status,
             issues: evaluation.issues,
             counters,
-            manifest: placeholderIndex,
-            index: placeholderIndex,
+            manifest: null,
             totalVersions: fileCount,
             exportedCount: 0,
             unverifiedVersions: [],
@@ -718,7 +708,7 @@ export async function exportCompleteFilesBackup(opts: {
           records_sha256: recordsSha,
           counts: part.counts,
         });
-        for (const v of part.records.versions) {
+        for (const v of metadataOnly ? [] : part.records.versions) {
           if (v.state !== "ready") {
             knownMissingSource.push(v.id);
           } else if (!filterSet || filterSet.has(v.id)) {
@@ -813,8 +803,8 @@ export async function exportCompleteFilesBackup(opts: {
     // Legacy v1 single-manifest export fallback.
     const manifest = legacyManifest!;
     metadataPartsTotal = 1;
-    const readyVersions = manifest.versions.filter((v) => v.state === "ready" && (!filterSet || filterSet.has(v.id)));
-    for (const v of manifest.versions) {
+    const readyVersions = metadataOnly ? [] : manifest.versions.filter((v) => v.state === "ready" && (!filterSet || filterSet.has(v.id)));
+    for (const v of metadataOnly ? [] : manifest.versions) {
       if (v.state !== "ready") knownMissingSource.push(v.id);
     }
 

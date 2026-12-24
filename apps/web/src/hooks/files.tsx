@@ -49,11 +49,14 @@ export const fileKeys = {
   entityFiles: (entityType: Exclude<FileEntityType, "message">, entityId: string) => ["files", "entity", entityType, entityId] as const,
 };
 
-export function useFileCapability() {
+export function useFileCapability(watchSetup = false) {
   return useQuery({
     queryKey: fileKeys.capability,
     queryFn: ({ signal }) => api<FileCapability>("/files/capability", { signal }),
     staleTime: 60_000,
+    // Poll the binding only while setup is visible. Capability reads never access R2.
+    refetchInterval: (query) => watchSetup && query.state.data?.configured === false ? 15_000 : false,
+    refetchOnWindowFocus: (query) => watchSetup && query.state.data?.configured === false ? "always" : true,
     retry: false,
   });
 }

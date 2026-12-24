@@ -41,7 +41,15 @@ If Files is not yet enabled, select **Enable Files** on Today or open **Settings
 
 1. Open the [Cloudflare R2 dashboard](https://dash.cloudflare.com/?to=/:account/r2/overview) for the account hosting Talorys. Under **Storage & databases → R2 → Overview**, complete checkout if prompted.
 2. From the directory containing `talorys.json`, run `npx create-talorys@latest enable files` and confirm the billing prompt (or pass `--yes --accept-r2-billing` unattended). For a standalone Worker, use the binding instructions below instead.
-3. Return to Settings and select **Check storage**. Talorys refreshes the connection without a page reload. Select **Open Files** after the check succeeds.
+3. Return to Settings. While the setup guide is visible, Talorys checks for the binding every 15 seconds and on returning to the tab. When it detects a newly connected bucket, it checks reachability once. You can also select **Check storage**. Select **Open Files** after the check succeeds.
+
+For later updates, open **Settings → About** and copy `npx create-talorys@latest update`. Run it in the original directory containing `talorys.json`. If you moved computers, copy that directory from the original machine or restore it from your backup first. The installer checks the Files configuration before deploying and preserves a provisioned bucket.
+
+### Adjust storage limits
+
+From **Files**, select **Files & Storage (R2)**, then expand **Advanced storage limits**. Edit the storage cap in decimal GB, daily Class A and B operation limits, or daily extraction count. Select **Save** to apply the changes. **Restore defaults** fills in the original limits for review before saving. It leaves upload and automatic extraction preferences unchanged.
+
+The daily counters use UTC. Talorys reserves 250 Class A operations for cleanup. The form requires at least 252 so a fresh daily budget can accommodate an upload. Setting extractions to zero pauses new extraction jobs. Lower limits can block new work without deleting existing files.
 
 ### API token permissions (if not using browser OAuth)
 
@@ -229,7 +237,7 @@ Maximum-size libraries (up to 10,000 files, 20,000 versions, and 2,000-character
 ### Bounded-memory export & restore procedures
 
 - **Streaming directory export (modern desktop browsers)**: Uses the progressive File System Access API (`showDirectoryPicker`) to stream multipart manifest files and **one binary at a time** directly to disk with incremental SHA-256 verification and `O(1)` browser memory, supporting cancellation and partial retries. In Settings, multi-select `talorys-files-manifest.json` + `talorys-files-manifest-part-*.json` (or legacy v1 `manifest.json`) and then choose `<version_id>.bin` files to restore; failed or missing parts can be retried without restarting.
-- **Conservative browser fallback**: In browsers without File System Access API support, sequential individual downloads are capped at **256 MiB total / 50 files** (releasing each temporary Blob before fetching the next). Libraries exceeding that cap are guided to the streaming CLI below.
+- **Conservative browser fallback**: In browsers without File System Access API support, sequential individual downloads are capped at **256 MiB total / 50 files** (releasing each temporary Blob before fetching the next). For larger libraries use the streaming CLI below for a complete backup. **Download metadata manifest only** starts a separate export without the originals. Allow multiple downloads and keep the index and every numbered JSON part together. To restore, select all the JSON files together and choose **Restore metadata only**. A metadata-only export can be imported while uploads are off. For a full backup, enable uploads before starting either restore action.
 - **Streaming CLI (recommended for large libraries up to 10,000 files / 20,000 versions / 8 GB+)**:
   ```bash
   npx create-talorys@latest backup-files --url https://<your-site>.pages.dev --out ./talorys-files-backup

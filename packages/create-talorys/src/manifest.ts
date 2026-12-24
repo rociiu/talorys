@@ -57,6 +57,23 @@ export function readManifest(dir: string): Manifest | null {
       throw new CliError(`${path} is missing "${key}".`, "Restore the file, or move it away to start a fresh installation.");
     }
   }
+  // Older manifests omit Files. Reject inconsistent state before an update can
+  // drop a binding or treat an unrelated bucket as an interrupted creation.
+  const files = data.files;
+  if (
+    (data.files_declined !== undefined && typeof data.files_declined !== "boolean") ||
+    (files !== undefined && (
+      files?.enabled !== true || data.files_declined === true ||
+      typeof files.bucket_name !== "string" || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(files.bucket_name) ||
+      typeof files.provisioned !== "boolean" ||
+      (files.creation_started !== undefined && typeof files.creation_started !== "boolean") ||
+      files.provisioned === Boolean(files.creation_started) ||
+      (files.acknowledged_at !== undefined &&
+        (typeof files.acknowledged_at !== "string" || !Number.isFinite(Date.parse(files.acknowledged_at))))
+    ))
+  ) {
+    throw new CliError(`${path} has invalid Files settings.`, "Restore talorys.json from this installation before retrying.");
+  }
   return {
     ...data,
     agent_name: typeof data.agent_name === "string" && data.agent_name.trim() ? data.agent_name : "Talorys",

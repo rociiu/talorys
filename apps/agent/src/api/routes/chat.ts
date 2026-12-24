@@ -97,7 +97,7 @@ chatRoutes.post("/chat", async (c) => {
     throw new AppError("CONFLICT", "A response is already being generated in this conversation.");
   }
   // Validate attachments and project scope before starting the SSE stream so invalid requests fail with clean HTTP errors.
-  if (!input.retry && input.attachments?.length) {
+  if (!input.retry && (input.attachments?.length || input.project_id)) {
     const cap = agent.services.files.capability();
     if (!cap.configured) {
       throw new AppError("NOT_CONFIGURED", "Files storage is not configured.", undefined, undefined, "FILES_NOT_CONFIGURED");
@@ -105,7 +105,7 @@ chatRoutes.post("/chat", async (c) => {
     if (!cap.enabled) {
       throw new AppError("FORBIDDEN", "Files is disabled in Settings.", undefined, undefined, "FILES_DISABLED");
     }
-    for (const att of input.attachments) {
+    for (const att of input.attachments ?? []) {
       agent.services.files.links.validateAttachable(att.file_id, att.version_id);
     }
   }

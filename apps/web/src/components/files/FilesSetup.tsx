@@ -13,6 +13,7 @@ export function FilesSetup({ configured }: { configured: boolean }) {
       </h3>
       <ol className="list-decimal space-y-3 pl-5 text-sm leading-6 text-fg-muted marker:font-medium marker:text-fg">
         <li className="space-y-1 pl-1">
+          <p className="font-medium text-fg">{t("files.activateStep")}</p>
           <p>{t("files.activateR2")}</p>
           <a
             href={R2_DASHBOARD_URL}
@@ -29,14 +30,30 @@ export function FilesSetup({ configured }: { configured: boolean }) {
             <p>{t("files.checkBucket")}</p>
           ) : (
             <>
+              <p className="font-medium text-fg">{t("files.connectStep")}</p>
               <p>{t("files.notConfiguredSetupHint")}</p>
               <CopyCode className="[&_code]:whitespace-normal [&_code]:break-words">npx create-talorys@latest enable files</CopyCode>
+              <InstallationHelp />
               <p className="text-xs leading-5">{t("files.standaloneSetup")}</p>
             </>
           )}
         </li>
-        <li className="pl-1">{t("files.verifySetup")}</li>
+        <li className="pl-1">
+          <p className="font-medium text-fg">{t("files.verifyStep")}</p>
+          {t("files.verifySetup")}
+        </li>
       </ol>
     </div>
+  );
+}
+
+export function InstallationHelp() {
+  const { t } = useI18n();
+  return (
+    <details className="text-xs leading-5 text-fg-muted">
+      <summary className="cursor-pointer font-medium text-accent">{t("files.setupHelp")}</summary>
+      <p className="mt-2">{t("files.findFolder")}</p>
+      <p className="mt-2">{t("files.tokenHelp")}</p>
+    </details>
   );
 }

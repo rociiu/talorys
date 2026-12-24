@@ -515,6 +515,12 @@ describe("P1: Durable conversation document privacy, Files-disabled matrix, and 
     });
     expect(chatRes.status).toBe(403);
     expect(((await chatRes.json()) as { error: { reason?: string } }).error.reason).toBe("FILES_DISABLED");
+    const projectChat = await c.call("/api/chat", {
+      method: "POST",
+      body: { message: "Use project files", project_id: crypto.randomUUID() },
+    });
+    expect(projectChat.status).toBe(403);
+    expect(await projectChat.json()).toMatchObject({ error: { reason: "FILES_DISABLED" } });
     await inAgent((a) => {
       expect(fileTools(a.services.files)).toEqual([]);
     });

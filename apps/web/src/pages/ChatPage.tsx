@@ -1,6 +1,6 @@
 import { ConversationList } from "../components/ConversationList";
 import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { FILE_LIMITS, getZonedParts, type ChatMessage, type Conversation, type DocumentCitation, type MessageFileAttachment, type ToolActivity } from "@talorys/shared";
 import {
@@ -83,6 +83,15 @@ export function ChatPage() {
   const [scrolledUp, setScrolledUp] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<PickedFileRef[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // New chat can navigate from /chat to /chat. Each such entry gets a fresh draft.
+  const location = useLocation();
+  const draftKey = conversationId ?? location.key;
+  const activeDraft = useRef(draftKey);
+  useLayoutEffect(() => {
+    activeDraft.current = draftKey;
+    setSelectedFiles([]);
+    setPickerOpen(false);
+  }, [draftKey]);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -92,6 +101,7 @@ export function ChatPage() {
   const restoreDraft = useRef<(text: string, files?: PickedFileRef[]) => void>(() => {});
   const [announcement, setAnnouncement] = useState("");
   const projectScopeId = searchParams.get("project") || undefined;
+  const projectBlocked = !!projectScopeId && !!fileCap.data && (!fileCap.data.configured || !fileCap.data.enabled);
   const scopedProjectName = projectsQuery.data?.find((p) => p.id === projectScopeId)?.name;
   const projectFilesQuery = useEntityFiles(
     "project",
@@ -129,11 +139,6 @@ export function ChatPage() {
     if (streamingHere) return;
     const attached = opts.retry ? [] : (opts.files ?? selectedFiles);
     if (!opts.retry && attached.length > 0) setSelectedFiles([]);
-    if (searchParams.has("prompt")) {
-      const next = new URLSearchParams(searchParams);
-      next.delete("prompt");
-      setSearchParams(next, { replace: true });
-    }
     const controller = new AbortController();
     abortRef.current = controller;
     stickToBottom.current = true;
@@ -189,7 +194,11 @@ export function ChatPage() {
               saved = true;
               if (!convId) {
                 convId = event.conversation_id;
-                navigate(`/chat/${convId}`, { replace: true });
+                if (activeDraft.current === draftKey) navigate(`/chat/${convId}`, { replace: true });
+              } else if (activeDraft.current === draftKey && searchParams.has("prompt")) {
+                const next = new URLSearchParams(searchParams);
+                next.delete("prompt");
+                setSearchParams(next, { replace: true });
               }
               update((s) => s && { ...s, conversationId: event.conversation_id, userMessageId: event.user_message_id, assistantId: event.assistant_message_id, canRetry: true });
               break;
@@ -229,7 +238,7 @@ export function ChatPage() {
       if (!sawDone) throw new Error(streamError ?? t("chat.connectionLost"));
     } catch (error) {
       // The server never got this message: hand it back (including selected files) instead of losing composer state.
-      if (!saved) {
+      if (!saved && isLatest() && activeDraft.current === draftKey) {
         restoreDraft.current(text, attached);
         if (attached.length > 0) setSelectedFiles(attached);
       }
@@ -269,6 +278,12 @@ export function ChatPage() {
   const showEmpty = !conversationId && !streamHere;
   const initialPrompt = searchParams.get("prompt") ?? "";
 
+  function clearProjectScope() {
+    const next = new URLSearchParams(searchParams);
+    next.delete("project");
+    setSearchParams(next, { replace: true });
+  }
+
   function scrollToBottom() {
     const el = scrollRef.current;
     if (!el) return;
@@ -303,7 +318,7 @@ export function ChatPage() {
             className="scrollbar-thin min-h-0 flex-1 overflow-y-auto"
           >
             {showEmpty ? (
-              <EmptyChat name={settings.data?.agentName ?? "Talorys"} onPick={(s) => void send(s)} />
+              projectBlocked ? null : <EmptyChat name={settings.data?.agentName ?? "Talorys"} onPick={(s) => void send(s)} />
             ) : conversation.isLoading && !streamHere ? (
               <div className="flex justify-center py-16">
                 <Spinner />
@@ -365,6 +380,14 @@ export function ChatPage() {
           )}
         </div>
 
+        {projectBlocked && (
+          <div className="mx-auto flex items-center gap-2 px-4 py-2 text-sm">
+            <Link to="/settings?tab=Integrations" className="font-medium text-accent hover:underline">
+              {t("files.chatDisabled")}
+            </Link>
+            <Button size="icon" variant="ghost" aria-label={t("common.close")} onClick={clearProjectScope}><X className="h-4 w-4" /></Button>
+          </div>
+        )}
         <Composer
           initialValue={initialPrompt}
           streaming={streamingHere || remoteStreaming}
@@ -377,20 +400,18 @@ export function ChatPage() {
           onOpenPicker={() => setPickerOpen(true)}
           onRemoveFile={(fileId) => setSelectedFiles((prev) => prev.filter((f) => f.file_id !== fileId))}
           projectScope={
-            projectScopeId && fileCap.data?.enabled
+            projectScopeId && fileCap.data?.configured && fileCap.data.enabled
               ? { id: projectScopeId, name: scopedProjectName ?? projectScopeId, fileCount: activeProjectFileCount }
               : null
           }
-          onClearProjectScope={() => {
-            const next = new URLSearchParams(searchParams);
-            next.delete("project");
-            setSearchParams(next, { replace: true });
-          }}
+          onClearProjectScope={clearProjectScope}
+          projectBlocked={projectBlocked}
         />
         <div role="status" className="sr-only">{announcement}</div>
       </section>
 
       <FilePicker
+        key={draftKey}
         open={pickerOpen}
         onClose={() => setPickerOpen(false)}
         maxSelect={FILE_LIMITS.maxChatAttachments}
@@ -745,7 +766,9 @@ function Composer({
   onRemoveFile,
   projectScope,
   onClearProjectScope,
+  projectBlocked,
 }: {
+  projectBlocked: boolean;
   streaming: boolean;
   onSend: (t: string) => void;
   onStop: () => void;
@@ -789,7 +812,7 @@ function Composer({
 
   function submit() {
     const text = value.trim();
-    if (!text || streaming) return;
+    if (!text || streaming || projectBlocked) return;
     onSend(text);
     setValue("");
   }
@@ -872,7 +895,7 @@ function Composer({
             <Square className="h-3.5 w-3.5 fill-current" />
           </Button>
         ) : (
-          <Button size="icon" onClick={submit} disabled={!value.trim()} aria-label={t("chat.sendMessage")} className="rounded-xl">
+          <Button size="icon" onClick={submit} disabled={projectBlocked || !value.trim()} aria-label={t("chat.sendMessage")} className="rounded-xl">
             <ArrowUp className="h-4 w-4" />
           </Button>
         )}

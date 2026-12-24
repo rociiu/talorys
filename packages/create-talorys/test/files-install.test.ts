@@ -265,6 +265,26 @@ describe("installer: optional Files (R2) provisioning", () => {
     expect(sb.state().calls.filter((c) => c.key === "r2 bucket create")).toHaveLength(1);
   });
 
+  it("rejects malformed or contradictory Files settings before updating a deployment", () => {
+    const sb = makeSandbox();
+    mkdirSync(sb.dir, { recursive: true });
+    const core = { installation_id: "test", account_id: "acc1", worker_name: "agent", pages_project_name: "web" };
+    const valid = { enabled: true, provisioned: true, bucket_name: "talorys-test-files" };
+    for (const patch of [
+      { files_declined: "false" },
+      { files: null },
+      { files: { ...valid, enabled: "false" } },
+      { files: { ...valid, bucket_name: "" } },
+      { files: { ...valid, provisioned: false } },
+      { files: { ...valid, creation_started: true } },
+      { files: { ...valid, acknowledged_at: "invalid" } },
+      { files: valid, files_declined: true },
+    ]) {
+      writeFileSync(join(sb.dir, "talorys.json"), JSON.stringify({ ...core, ...patch }));
+      expect(() => readManifest(sb.dir)).toThrow(/invalid Files settings/);
+    }
+  });
+
   it("upgrades older manifests lacking optional fields cleanly without requiring R2", async () => {
     const sb = makeSandbox();
     const deps = { wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates };

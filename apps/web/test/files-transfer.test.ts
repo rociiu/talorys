@@ -1,3 +1,4 @@
+import { fileBackupIndexSchema, manifestDigestInput } from "@talorys/shared";
 import { createHash } from "node:crypto";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -353,6 +354,7 @@ describe("Bounded-memory complete Files backup export & restore", () => {
     const ts = "2026-06-01T00:00:00.000Z";
     const dir = makeMemoryDir();
 
+    let metadataOnly = false;
     const makePart = (idx: number, fid: string, vid: string, bytes: Uint8Array) => {
       const records = {
         folders: [],
@@ -369,7 +371,7 @@ describe("Bounded-memory complete Files backup export & restore", () => {
         part_id: `part-000${idx}`,
         exported_at: ts,
         app_version: "0.5.0",
-        metadata_only: false,
+        metadata_only: metadataOnly,
         records,
         counts: { folders: 0, files: 1, versions: 1, links: 0 },
         records_sha256: recordsSha,
@@ -379,8 +381,8 @@ describe("Bounded-memory complete Files backup export & restore", () => {
       return { raw, sha: sha256Node(raw), recordsSha, filename: `talorys-files-manifest-part-000${idx}.json`, idx };
     };
 
-    const p1 = makePart(1, f1, v1, b1);
-    const p2 = makePart(2, f2, v2, b2);
+    let p1 = makePart(1, f1, v1, b1);
+    let p2 = makePart(2, f2, v2, b2);
     const uploadedParts = new Set<number>();
     let failPart2Once = true;
 
@@ -394,7 +396,7 @@ describe("Bounded-memory complete Files backup export & restore", () => {
             pin_id: snapId,
             exported_at: ts,
             app_version: "0.5.0",
-            metadata_only: false,
+            metadata_only: metadataOnly,
             part_max_bytes: 4096,
             totals: { folders: 0, files: 2, versions: 2, ready_versions: 2, missing_versions: 0, unverified_versions: 0, links: 0, total_binary_bytes: b1.byteLength + b2.byteLength },
             initial_cursor: "c1",
@@ -485,6 +487,10 @@ describe("Bounded-memory complete Files backup export & restore", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
+    const limited = await exportCompleteFilesBackup({ maxFallbackFiles: 1 });
+    expect(limited.mode).toBe("limit_exceeded");
+    expect(limited.manifest).toBeNull();
+
     // 1. Export v2 multipart to directory
     const exp = await exportCompleteFilesBackup({ directoryHandle: dir.handle });
     expect(exp.formatVersion).toBe(2);
@@ -517,5 +523,27 @@ describe("Bounded-memory complete Files backup export & restore", () => {
     expect(secondImp.status).toBe("complete");
     expect(secondImp.binaries_restored).toBe(2);
     expect(secondImp.binaries_missing).toBe(0);
+
+    // The over-limit alternative must request a real metadata snapshot, without fetching originals.
+    fetchMock.mockClear();
+    metadataOnly = true;
+    p1 = makePart(1, f1, v1, b1);
+    p2 = makePart(2, f2, v2, b2);
+    const downloads = new Map<string, Blob>();
+    const metadata = await exportCompleteFilesBackup({
+      metadataOnly: true,
+      maxFallbackFiles: 1,
+      onDownloadBlob: (blob, name) => downloads.set(name, blob),
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toEqual({ metadata_only: true, pin: false });
+    expect(metadata.status).toBe("complete");
+    expect([...downloads.keys()]).toEqual([p1.filename, p2.filename, "talorys-files-manifest.json"]);
+    const index = fileBackupIndexSchema.parse(JSON.parse(await downloads.get("talorys-files-manifest.json")!.text()));
+    expect(index.metadata_only).toBe(true);
+    expect(index.manifest_sha256).toBe(sha256Node(manifestDigestInput(index.parts)));
+    for (const part of index.parts) {
+      expect(sha256Node(await downloads.get(part.filename)!.text())).toBe(part.sha256);
+    }
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/backup/objects/"))).toBe(false);
   });
 });

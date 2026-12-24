@@ -191,7 +191,7 @@ export default function FilesPage() {
   }
 
   function handleUploadList(list: FileList | null) {
-    if (!list || list.length === 0) return;
+    if (!enabled || !list || list.length === 0) return;
     enqueue([...list], { folderId: showFolderHierarchy ? folderId : null });
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
@@ -256,7 +256,7 @@ export default function FilesPage() {
       className="mx-auto w-full max-w-5xl px-4 py-8 md:px-8"
       onDragOver={(e) => {
         e.preventDefault();
-        setDragging(true);
+        setDragging(enabled);
       }}
       onDragLeave={(e) => {
         if (e.currentTarget === e.target) setDragging(false);
@@ -266,12 +266,17 @@ export default function FilesPage() {
       <PageHeader
         title={t("files.title")}
         description={
-          usage.data
+          <span className="flex flex-wrap items-center gap-x-2">
+            {usage.data
             ? t("files.storageMeter", {
                 used: formatBytes(usage.data.storage.total_managed_bytes, locale),
                 limit: formatBytes(usage.data.storage.limit_bytes, locale),
               })
-            : t("files.description")
+            : t("files.description")}
+            <Link className="font-medium text-accent hover:underline" to="/settings?tab=Integrations">
+              {t("files.settingsSection")}
+            </Link>
+          </span>
         }
         actions={
           <>
@@ -467,7 +472,7 @@ export default function FilesPage() {
           icon={<HardDrive className="h-9 w-9" />}
           title={category === "trash" ? t("files.emptyTrashTitle") : debouncedQ ? t("files.emptySearchTitle") : t("files.emptyTitle")}
           action={
-            category === "all" && !debouncedQ ? (
+            enabled && category === "all" && !debouncedQ ? (
               <Button size="sm" onClick={() => fileInputRef.current?.click()}>
                 <Upload className="h-4 w-4" />
                 {t("files.uploadFirst")}
@@ -475,7 +480,7 @@ export default function FilesPage() {
             ) : undefined
           }
         >
-          {category === "trash" ? t("files.emptyTrashBody") : debouncedQ ? t("files.emptySearchBody") : t("files.emptyBody")}
+          {category === "trash" ? t("files.emptyTrashBody") : debouncedQ ? t("files.emptySearchBody") : enabled ? t("files.emptyBody") : null}
         </EmptyState>
       ) : (
         <div className="space-y-4">
