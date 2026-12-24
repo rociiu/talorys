@@ -37,6 +37,8 @@ It ships its own Wrangler and prebuilt artifacts, so no build tools are needed.
 
 ### Optional Files (R2) provisioning
 
+**Cloudflare requires a payment method to activate R2 even on the free tier.** You can skip Files during installation or choose **Update without Files** during an upgrade. To enable it later, run `npx create-talorys@latest enable files` in the folder containing `talorys.json` or open **Settings → Integrations → Files & Storage**.
+
 To connect without a terminal, open **Settings → Integrations → Files & Storage → Set up without a terminal (private OAuth)** on your HTTPS installation. Register a private client in your hosting account using the redirect URL and permissions shown. Paste only the client ID, acknowledge R2 charges and select **Authorize with Cloudflare**. You need an active R2 subscription. The next update detects the connected bucket on the active Worker and records it in `talorys.json`.
 
 Default installs and unattended updates do not require Cloudflare R2 or an R2

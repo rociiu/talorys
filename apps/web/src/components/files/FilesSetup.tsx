@@ -12,6 +12,10 @@ export function FilesSetup({ configured }: { configured: boolean }) {
         <HardDrive className="h-4 w-4 text-accent" />
         {t(configured ? "files.healthFailed" : "files.enableFiles")}
       </h3>
+      <div className="space-y-1 text-sm leading-5 text-fg-muted">
+        <p>{t("files.r2BillingDisclosure")}</p>
+        {!configured && <p>{t("files.skipSetup")}</p>}
+      </div>
       <ol className="list-decimal space-y-3 pl-5 text-sm leading-6 text-fg-muted marker:font-medium marker:text-fg">
         <li className="space-y-1 pl-1">
           <p className="font-medium text-fg">{t("files.activateStep")}</p>
@@ -24,7 +28,6 @@ export function FilesSetup({ configured }: { configured: boolean }) {
           >
             {t("files.openR2Dashboard")} <ExternalLink aria-hidden className="h-3.5 w-3.5" />
           </a>
-          <p className="text-xs leading-5 text-fg-subtle">{t("files.r2BillingDisclosure")}</p>
         </li>
         <li className="space-y-2 pl-1">
           {configured ? (

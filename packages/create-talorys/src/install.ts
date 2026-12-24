@@ -7,7 +7,7 @@ import { type Manifest, markStep, readManifest, writeManifest } from "./manifest
 import { checkNodeVersion, detectGlobalClis } from "./requirements";
 import { assertSafeTarget, readTemplateInfo, scaffoldProject, templatesDir } from "./scaffold";
 import { buildOwnerSecrets, EVENT_SECRET, generatePushKeys, generateSessionSecret, MCP_SECRET, PASSWORD_SECRET, PUSH_SECRETS, REQUIRED_SECRETS, SESSION_SECRET, validatePassword } from "./secrets";
-import { R2_BILLING_DISCLOSURE, reconcileFilesCapability } from "./capabilities/files";
+import { FILES_LATER, R2_BILLING_DISCLOSURE, R2_PAYMENT_NOTICE, reconcileFilesCapability } from "./capabilities/files";
 import type { Ui } from "./ui";
 import { type FetchLike, type CheckResult, verifyDeployment } from "./verify";
 import type { CloudflareAccount, Wrangler, WhoAmI } from "./wrangler";
@@ -260,12 +260,12 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
     if (opts.yes || !ui.interactive) {
       throw new CliError(
         "Enabling Files requires acknowledging the Cloudflare R2 subscription and overage disclosure.",
-        "Re-run interactively, or pass `--accept-r2-billing` to confirm non-interactively.",
+        `${R2_PAYMENT_NOTICE} Re-run interactively, or pass \`--accept-r2-billing\` to confirm non-interactively.`,
       );
     }
     ui.note(R2_BILLING_DISCLOSURE, "Cloudflare R2 disclosure");
     const ok = await ui.confirm(
-      "I understand R2 requires a Cloudflare R2 subscription and may incur overage charges. Enable Files?",
+      "Enable Files with a payment method on file and accept potential overage charges?",
       false,
     );
     if (ok) {
@@ -303,25 +303,25 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
         ...(offerFilesOnUpdate
           ? []
           : [
-              `Files (R2)     ${filesEnabledRequested ? "enabled (requires separate Cloudflare R2 subscription; account-wide overages above included allowances may incur charges)" : "off (no R2 bucket provisioned)"}`,
+              `Files (R2)     ${filesEnabledRequested ? "enabled (R2 requires a payment method even on the free tier, and overages may incur charges)" : "off (no R2 bucket provisioned)"}`,
             ]),
         ...(filesEnabledRequested || offerFilesOnUpdate
           ? []
-          : [`Plan           Core Talorys runs on the Workers Free plan; no optional R2 storage is enabled`]),
+          : [`Plan           Workers Free without R2. ${R2_PAYMENT_NOTICE}`, FILES_LATER]),
       ].join("\n"),
       manifest ? "Update" : "Deployment plan",
     );
     if (offerFilesOnUpdate && manifest) {
       ui.note(R2_BILLING_DISCLOSURE, "Optional capability: private Files storage (Cloudflare R2)");
       const choice = await ui.select("Confirm update?", [
-        { value: "skip", label: "Update without Files", hint: "Default — keep Files off (no R2 bucket created)" },
-        { value: "files", label: "Update with Files", hint: "Create a private R2 bucket (requires R2 subscription)" },
+        { value: "skip", label: "Update without Files", hint: "Default — skip now and enable later" },
+        { value: "files", label: "Update with Files", hint: "R2 requires a payment method even on the free tier" },
         { value: "cancel", label: "Cancel" },
       ]);
       if (choice === "cancel") throw new CliError("Update cancelled. Nothing was changed.");
       if (choice === "files") {
         const acknowledged = await ui.confirm(
-          "I understand Cloudflare R2 requires an R2 subscription and account-wide usage above included allowances may incur charges. Enable Files during this update?",
+          "Enable Files during this update with a payment method on file and accept potential overage charges?",
           false,
         );
         if (acknowledged) {
@@ -337,6 +337,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
           markFilesDeclined = true;
         }
       } else {
+        ui.info("Updating without Files. To enable it later, run `npx create-talorys@latest enable files`.");
         includeFiles = false;
         markFilesDeclined = true;
       }
@@ -344,7 +345,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
       throw new CliError("Deployment cancelled. Nothing was changed.");
     }
   } else if (offerFilesOnUpdate) {
-    ui.info("Keeping Files off. To enable optional R2 storage in an unattended update, pass --files --accept-r2-billing.");
+    ui.info(`Keeping Files off. ${R2_PAYMENT_NOTICE} ${FILES_LATER} For unattended setup, pass --files --accept-r2-billing.`);
   }
 
   const timezone = manifest?.timezone ?? detectTimezone();

@@ -32,7 +32,7 @@
 
 <p align="center"><em>One person. One Cloudflare account. One command. One personal AI agent.</em></p>
 
-Deploy in a few minutes — runs on the Cloudflare Workers Free plan by default (optional R2 Files storage requires an active [R2 subscription](docs/files.md)):
+Talorys runs on the Cloudflare Workers Free plan by default. You can skip [Files](docs/files.md) during setup or updates and enable it later in Settings → Integrations. **Cloudflare requires a payment method to activate R2 even on the free tier.**
 
 ```bash
 npx create-talorys@latest

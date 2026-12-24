@@ -5,10 +5,13 @@ import { type Manifest, markStep, writeManifest } from "../manifest";
 import type { Ui } from "../ui";
 import type { Wrangler } from "../wrangler";
 
+export const R2_PAYMENT_NOTICE = "Cloudflare requires a payment method for R2 even on the free tier.";
+export const FILES_LATER = "You can skip Files now and enable it later with `npx create-talorys@latest enable files`.";
 export const R2_BILLING_DISCLOSURE = [
-  "Files is optional and uses a private Cloudflare R2 Standard bucket in your own Cloudflare account.",
-  "• Core Talorys runs on the Cloudflare Workers Free plan with no R2 bucket required.",
-  `• Enabling Files requires an active Cloudflare R2 subscription (choose your account at ${R2_DASHBOARD_URL}).`,
+  R2_PAYMENT_NOTICE,
+  FILES_LATER,
+  "• Core Talorys runs on the Workers Free plan without R2.",
+  `• Files uses a private R2 Standard bucket in your account. Activate your R2 subscription at ${R2_DASHBOARD_URL}.`,
   "• Cloudflare R2 includes monthly free allowances (10 GB-month storage, 1M Class A ops, 10M Class B ops), shared account-wide across all buckets.",
   "• Account-wide usage exceeding Cloudflare's included allowances may incur charges. Talorys' local quota cannot guarantee a zero Cloudflare bill.",
   "• Your bucket stays private (no public URL or CDN). Disabling or updating never deletes your bucket or files.",
@@ -89,10 +92,10 @@ export async function reconcileFilesCapability(input: FilesProvisioningInput): P
     } else if (!ui.interactive) {
       throw new CliError(
         "Enabling Files requires acknowledging the Cloudflare R2 subscription and overage disclosure.",
-        "Re-run interactively, or pass `--accept-r2-billing` to confirm non-interactively.",
+        `${R2_PAYMENT_NOTICE} Re-run interactively, or pass \`--accept-r2-billing\` to confirm non-interactively.`,
       );
     } else {
-      const ok = await ui.confirm("I understand R2 requires a Cloudflare R2 subscription and may incur overage charges. Enable Files?", false);
+      const ok = await ui.confirm("Enable Files with a payment method on file and accept potential overage charges?", false);
       if (!ok) {
         if (input.allowFallbackWithoutFiles && !previouslyEnabled) {
           ui.warn("Cloudflare R2 billing acknowledgment declined. Continuing without Files. You can enable Files later with `npx create-talorys@latest enable files`.");

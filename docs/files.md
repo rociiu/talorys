@@ -8,6 +8,8 @@ Files are **independent workspace entities** — upload once and link across tas
 
 ## Optional R2 Provisioning & Billing Disclosure
 
+**Cloudflare requires a payment method to activate R2 even on the free tier.** You can skip Files during installation or choose **Update without Files** during an upgrade. To enable it later, run `npx create-talorys@latest enable files` in the folder containing `talorys.json` or open **Settings → Integrations → Files & Storage**.
+
 Files is **opt-in**. Default installations (`npx create-talorys@latest`) and default unattended upgrades (`npx create-talorys@latest update --yes`) never create an R2 bucket or require an R2 billing acknowledgment.
 
 > **Important Cloudflare R2 disclosure:**

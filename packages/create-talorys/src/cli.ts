@@ -35,7 +35,7 @@ Options
   --name <name>               Agent name (default: Talorys)
   --semantic / --no-semantic  Turn semantic recall on or off without asking (default No; update keeps the last answer)
   --files / --no-files        Opt in to or skip optional R2 Files storage (default off on fresh installs; existing buckets are always preserved)
-  --accept-r2-billing         Acknowledge R2 subscription & overage caveats for unattended Files provisioning
+  --accept-r2-billing         Accept possible overage charges for unattended setup. R2 requires a payment method even on the free tier.
   -y, --yes                   Skip confirmation prompts
   -h, --help                  Show this help
   -v, --version               Show version

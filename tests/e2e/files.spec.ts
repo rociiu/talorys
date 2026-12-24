@@ -109,7 +109,8 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await expect(dashboard).toHaveAttribute("href", "https://dash.cloudflare.com/?to=/:account/r2/overview");
     await expect(dashboard).toHaveAttribute("target", "_blank");
     await expect(page.getByText(/Storage & databases → R2 → Overview/)).toBeVisible();
-    await expect(page.getByText(/Cloudflare R2 requires its own subscription/i)).toBeVisible();
+    await expect(page.getByText(/payment method even on the free tier/i)).toBeVisible();
+    await expect(page.getByText(/skip Files now and enable it later/i)).toBeVisible();
     await expect(page.getByText("npx create-talorys@latest enable files", { exact: true })).toBeVisible();
     await page.getByText("Find your folder or fix access").click();
     await expect(page.getByText(/Workers R2 Storage → Edit/)).toBeVisible();

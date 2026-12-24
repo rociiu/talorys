@@ -12,6 +12,12 @@ import { fakeSite, makeSandbox, ScriptedUi, STRONG_PASSWORD } from "./helpers";
 
 const FAST = { verifyTimeoutMs: 2000 };
 
+function expectOptionalFilesNotice(ui: ScriptedUi) {
+  const output = ui.log.join("\n");
+  expect(output).toContain("payment method for R2 even on the free tier");
+  expect(output).toContain("skip Files now and enable it later with `npx create-talorys@latest enable files`");
+}
+
 function freshAnswers() {
   return ["", STRONG_PASSWORD, STRONG_PASSWORD, true];
 }
@@ -19,10 +25,12 @@ function freshAnswers() {
 describe("installer: optional Files (R2) provisioning", () => {
   it("fresh installation without Files succeeds without R2 (interactive and non-interactive)", async () => {
     const sb1 = makeSandbox();
+    const freshUi = new ScriptedUi(freshAnswers());
     const m1 = await install(
       { dir: sb1.dir, ...FAST },
-      { ui: new ScriptedUi(freshAnswers()), wrangler: sb1.wrangler(), fetch: fakeSite(), templates: sb1.templates },
+      { ui: freshUi, wrangler: sb1.wrangler(), fetch: fakeSite(), templates: sb1.templates },
     );
+    expectOptionalFilesNotice(freshUi);
     expect(m1.status).toBe("deployed");
     expect(m1.files).toBeUndefined();
     expect(sb1.state().calls.some((c) => c.key.startsWith("r2 "))).toBe(false);
@@ -78,6 +86,7 @@ describe("installer: optional Files (R2) provisioning", () => {
     expect(manifest.files?.acknowledged_at).toBeTruthy();
     expect(manifest.steps).toContain("r2-bucket");
 
+    expectOptionalFilesNotice(ui);
     expect(ui.log.some((l) => l.includes("R2 subscription") && l.includes("cannot guarantee a zero Cloudflare bill"))).toBe(true);
     expect(ui.log.some((line) => line.includes("https://dash.cloudflare.com/?to=/:account/r2/overview"))).toBe(true);
     const state = sb.state();
@@ -131,7 +140,10 @@ describe("installer: optional Files (R2) provisioning", () => {
     expect(first.files).toBeUndefined();
 
     // 1. First interactive update defaults to Update without Files and remembers files_declined
-    const u1 = await install({ dir: sb.dir, mode: "update", ...FAST }, { ...deps, ui: new ScriptedUi(["Update without Files"]) });
+    const updateUi = new ScriptedUi(["Update without Files"]);
+    const u1 = await install({ dir: sb.dir, mode: "update", ...FAST }, { ...deps, ui: updateUi });
+    expectOptionalFilesNotice(updateUi);
+    expect(updateUi.log.join("\n")).toContain("Updating without Files. To enable it later");
     expect(u1.files).toBeUndefined();
     expect(u1.files_declined).toBe(true);
 
