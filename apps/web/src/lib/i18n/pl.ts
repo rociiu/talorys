@@ -1543,7 +1543,7 @@ export const pl = {
   "files.notConfiguredSetupHint": "W terminalu otwórz folder zawierający talorys.json. Uruchom to polecenie i potwierdź informację o możliwych opłatach R2, aby połączyć prywatny zasobnik.",
   "files.standaloneSetup": "Jeśli używasz samodzielnego Workera, powiąż prywatny zasobnik R2 jako FILES i ponownie wdróż Workera.",
   "files.checkBucket": "Sprawdź, czy prywatny zasobnik nadal istnieje i czy wskazuje na niego powiązanie FILES Workera.",
-  "files.verifySetup": "Po autoryzacji Talorys automatycznie sprawdzi magazyn. W razie potrzeby sprawdź go tutaj ręcznie.",
+  "files.verifySetup": "Zostaw tę kartę otwartą. Talorys automatycznie sprawdzi magazyn. Po połączeniu otwórz Pliki i prześlij pierwszy plik.",
   "files.setupPending": "Zasobnik nie jest jeszcze połączony. Dokończ wdrożenie i sprawdź ponownie.",
   "files.openLibrary": "Otwórz Pliki",
   "files.r2BillingDisclosure": "Cloudflare R2 wymaga własnej subskrypcji (nawet w ramach darmowego limitu). Przekroczenie miesięcznych limitów konta może wiązać się z opłatami Cloudflare.",

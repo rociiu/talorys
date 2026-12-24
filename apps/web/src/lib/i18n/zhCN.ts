@@ -1378,7 +1378,7 @@ export const zhCN = {
   "files.notConfiguredSetupHint": "在终端中进入包含 talorys.json 的目录。运行此命令并确认 R2 费用提示，即可连接私有存储桶。",
   "files.standaloneSetup": "如果使用独立 Worker，请将私有 R2 存储桶绑定为 FILES，然后重新部署。",
   "files.checkBucket": "请检查私有存储桶是否仍然存在，以及 Worker 的 FILES 绑定是否指向该存储桶。",
-  "files.verifySetup": "授权后，Talorys 会自动检查存储。如有需要，可在此手动检查。",
+  "files.verifySetup": "请保持此标签页打开。Talorys 会自动检查存储。连接后，选择“打开文件库”即可上传第一个文件。",
   "files.setupPending": "尚未连接存储桶。请完成部署后重新检查。",
   "files.openLibrary": "打开文件库",
   "files.r2BillingDisclosure": "Cloudflare R2 需要单独开通订阅（即使使用量在免费额度内）。超出账户级月度免费额度的用量可能会产生 Cloudflare 费用。",

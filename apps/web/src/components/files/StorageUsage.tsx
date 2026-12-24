@@ -65,13 +65,16 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
     ]),
   });
 
-  const wasConfigured = useRef(cap.data?.configured);
+  const wasConfigured = useRef<boolean | undefined>(undefined);
   const checkStorage = runHealthCheck.mutate;
   useEffect(() => {
-    const justConnected = wasConfigured.current === false && cap.data?.configured;
+    const previous = wasConfigured.current;
     wasConfigured.current = cap.data?.configured;
-    if (justConnected && !runHealthCheck.isPending) checkStorage();
-  }, [cap.data?.configured, checkStorage, runHealthCheck.isPending]);
+    if (cap.data?.configured && !runHealthCheck.isPending &&
+      (previous === false || (previous === undefined && !cap.data.last_storage_ok_at))) {
+      checkStorage();
+    }
+  }, [cap.data, checkStorage, runHealthCheck.isPending]);
 
   const runReconcile = useApiMutation(
     (enqueueOrphans: boolean) =>
@@ -98,24 +101,25 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
     },
   );
 
-  async function runExport(opts: { onlyVersionIds?: string[]; reuseDirectory?: boolean; metadataOnly?: boolean } = {}) {
-    let dirHandle: DirectoryHandleLike | null = opts.reuseDirectory ? exportDirRef.current : null;
-    if (!opts.metadataOnly && !dirHandle && supportsDirectoryExport()) {
+  async function runExport(opts: { retryFrom?: CompleteFilesBackupResult; metadataOnly?: boolean } = {}) {
+    let dirHandle: DirectoryHandleLike | null = opts.retryFrom ? exportDirRef.current : null;
+    if (!opts.retryFrom && !opts.metadataOnly && supportsDirectoryExport()) {
       try {
         dirHandle = await pickExportDirectory();
         if (!dirHandle) return; // Owner dismissed directory picker.
         exportDirRef.current = dirHandle;
       } catch {
         dirHandle = null;
+        exportDirRef.current = null;
       }
     }
 
     const controller = new AbortController();
     exportAbortRef.current = controller;
-    if (!opts.reuseDirectory) setExportFolder(undefined);
+    if (!opts.retryFrom) setExportFolder(undefined);
     setExporting(true);
     setExportProgress(null);
-    setExportResult(null);
+    if (!opts.retryFrom) setExportResult(null);
     try {
       const result = await exportCompleteFilesBackup({
         directoryHandle: dirHandle,
@@ -124,7 +128,7 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
           setExportFolder(name);
         },
         metadataOnly: opts.metadataOnly,
-        onlyVersionIds: opts.onlyVersionIds,
+        retryFrom: opts.retryFrom,
         signal: controller.signal,
         onProgress: (done, total) => setExportProgress(`${done} / ${total}`),
       });
@@ -243,8 +247,9 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
 
   const configured = !!cap.data?.configured;
   const health = runHealthCheck.data;
-  const needsSetup = !configured || cap.data?.degraded || runHealthCheck.isError || health?.ok === false;
   const lastOk = cap.data?.last_storage_ok_at;
+  const checking = configured && (runHealthCheck.isPending || (!lastOk && runHealthCheck.isIdle));
+  const needsSetup = !configured || checking || cap.data?.degraded || runHealthCheck.isError || (!lastOk && !health?.ok) || health?.ok === false;
   const u = usage.data;
   const storagePct = u ? Math.min(100, Math.round((u.storage.total_managed_bytes / Math.max(1, u.storage.limit_bytes)) * 100)) : 0;
 
@@ -256,13 +261,13 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
           <div className="space-y-3 px-5 py-4">
             <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
               <Badge tone={needsSetup ? "warning" : "success"}>
-                {t(!configured ? "files.disconnected" : needsSetup ? "files.degradedBadge" : "files.connected")}
+                {t(!configured ? "files.disconnected" : checking ? "files.oauthBusy" : needsSetup ? "files.degradedBadge" : "files.connected")}
               </Badge>
               {configured && lastOk && (
                 <time dateTime={lastOk}>{t("files.lastOk", { time: new Date(lastOk).toLocaleString(locale) })}</time>
               )}
             </div>
-            {needsSetup && <FilesSetup configured={configured} />}
+            {needsSetup && !checking && <FilesSetup configured={configured} />}
             <div className="flex flex-wrap items-center gap-3">
               <Button size="sm" variant={needsSetup ? "primary" : "outline"} loading={runHealthCheck.isPending} onClick={() => runHealthCheck.mutate()}>
                 <ShieldCheck className="h-3.5 w-3.5" />
@@ -481,19 +486,14 @@ export function StorageUsage({ settings }: { settings?: Settings }) {
                   <p role="status" className="text-xs leading-5 text-fg-muted">{t("files.metadataExported")}</p>
                 )}
 
-                {exportResult && exportResult.failedVersions.length > 0 && (
+                {exportResult && !exportResult.cancelled && exportResult.pendingBinaries.length > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">
-                    <span>{t("files.exportFailedCount", { count: exportResult.failedVersions.length })}</span>
+                    <span>{t("files.exportFailedCount", { count: exportResult.pendingBinaries.length })}</span>
                     <Button
                       size="sm"
                       variant="outline"
                       disabled={exporting}
-                      onClick={() =>
-                        void runExport({
-                          onlyVersionIds: exportResult.failedVersions.map((f) => f.versionId),
-                          reuseDirectory: true,
-                        })
-                      }
+                      onClick={() => void runExport({ retryFrom: exportResult })}
                     >
                       {t("files.retryFailedExport")}
                     </Button>

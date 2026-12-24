@@ -124,12 +124,12 @@ export function CloudflareSetup({ fallback }: { fallback: React.ReactNode }) {
             {t("files.oauthAuthorize")}
           </Button>
         </>
-      ) : manual}
+      ) : fallback}
       {error && <p role="alert" className="text-xs text-danger">{t(error)}</p>}
       <details className="space-y-2">
         <summary className="cursor-pointer font-medium text-accent">{t("files.oauthManual")}</summary>
-        {target.shared && manual}
-        {fallback}
+        {target.shared && fallback}
+        {manual}
       </details>
     </div>
   );
@@ -143,6 +143,7 @@ export function CloudflareCallback() {
   const qc = useQueryClient();
   const [message, setMessage] = useState<PlainMessageKey>("files.oauthBusy");
   const [stopped, setStopped] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const exchange = useRef<Promise<{ status: string }> | null>(null);
   useEffect(() => {
     if (!exchange.current) {
@@ -167,7 +168,8 @@ export function CloudflareCallback() {
       for (let i = 0; i < 20 && !signal.aborted; i++) {
         const cap = await api<FileCapability>("/files/capability", { signal }).catch(() => null);
         if (cap?.configured && !signal.aborted) {
-          await api("/files/health-check", { method: "POST", body: {}, signal }).catch(() => {});
+          const health = await api<{ ok: boolean }>("/files/health-check", { method: "POST", body: {}, signal }).catch(() => null);
+          if (!health?.ok) return "files.healthFailed";
           if (signal.aborted) return;
           await qc.invalidateQueries({ queryKey: fileKeys.all });
           if (!signal.aborted) navigate(settings, { replace: true });
@@ -184,11 +186,20 @@ export function CloudflareCallback() {
       }
     });
     return () => controller.abort();
-  }, [navigate, qc]);
+  }, [navigate, qc, attempt]);
   return (
     <section className="mx-auto max-w-lg space-y-4 px-5 py-12">
       <h1 className="text-xl font-semibold">{t("files.enableFiles")}</h1>
       <p role="status" className="flex items-center gap-2 text-sm">{!stopped && <Spinner />}{t(message)}</p>
+      {stopped && message === "files.healthFailed" && (
+        <div>
+          <Button size="sm" onClick={() => {
+            setStopped(false);
+            setMessage("files.oauthBusy");
+            setAttempt((value) => value + 1);
+          }}>{t("files.checkStorageHealth")}</Button>
+        </div>
+      )}
       <Link className="text-sm font-medium text-accent" to={settings} replace>{t("files.openSettings")}</Link>
     </section>
   );

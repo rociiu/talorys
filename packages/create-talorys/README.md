@@ -37,7 +37,7 @@ It ships its own Wrangler and prebuilt artifacts, so no build tools are needed.
 
 ### Optional Files (R2) provisioning
 
-On HTTPS installations, choose **Authorize with Cloudflare** in Settings when the release includes the shared client. Check your site address if prompted and approve the Worker and R2 changes. Private OAuth client setup remains available under **Other setup options** or appears directly when shared authorization is unavailable. You need an active R2 subscription. The next update detects the connected bucket on the active Worker and records it in `talorys.json`.
+On HTTPS installations, choose **Authorize with Cloudflare** in Settings when the release includes the shared client. Check your site address if prompted and approve the Worker and R2 changes. Otherwise, Settings shows the installer command first. Private OAuth client setup is under **Other setup options**. You need an active R2 subscription. The next update detects the connected bucket on the active Worker and records it in `talorys.json`.
 
 Default installs and unattended updates do not require Cloudflare R2 or an R2
 billing acknowledgment. Opting in (`--files` on install, choosing **Update with

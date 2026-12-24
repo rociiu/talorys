@@ -41,14 +41,16 @@ What the installer guarantees:
 If Files is not yet enabled, select **Enable Files** on Today or open **Settings → Integrations → Files & Storage**.
 
 1. Open the [Cloudflare R2 dashboard](https://dash.cloudflare.com/?to=/:account/r2/overview) for the account hosting Talorys. Under **Storage & databases → R2 → Overview**, complete checkout if prompted.
-2. If **Authorize with Cloudflare** appears without a client ID field, review the bucket, permissions and R2 charges. Select the button. Check your exact Talorys address if prompted, then approve the hosting account in Cloudflare. Stay in the same tab.
-3. Talorys creates the private bucket, connects it to the agent Worker and checks storage. Choose **Open Files** once the check passes. If deployment takes longer, select **Check storage** before retrying.
+2. Follow the connection option shown in Settings.
+   - **Installer command** — Open a terminal in the folder containing `talorys.json`, run `npx create-talorys@latest enable files` and confirm the billing prompt. No OAuth client registration is needed.
+   - **Authorize with Cloudflare** — Review the bucket, permissions and R2 charges. Select the button. Check your exact Talorys address if prompted, then approve the hosting account in Cloudflare. Stay in the same tab.
+3. Talorys creates the private bucket, connects it to the agent Worker and checks storage. Choose **Open Files** once the check passes, then upload your first file. If deployment takes longer, select **Check storage** before retrying.
 
 The [shared authorization page](files-cloudflare-oauth.md) receives your installation origin only when you start this flow. The one-time code passes through the browser. Token exchange happens in your own installation. You can avoid the shared page by opening **Other setup options**.
 
 #### Manual authorization
 
-When the shared client is unavailable, the private client form appears directly. If you blocked the relay or closed the consent page, return to Settings and expand **Other setup options**.
+To connect without the installer or shared authorization, expand **Other setup options** in Settings.
 
 1. On an HTTPS installation managed by create-talorys, open **Cloudflare OAuth clients** from Settings. In the hosting account, choose **Manage Account → OAuth clients → Create client**. Register a [private client](https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/) for this site once, or reuse one with the same settings.
    - Name it **Talorys Files**. Choose **Code**, **Authorization Code** and token endpoint authentication **None** (PKCE).
@@ -61,7 +63,7 @@ The request expires after ten minutes and must finish in the same signed-in sess
 
 If authorization fails, check the account, permissions and redirect URL before starting again. If binding fails after creation, retry with the same account. Talorys checks the bucket creation timestamp and refuses to adopt an unrelated bucket. Do not delete a conflicting bucket to retry.
 
-**Other setup options.** For a standalone Worker without an installation ID, create a private R2 Standard bucket in Cloudflare, open **Workers & Pages → your agent Worker → Bindings**, add an R2 binding named `FILES` and deploy. Keep the binding in your deployment configuration. For a managed installation you can also run `npx create-talorys@latest enable files` in the directory containing `talorys.json` and confirm billing. Return to Settings and select **Check storage**.
+**Other setup options.** For a standalone Worker without an installation ID, create a private R2 Standard bucket in Cloudflare, open **Workers & Pages → your agent Worker → Bindings**, add an R2 binding named `FILES` and deploy. Keep the binding in your deployment configuration. Return to Settings and select **Check storage**.
 
 For later updates, open **Settings → About** and copy `npx create-talorys@latest update`. Run it in the original directory containing `talorys.json`. If you moved computers, copy that directory from the original machine or restore it from your backup first. Use an installer version that supports in-app setup. It checks the active Worker version before deployment and records the connected bucket in the local manifest.
 

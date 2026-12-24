@@ -1379,7 +1379,7 @@ export const ko = {
   "files.notConfiguredSetupHint": "터미널에서 talorys.json이 있는 폴더를 여세요. 다음 명령을 실행하고 R2 요금 안내를 확인하면 비공개 버킷이 연결됩니다.",
   "files.standaloneSetup": "독립형 Worker를 사용한다면 비공개 R2 버킷을 FILES로 바인딩하고 다시 배포하세요.",
   "files.checkBucket": "비공개 버킷이 존재하고 Worker의 FILES 바인딩이 해당 버킷을 가리키는지 확인하세요.",
-  "files.verifySetup": "인증 후 스토리지를 자동으로 확인합니다. 필요한 경우 여기에서 스토리지를 확인하세요.",
+  "files.verifySetup": "이 탭을 열어 두세요. Talorys가 저장소를 자동으로 확인합니다. 연결되면 파일 열기를 선택해 첫 파일을 업로드하세요.",
   "files.setupPending": "아직 버킷이 연결되지 않았습니다. 배포를 완료한 후 다시 확인하세요.",
   "files.openLibrary": "파일 열기",
   "files.r2BillingDisclosure": "Cloudflare R2는 무료 할당량 내에서도 별도 구독이 필요하며, 계정 전체 월간 허용량을 초과하면 요금이 발생할 수 있습니다.",

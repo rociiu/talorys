@@ -1378,7 +1378,7 @@ export const zhTW = {
   "files.notConfiguredSetupHint": "在終端機中進入包含 talorys.json 的目錄。執行此指令並確認 R2 費用提示，即可連接私有儲存貯體。",
   "files.standaloneSetup": "若使用獨立 Worker，請將私有 R2 儲存貯體繫結為 FILES，然後重新部署。",
   "files.checkBucket": "請確認私有儲存貯體仍然存在，且 Worker 的 FILES 繫結指向該儲存貯體。",
-  "files.verifySetup": "授權後，Talorys 會自動檢查儲存空間。如有需要，可在此手動檢查。",
+  "files.verifySetup": "請保持此分頁開啟。Talorys 會自動檢查儲存空間。連線後，選取「開啟檔案庫」即可上傳第一個檔案。",
   "files.setupPending": "尚未連接儲存貯體。請完成部署後再檢查一次。",
   "files.openLibrary": "開啟檔案庫",
   "files.r2BillingDisclosure": "Cloudflare R2 需要單獨啟用訂閱（即使使用量在免費額度內）。超出帳戶層級月度額度的用量可能會產生 Cloudflare 費用。",

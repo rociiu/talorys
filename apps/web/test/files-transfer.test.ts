@@ -248,6 +248,7 @@ describe("Bounded-memory complete Files backup export & restore", () => {
     let pinDeletes = 0;
     dir.files.set(`${vBadSha}.bin`, goodBytes);
     let failNetOnce = true;
+    let recovered = false;
 
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -272,8 +273,9 @@ describe("Bounded-memory complete Files backup export & restore", () => {
           unverified_versions: [],
         });
       }
-      if (url.includes(`/api/files/backup/objects/${vBadSha}`)) return new Response(tamperedBytes, { status: 200 });
+      if (url.includes(`/api/files/backup/objects/${vBadSha}`)) return new Response(failNetOnce ? tamperedBytes : goodBytes, { status: 200 });
       if (url.includes(`/api/files/backup/objects/${vMissing}`)) {
+        if (recovered) return new Response(goodBytes);
         return Response.json({ error: { code: "NOT_FOUND", message: "Missing", reason: "FILES_CONTENT_MISSING" } }, { status: 404 });
       }
       if (url.includes(`/api/files/backup/objects/${vNetFail}`)) {
@@ -299,14 +301,19 @@ describe("Bounded-memory complete Files backup export & restore", () => {
     expect(dir.files.get(`${vBadSha}.bin`)).toEqual(goodBytes);
     expect(pinDeletes).toBe(1);
 
-    // Partial retry of ONLY the transiently failed version succeeds!
-    const retried = await exportCompleteFilesBackup({
-      directoryHandle: dir.handle,
-      onlyVersionIds: [vNetFail],
-    });
-    expect(retried.exportedCount).toBe(1);
-    expect(retried.failedVersions).toEqual([]);
-    expect(pinDeletes).toBe(2);
+    // A successful retry of two transfers cannot hide an unresolved R2 404.
+    const retried = await exportCompleteFilesBackup({ directoryHandle: dir.handle, retryFrom: first });
+    expect(retried.exportedCount).toBe(2);
+    expect(retried.status).toBe("partial");
+    expect(retried.missingVersions).toEqual([vMissing]);
+    expect(dir.files.has(`${vMissing}.bin`)).toBe(false);
+    recovered = true;
+    const complete = await exportCompleteFilesBackup({ directoryHandle: dir.handle, retryFrom: retried });
+    expect(complete.status).toBe("complete");
+    expect(complete.exportedCount).toBe(3);
+    expect(complete.manifest).toBe(first.manifest);
+    expect(complete.pendingBinaries).toEqual([]);
+    expect(pinDeletes).toBe(1);
 
     // Cancellation releases pin cleanly!
     const ctrl = new AbortController();
@@ -389,6 +396,7 @@ describe("Bounded-memory complete Files backup export & restore", () => {
     let p2 = makePart(2, f2, v2, b2);
     const uploadedParts = new Set<number>();
     let failPart2Once = true;
+    let retryBinary = true;
 
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -434,7 +442,10 @@ describe("Bounded-memory complete Files backup export & restore", () => {
         });
       }
       if (url.includes(`/api/files/backup/objects/${v1}`)) return new Response(b1, { status: 200 });
-      if (url.includes(`/api/files/backup/objects/${v2}`)) return new Response(b2, { status: 200 });
+      if (url.includes(`/api/files/backup/objects/${v2}`)) {
+        if (retryBinary) return new Response(null, { status: 404 });
+        return new Response(b2, { status: 200 });
+      }
       if (url === `/api/files/backup/pins/${snapId}` && method === "DELETE") return Response.json({ released: 2 });
 
       if (url === "/api/files/backup/import/sessions" && method === "POST") {
@@ -496,7 +507,12 @@ describe("Bounded-memory complete Files backup export & restore", () => {
     expect(limited.manifest).toBeNull();
 
     // 1. Export v2 multipart to directory
-    const exp = await exportCompleteFilesBackup({ directoryHandle: dir.handle });
+    const partial = await exportCompleteFilesBackup({ directoryHandle: dir.handle });
+    expect(partial.status).toBe("partial");
+    expect(partial.missingVersions).toEqual([v2]);
+    retryBinary = false;
+    const exp = await exportCompleteFilesBackup({ directoryHandle: dir.handle, retryFrom: partial });
+    expect(exp.index).toBe(partial.index);
     expect(exp.formatVersion).toBe(2);
     expect(exp.status).toBe("complete");
     expect(exp.exportedCount).toBe(2);

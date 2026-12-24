@@ -1386,7 +1386,7 @@ export const en = {
   "files.notConfiguredSetupHint": "In a terminal, open the folder containing talorys.json. Run this command and confirm the billing prompt to connect a private R2 bucket.",
   "files.standaloneSetup": "For a standalone Worker, bind your private R2 bucket as FILES and redeploy instead.",
   "files.checkBucket": "Check that your private bucket still exists and the Worker’s FILES binding points to it.",
-  "files.verifySetup": "Talorys checks storage automatically after authorization. If needed, select Check storage here.",
+  "files.verifySetup": "Keep this tab open. Talorys checks storage automatically. Once connected, select Open Files to upload your first file.",
   "files.setupPending": "No bucket connected yet. Finish the deployment, then check again.",
   "files.openLibrary": "Open Files",
   "files.r2BillingDisclosure": "Cloudflare R2 requires its own subscription (even within included allowances). Usage exceeding account-wide monthly allowances may incur Cloudflare charges.",

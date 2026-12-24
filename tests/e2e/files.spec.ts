@@ -24,7 +24,7 @@ test.describe("Talorys Files & Connected Workspace", () => {
     await page.route("**/api/files/setup", (r) => r.fulfill({ json: { target: {
       account: "a".repeat(32), worker: "talorys-alpha123-agent", bucket: "talorys-alpha123-files", redirect,
     } } }));
-    await page.route("**/api/files/capability", (r) => r.fulfill({ json: { configured, enabled: true, degraded: false } }));
+    await page.route("**/api/files/capability", (r) => r.fulfill({ json: { configured, enabled: true, degraded: false, last_storage_ok_at: checks >= 2 ? new Date().toISOString() : null } }));
     await page.route("**/api/files/setup/start", (r) => {
       expect(r.request().postDataJSON()).toEqual({ client_id: "private-client", accept_billing: true });
       return r.fulfill({ json: { url: "https://dash.cloudflare.com/oauth2/auth?client_id=private-client" } });
@@ -42,21 +42,27 @@ test.describe("Talorys Files & Connected Workspace", () => {
     });
     await page.route("**/api/files/health-check", (r) => {
       checks++;
+      if (checks === 1) return isMobile ? r.abort("connectionreset") : r.fulfill({ json: { ok: false } });
       return r.fulfill({ json: { ok: true, latency_ms: 3 } });
     });
     await page.goto("/settings?tab=Integrations");
+    await expect(page.getByText("npx create-talorys@latest enable files", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("OAuth client ID", { exact: true })).not.toBeVisible();
+    await page.getByText("Other setup options", { exact: true }).click();
     await expect(page.getByText(redirect, { exact: true })).toBeVisible();
-    await expect(page.getByText("npx create-talorys@latest enable files", { exact: true })).not.toBeVisible();
     await page.getByLabel("OAuth client ID", { exact: true }).fill("private-client");
     const authorize = page.getByRole("button", { name: "Authorize with Cloudflare" });
     await expect(authorize).toBeDisabled();
     await page.getByRole("checkbox", { name: /I understand R2/ }).check();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await authorize.click();
+    await expect(page.getByText("Storage health check failed", { exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open Files" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Check storage" }).click();
     await expect(page.getByRole("link", { name: "Open Files" })).toBeVisible({ timeout: 12_000 });
     await expect(page).toHaveURL(origin + "/settings?tab=Integrations");
     expect(callbacks).toBe(1);
-    expect(checks).toBe(1);
+    expect(checks).toBe(2);
   });
 
   test("cancelling authorization clears the callback and returns to setup", async ({ page }) => {
