@@ -16,6 +16,8 @@
   </p>
 
   <p>
+    <a href="https://www.npmjs.com/package/create-talorys"><img src="https://img.shields.io/npm/v/create-talorys?style=flat-square" alt="Latest create-talorys version on npm" /></a>
+    <a href="https://www.npmjs.com/package/create-talorys"><img src="https://img.shields.io/npm/dm/create-talorys?style=flat-square" alt="Monthly npm downloads for create-talorys" /></a>
     <img src="https://img.shields.io/badge/license-MIT-0f766e?style=flat-square" alt="MIT License" />
     <img src="https://img.shields.io/badge/node-%3E%3D22.12-0f766e?style=flat-square" alt="Node.js 22.12+" />
     <img src="https://img.shields.io/badge/cloudflare-Workers%20Free-f38020?style=flat-square" alt="Cloudflare Workers Free Plan" />
