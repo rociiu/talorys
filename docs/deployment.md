@@ -206,6 +206,11 @@ A Global API Key is never required.
 
 ## Publishing the npm package (maintainers)
 
+Start from a clean checkout of the merged release commit on `main`. Check that
+`CHANGELOG.md` has a section headed `## X.Y.Z — YYYY-MM-DD` for the package
+version. Sign in to npm and verify that `gh auth status` shows an account with
+write access to `rociiu/talorys`.
+
 ```bash
 npm run build -w create-talorys   # builds dist/ and templates/
 npm run test:pack                 # verifies the tarball outside the monorepo
@@ -213,6 +218,16 @@ cd packages/create-talorys && npm publish
 ```
 
 `TALORYS_VERSION` in `packages/shared/src/constants.ts` must equal the package version.
+
+After a stable publish to npm's `latest` tag, the `postpublish` hook verifies
+that npm's `gitHead` matches HEAD and creates the latest GitHub release with
+the tag `create-talorys@X.Y.Z` and that version's changelog notes. Dry runs,
+prereleases, and other distribution tags skip this step.
+
+If the hook fails, npm may already have published the package. Check
+`npm view create-talorys@latest version gitHead` first. From the matching commit,
+retry only the GitHub step with `npm run postpublish -w create-talorys` at the
+repository root. An existing release is left unchanged.
 
 ## Real-account smoke test
 

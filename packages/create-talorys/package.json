@@ -1,6 +1,6 @@
 {
   "name": "create-talorys",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Deploy Talorys — your personal AI agent — into your own Cloudflare account with one command.",
   "license": "MIT",
   "type": "module",
@@ -34,7 +34,8 @@
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
     "test:pack": "node test/pack-test.mjs",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "postpublish": "node scripts/github-release.mjs"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.1",
