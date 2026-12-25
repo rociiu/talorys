@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { Link } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { TASK_PLAN_LIMITS, TASK_PRIORITIES, type PlanTask, type TaskPlanContent, type TaskPlanDraft, type TaskPriority } from "@talorys/shared";
-import { ArrowRight, CalendarDays, CheckCircle2, ListChecks, Pencil, RotateCcw, Trash2, XCircle } from "lucide-react";
+import { ArrowRight, CalendarDays, CheckCircle2, FileText, ListChecks, Pencil, RotateCcw, Trash2, X, XCircle } from "lucide-react";
 import { Badge, Button, Input, Select, Textarea } from "./ui";
 import { keys, taskDataKeys, useApiMutation, useProjects } from "../hooks/queries";
 import { api } from "../lib/api";
@@ -159,6 +159,35 @@ export function TaskPlanCard({ plan: initial }: { plan: TaskPlanDraft }) {
       </div>
 
       {editing && <ProjectPicker project={editing.project} onChange={(project) => setEditing({ ...editing, project })} />}
+
+      {plan.source_files && plan.source_files.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-2 text-xs">
+          <span className="font-medium text-fg-subtle">{t("files.sourceFilesLabel")}:</span>
+          {plan.source_files.map((sf) => (
+            <span key={sf.file_id} className="inline-flex items-center gap-1 rounded-md border border-border bg-subtle px-2 py-0.5 text-fg">
+              <FileText className="h-3 w-3 text-fg-subtle" aria-hidden />
+              <Link to={`/files/${sf.file_id}`} className="max-w-44 truncate hover:text-accent hover:underline">
+                {sf.name ?? sf.file_id}
+              </Link>
+              {editing && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditing({
+                      ...editing,
+                      source_files: (editing.source_files ?? []).filter((x) => x.file_id !== sf.file_id),
+                    })
+                  }
+                  aria-label={t("files.removeSourceFile")}
+                  className="ml-0.5 cursor-pointer rounded hover:text-danger"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
 
       <ol className="divide-y divide-border" aria-label={t("plan.proposedTasks")}>
         {plan.tasks.map((task, i) =>

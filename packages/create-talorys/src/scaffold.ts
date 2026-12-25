@@ -36,6 +36,7 @@ export function assertSafeTarget(dir: string): "new" | "existing" {
 }
 
 export interface ScaffoldInput {
+  accountId?: string;
   dir: string;
   workerName: string;
   pagesProjectName: string;
@@ -44,6 +45,7 @@ export interface ScaffoldInput {
   timezone: string;
   agentName: string;
   semanticDefault?: boolean;
+  filesBucketName?: string;
 }
 
 /**
@@ -67,11 +69,13 @@ export function scaffoldProject(input: ScaffoldInput, templates = templatesDir()
     toJsonc(
       generateAgentConfig({
         workerName: input.workerName,
+        accountId: input.accountId,
         installationId: input.installationId,
         version: input.version,
         timezone: input.timezone,
         agentName: input.agentName,
         semanticDefault: input.semanticDefault,
+        filesBucketName: input.filesBucketName,
       }),
     ),
   );
@@ -93,16 +97,19 @@ installer uses \`talorys.json\` to find your Cloudflare resources.
 | Resource | Name |
 | --- | --- |
 | Agent Worker (private) | \`${input.workerName}\` |
-| Pages project | \`${input.pagesProjectName}\` |
+| Pages project | \`${input.pagesProjectName}\` |${input.filesBucketName ? `\n| Files R2 bucket (private) | \`${input.filesBucketName}\` |` : ""}
 
 Commands (run inside this directory):
 
-- \`npx create-talorys@latest update\` — update to the latest version (keeps all data)
+- \`npx create-talorys@latest update\` — update in place (preserves existing data and Files choice)
+- \`npx create-talorys@latest enable files\` — enable optional private R2 Files storage
+- \`npx create-talorys@latest backup-files\` — stream a complete verified Files backup
+- \`npx create-talorys@latest restore-files\` — stream a local Files backup back to Talorys
 - \`npx create-talorys@latest status\` — show deployment status
 - \`npx create-talorys@latest doctor\` — diagnose problems
 - \`npx create-talorys@latest reset-password\` — set a new owner password
 
-Your data lives in a Durable Object inside your Cloudflare account, not in this folder.
+Your workspace data lives in a Durable Object inside your Cloudflare account${input.filesBucketName ? " (and file binaries in your private R2 bucket)" : ""}, not in this folder.
 Use Settings → Privacy → Export in the app to download a backup.
 `;
 }

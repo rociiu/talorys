@@ -21,6 +21,17 @@ export interface Manifest {
   timezone: string;
   /** Installer answer to "Enable semantic recall?". Missing in older manifests, read as false. */
   semantic?: boolean;
+  /** Remember an explicit choice to keep Files off during installs and upgrades. */
+  files_declined?: boolean;
+  /** Optional R2 Files capability state. Absent on default installs without Files. */
+  files?: {
+    enabled: boolean;
+    bucket_name: string;
+    provisioned: boolean;
+    /** Set only after the bucket was confirmed absent, immediately before creation. */
+    creation_started?: boolean;
+    acknowledged_at?: string;
+  };
   status: "provisioning" | "deployed" | "failed";
   /** Completed steps, used to report progress when resuming. */
   steps: string[];
@@ -46,7 +57,31 @@ export function readManifest(dir: string): Manifest | null {
       throw new CliError(`${path} is missing "${key}".`, "Restore the file, or move it away to start a fresh installation.");
     }
   }
-  return { ...data, steps: Array.isArray(data.steps) ? data.steps : [] };
+  // Older manifests omit Files. Reject inconsistent state before an update can
+  // drop a binding or treat an unrelated bucket as an interrupted creation.
+  const files = data.files;
+  if (
+    (data.files_declined !== undefined && typeof data.files_declined !== "boolean") ||
+    (files !== undefined && (
+      files?.enabled !== true || data.files_declined === true ||
+      typeof files.bucket_name !== "string" || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(files.bucket_name) ||
+      typeof files.provisioned !== "boolean" ||
+      (files.creation_started !== undefined && typeof files.creation_started !== "boolean") ||
+      files.provisioned === Boolean(files.creation_started) ||
+      (files.acknowledged_at !== undefined &&
+        (typeof files.acknowledged_at !== "string" || !Number.isFinite(Date.parse(files.acknowledged_at))))
+    ))
+  ) {
+    throw new CliError(`${path} has invalid Files settings.`, "Restore talorys.json from this installation before retrying.");
+  }
+  return {
+    ...data,
+    agent_name: typeof data.agent_name === "string" && data.agent_name.trim() ? data.agent_name : "Talorys",
+    timezone: typeof data.timezone === "string" && data.timezone.trim() ? data.timezone : "UTC",
+    public_url: typeof data.public_url === "string" ? data.public_url : null,
+    deployment_version: typeof data.deployment_version === "string" ? data.deployment_version : null,
+    steps: Array.isArray(data.steps) ? data.steps : [],
+  };
 }
 
 /** Atomic write (temp file + rename) so an interrupted run never leaves a corrupt manifest. */

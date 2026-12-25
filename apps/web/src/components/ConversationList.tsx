@@ -81,7 +81,7 @@ export function ConversationList({ activeId, onNavigate }: { activeId?: string; 
           <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("chat.searchHistory")} className="h-9 pl-9 text-sm" aria-label={t("chat.searchConversations")} />
         </div>
       </div>
-      <nav className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label={t("chat.conversations")}>
+      <nav className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 pb-20" aria-label={t("chat.conversations")}>
         {list.isLoading ? (
           <div className="flex justify-center py-6">
             <Spinner />
@@ -90,7 +90,9 @@ export function ConversationList({ activeId, onNavigate }: { activeId?: string; 
           <p className="px-3 py-6 text-center text-sm text-fg-subtle">{debounced ? t("chat.noMatches") : t("chat.emptyConversations")}</p>
         ) : (
           <ul className="space-y-0.5">
-            {list.data.map((c) => (
+            {list.data.map((c, idx) => {
+              const flipMenuUp = list.data.length >= 2 && idx === list.data.length - 1;
+              return (
               <li key={c.id} ref={menu === c.id ? openMenuItem : undefined} className="group relative">
                 <button type="button"
                   onClick={() => {
@@ -114,7 +116,7 @@ export function ConversationList({ activeId, onNavigate }: { activeId?: string; 
                   <MoreHorizontal className="h-4 w-4" />
                 </button>
                 {menu === c.id && (
-                  <div className="absolute right-1 top-9 z-10 w-36 rounded-lg border border-border bg-surface py-1 shadow-lg animate-fade-in">
+                  <div className={cn("absolute right-1 z-10 w-36 rounded-lg border border-border bg-surface py-1 shadow-lg animate-fade-in", flipMenuUp ? "bottom-9" : "top-9")}>
                     <button type="button"
                       className="flex w-full items-center gap-2 px-3 py-1.5 text-sm hover:bg-muted"
                       onClick={() => {
@@ -137,7 +139,8 @@ export function ConversationList({ activeId, onNavigate }: { activeId?: string; 
                   </div>
                 )}
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </nav>

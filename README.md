@@ -18,7 +18,7 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-0f766e?style=flat-square" alt="MIT License" />
     <img src="https://img.shields.io/badge/node-%3E%3D22.12-0f766e?style=flat-square" alt="Node.js 22.12+" />
-    <img src="https://img.shields.io/badge/cloudflare-Workers%20Free%20Plan-f38020?style=flat-square" alt="Cloudflare Free Plan" />
+    <img src="https://img.shields.io/badge/cloudflare-Workers%20Free-f38020?style=flat-square" alt="Cloudflare Workers Free Plan" />
     <img src="https://img.shields.io/badge/languages-EN%20%7C%20PL%20%7C%20KO%20%7C%20ZH-334155?style=flat-square" alt="5 Languages" />
   </p>
 </div>
@@ -31,6 +31,8 @@
 </p>
 
 <p align="center"><em>One person. One Cloudflare account. One command. One personal AI agent.</em></p>
+
+Talorys runs on the Cloudflare Workers Free plan by default. You can skip [Files](docs/files.md) during setup or updates and enable it later in Settings → Integrations. **Cloudflare requires a payment method to activate R2 even on the free tier.**
 
 ```bash
 npx create-talorys@latest
@@ -59,6 +61,7 @@ npx create-talorys@latest
 - **Interactive AI task planning** — describe a goal (*"Plan the tasks to launch my iOS app next month"*) and Talorys proposes an editable plan card in chat. Review, edit, or remove tasks, pick a project, then confirm: nothing is created until you do, and confirming creates everything at once, exactly once.
 - **Note recovery** — when another editor changes the same note, autosave pauses so you can compare your draft with the saved version and choose which to keep. If saving fails when you switch notes or pages, reopen the note in the same tab to copy, restore or discard the draft. Unsaved drafts stay in memory and are lost on reload, closing the tab or signing out.
 - **Fast navigation (`⌘K`)** — global Command Palette for jumping to pages, notes, projects, recent chats, and quick actions, paired with a grouped desktop sidebar and a 5-slot mobile bar with a `More` sheet.
+- **Private Files & Connected Workspace (optional)** — opt in to a private Cloudflare R2 Standard library (choose **Settings → Integrations → Files & Storage** or pass `--files` on install) to upload files once, organize them in folders, link them across tasks, projects, notes (`talorys-file://`), chat, and task plans without duplicating binaries, run on-demand source-cited document Q&A with durable conversation-level document privacy, and export/restore bounded multipart SHA-256 verified backups in the browser or via the streaming CLI. Default installs require no R2 bucket or R2 subscription (see [docs/files.md](docs/files.md)).
 
 ### Memory & Intelligence
 - **Durable memory** — personal facts and preferences you can inspect, search, edit, and delete. Only the most relevant memories are sent to the model on each turn.
@@ -108,7 +111,8 @@ Browser / PWA ──HTTPS──▶ Cloudflare Pages (React app + /api Pages Func
                                ▼
                          TalorysAgent — Cloudflare Agents SDK Durable Object
                            ├─ SQLite: conversations, memories, tasks, notes, projects,
-                           │          automations, events, sessions, settings, usage
+                           │          automations, events, sessions, settings, usage, file metadata
+                           ├─ Private R2 bucket (optional): file contents and versions
                            ├─ Workers AI: @cf/zai-org/glm-4.7-flash (streaming + tool calling)
                            └─ Alarms: reminders and recurring schedules
 ```
@@ -126,10 +130,11 @@ More detail: [docs/architecture.md](docs/architecture.md).
 | --- | --- | --- |
 | **Cloudflare Pages** | Frontend + `/api` Pages Function | Yes |
 | **Cloudflare Workers** | Private API Worker | Yes |
-| **Durable Objects (SQLite)** | All data + scheduling alarms | Yes |
+| **Durable Objects (SQLite)** | Workspace records, file metadata and scheduling alarms | Yes |
 | **Workers AI** | Chat model (`@cf/zai-org/glm-4.7-flash`) | Yes, daily allocation |
+| **Cloudflare R2** *(optional)* | Private Files library (Settings or CLI) | Opt-in only; requires R2 subscription, account-wide included allowance & potential overages |
 
-Talorys does **not** provision R2, D1, KV, Vectorize, AI Search, Workflows, or any paid service.
+Core Talorys runs on the Cloudflare Workers Free plan with no R2 bucket required. Files is optional and provisioned only after explicit billing acknowledgment (in [Settings with Cloudflare authorization](docs/files.md#connect-storage-from-settings), interactive confirmation, `--files --accept-r2-billing`, or `npx create-talorys@latest enable files`). Existing installations without Files keep upgrading without R2; existing installations with Files preserve their R2 bucket automatically.
 
 ---
 
@@ -145,16 +150,17 @@ The guided installer:
 2. Verifies your Cloudflare login, or **opens Cloudflare's authorization page in your browser**.
 3. Lets you choose an account (if you have several) and an agent name.
 4. Prompts for an owner password (hidden input, strength-checked), hashes it locally with PBKDF2-SHA256, and stores it only as a Cloudflare secret.
-5. Generates a 256-bit session secret, a Web Push key pair, and unique resource names (`talorys-<id>-agent`, `talorys-<id>-web`).
-6. Deploys the private Worker (creating its SQLite Durable Object), stores secrets, and creates/deploys the Pages project with the service binding.
-7. Verifies the live deployment (frontend, auth endpoint, unauthenticated rejection, storage health) **without** running any AI inference.
-8. Prints the live `https://….pages.dev` URL reported by Cloudflare.
+5. Optionally provisions a private R2 bucket (`talorys-<id>-files`) only when you opt in (`--files`) and confirm the R2 billing disclosure (declining or lacking R2 permissions lets installation continue without Files).
+6. Generates a 256-bit session secret, a Web Push key pair, and unique resource names (`talorys-<id>-agent`, `talorys-<id>-web`).
+7. Deploys the private Worker (creating its SQLite Durable Object), stores secrets, and creates/deploys the Pages project with the service binding.
+8. Verifies the live deployment (frontend, auth endpoint, unauthenticated rejection, storage health) **without** running any AI inference.
+9. Prints the live `https://….pages.dev` URL reported by Cloudflare.
 
 It writes a `talorys/` directory containing `talorys.json` (installation id, account id, resource names, URL — **no secrets**) and deployable artifacts. Keep it for updates.
 
 > **Interrupted midway?** Re-run the same command in the same directory. It reconciles what already exists: no duplicate resources, no password re-prompt if already configured, and **no data is ever deleted**.
 
-Non-interactive installs: `TALORYS_OWNER_PASSWORD=... npx create-talorys@latest --yes --account-id <id>` (with `CLOUDFLARE_API_TOKEN` set if not logged in).
+Non-interactive installs: `TALORYS_OWNER_PASSWORD=... npx create-talorys@latest --yes --account-id <id>` (no R2 acknowledgment required without Files; add `--files --accept-r2-billing` to also provision optional R2 Files storage, and set `CLOUDFLARE_API_TOKEN` if not logged in).
 
 <details>
 <summary><strong>API token permissions (if not using browser OAuth)</strong></summary>
@@ -164,6 +170,7 @@ Browser login uses Wrangler's standard OAuth flow — no Global API Key required
 - `Account › Workers Scripts › Edit`
 - `Account › Cloudflare Pages › Edit`
 - `Account › Workers AI › Read`
+- `Account › Workers R2 Storage › Edit` *(only when enabling optional Files storage)*
 - `Account › Account Settings › Read`
 - `User › User Details › Read` *(optional; shows your email)*
 
@@ -187,7 +194,7 @@ npx create-talorys@latest reset-password
 This replaces the password secret and signs out every device.
 
 ### Where your data lives
-All data lives in a single SQLite-backed Durable Object (`personal-agent`) **inside your Cloudflare account**. Talorys contains zero telemetry, analytics, tracking, or advertising code and sends nothing to its developers.
+Your Cloudflare account stores workspace records and file metadata in a SQLite-backed Durable Object (`personal-agent`). When optional Files storage is enabled, a private R2 bucket holds uploaded files and their versions. Talorys contains no telemetry, analytics, tracking or advertising code. You can [connect Files](docs/files.md#connect-storage-from-settings) with the installer or your own private Cloudflare OAuth client. Browser authorization returns directly to your installation.
 
 Cloudflare processes your data to provide its services — including running Workers AI inference on chat messages and relevant memories included in each prompt. If you connect a remote MCP server, calling an enabled tool sends that call's arguments to that server (see [docs/mcp.md#privacy](docs/mcp.md#privacy)).
 
@@ -195,10 +202,11 @@ Cloudflare processes your data to provide its services — including running Wor
 - Personal access tokens for scripts: [docs/remote-access.md](docs/remote-access.md)
 
 ### What is free and what may cost money
-Talorys is engineered to fit the **Cloudflare Workers Free plan** and never enables paid features on its own:
+Core Talorys runs on the **Cloudflare Workers Free plan** with no R2 subscription required. Optional Files storage uses a private Cloudflare R2 Standard bucket and requires a separate R2 subscription only if you opt in.
 
+- R2 storage and operation allowances are shared across your account. Talorys tracks local usage estimates in **Settings → Integrations → Files & Storage**.
 - Free plans have account-level quotas (requests, Durable Object usage, and a daily Workers AI Neuron allocation).
-- When the daily AI allocation is exhausted, chat shows a clear message and resumes after the daily reset; everything else keeps working and your data is untouched.
+- When the daily AI allocation is exhausted, chat shows a clear message and resumes after the daily reset; AI-powered file conversion also depends on this allocation. Existing files remain available.
 - If your Cloudflare account is on a paid plan, usage beyond included amounts is billed by Cloudflare under your plan.
 
 Built-in guardrails (adjustable in **Settings → AI**): max output tokens, max context tokens (older history is summarized), max tool calls and reasoning steps per request, max AI requests per day, and max scheduled AI runs per day. Embeddings have their own daily cap; simple reminders and task digests never use AI.
@@ -217,6 +225,8 @@ The Usage panel separates **provider-reported tokens** from **fallback token est
 ### Back up & restore your data
 **Settings → Privacy → Download backup** exports `talorys-backup.json` containing conversations, memories (including history), tasks, notes, projects, settings, automations, and event configuration/history — never sessions, credentials, webhook tokens, or signing secrets.
 
+**Back up uploaded files separately.** The workspace JSON includes file metadata only. To save file contents and versions (including large libraries up to 10,000 files / 20,000 versions), use **Settings → Integrations → Files & Storage → Export Files backup** or run `npx create-talorys@latest backup-files` from your installation directory. Complete Files backups use a bounded multipart manifest format (`talorys-files-manifest.json` + numbered UTF-8 byte-bounded part files) alongside SHA-256 verified binaries, remain backward-compatible with legacy v1 single-file manifests, and report explicit completion status (`0` complete, `1` failed, `2` partial; optional `--allow-partial`). Keep both exports. See [Files backup and restore](docs/files.md#complete-backup--restore).
+
 The import limit is 25 MiB per JSON file. For larger exports, Settings offers numbered parts from one snapshot. If a record changes during export, retry the download after the edits finish. Download **all** parts before leaving the page and import them in numeric order so parent records are available first. Each file commits independently. If an import fails, earlier files remain applied and you can retry the failed file. The raw `/api/export` endpoint still returns a single snapshot. If a single record or the settings cannot fit in one file, Settings warns before offering a raw archive that cannot be imported directly.
 
 **Import** validates each file and merges it in one transaction: importing the same backup twice is safe, locally edited items newer than the backup are preserved, imported event sources/rules arrive disabled, historical events are never replayed, and backup files are treated as untrusted (new automations arrive paused; model, limits, demo mode, auto-memory, memory history, and agent name settings are kept intact).
@@ -229,7 +239,9 @@ From your `talorys/` directory:
 npx create-talorys@latest update
 ```
 
-Redeploys the latest Worker and frontend to the **same** resources — Durable Object storage is never recreated (append-only migrations), your password and sessions stay intact, and schema migrations run transactionally on first request. Also available: `status` and `doctor`.
+Existing installations without Files upgrade normally without requiring R2 (interactive updates default to **Update without Files** and remember your choice; unattended `update --yes` keeps Files off). To add optional R2 storage later, run `npx create-talorys@latest enable files` (or pass `--files --accept-r2-billing` unattended). Existing Files buckets are always preserved. See [Files setup](docs/files.md).
+
+The update redeploys the latest Worker and frontend to the **same** resources — Durable Object storage is never recreated (append-only migrations), your password and sessions stay intact, and schema migrations run transactionally on first request. Also available: `status` and `doctor`.
 
 ### Troubleshooting
 
@@ -237,7 +249,7 @@ Redeploys the latest Worker and frontend to the **same** resources — Durable O
 | --- | --- |
 | Installer stopped midway | Re-run the same command; it resumes cleanly. |
 | *"did not pass its health checks yet"* | New `pages.dev` sites can take a few minutes. Re-run. |
-| Permission errors | Use an account with Workers + Pages edit access, or a token with the permissions above. |
+| Permission errors | Use an account with Workers and Pages edit access (plus R2 edit access only when enabling optional Files), or a token with the permissions above. |
 | Chat says the AI allocation is used up | Wait for the daily reset, or enable **Demo mode** in **Settings → AI**. |
 | Locked out after failed logins | Wait 15 minutes, or run `npx create-talorys@latest reset-password`. |
 

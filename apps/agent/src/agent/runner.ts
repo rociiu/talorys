@@ -1,13 +1,14 @@
-import { type ChatMessage, type ChatStreamEvent, MCP_TOOL_PREFIX, type PendingAction, type TaskPlanDraft, type ToolActivity, WEB_SEARCH_TOOL } from "@talorys/shared";
+import { type ChatAttachmentInput, type ChatMessage, type ChatStreamEvent, FILE_LIMITS, MCP_TOOL_PREFIX, type PendingAction, type TaskPlanDraft, type ToolActivity, WEB_SEARCH_TOOL } from "@talorys/shared";
 import type { Services } from "../services/container";
-import { type AIProvider, classifyAiError, type ProviderTool, usageOfFailure } from "../ai/provider";
+import { type AIProvider, classifyAiError, estimateContextTokens, type ProviderTool, usageOfFailure } from "../ai/provider";
 import { AppError, NotFoundError } from "../api/errors";
-import { ALL_TOOLS, type LateToolSettlement, ToolExecutor, type ToolDefinition } from "../tools";
+import { ALL_TOOLS, type LateToolSettlement, type ToolContext, ToolExecutor, type ToolDefinition } from "../tools";
 import { decodeTools } from "../db/repositories/conversations";
 import { clip } from "../services/text";
 import { buildSystemPrompt } from "./prompt";
 import {
   asModelMessage,
+  buildContextWindow,
   memoryTokenBudget,
   safeClip,
   selectRelevantMemories,
@@ -26,11 +27,23 @@ import {
 import { buildFallbackResponse, isAmbiguousToolError } from "./fallback";
 import { ToolJournal } from "./tool-journal";
 import type { RunnerExtensions } from "../semantic/hooks";
+import {
+  clipTextToTokenBudget,
+  type ScopedDocumentTarget,
+  type TurnDocumentContext,
+  TurnSourceRegistry,
+  validateCitations,
+} from "../files/retrieval";
+
+const FILE_TOOL_NAMES = new Set(["search_files", "get_file_info", "search_document_content", "read_document_excerpt"]);
+const PROTECTED_MEMORY_WRITE_TOOLS = new Set(["remember", "update_memory"]);
 
 export interface TurnInput {
   conversationId?: string;
   message: string;
   retry?: boolean;
+  attachments?: ChatAttachmentInput[];
+  projectId?: string;
   signal: AbortSignal;
 }
 
@@ -182,6 +195,8 @@ export interface RunnerOptions {
   settleTimeoutMs?: number;
   /** Hard turn deadline (ms) used to cap settlement waits. */
   turnDeadlineMs?: number;
+  /** Additional built-in read-only local tools (e.g. conditional Files tools) offered in chat only. */
+  extraLocalTools?: ToolDefinition[];
 }
 
 const DEFAULT_SETTLE_TIMEOUT_MS = 2_000;
@@ -262,6 +277,7 @@ function reconcileLateToolOutcome(
 export class AgentRunner {
   private readonly settleTimeoutMs: number;
   private readonly turnDeadlineMs: number;
+  private readonly extraLocalTools: ToolDefinition[];
 
   constructor(
     private readonly services: Services,
@@ -273,13 +289,14 @@ export class AgentRunner {
   ) {
     this.settleTimeoutMs = Math.max(0, options.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS);
     this.turnDeadlineMs = Math.max(0, options.turnDeadlineMs ?? DEFAULT_TURN_DEADLINE_MS);
+    this.extraLocalTools = options.extraLocalTools ?? [];
   }
 
   /** Which rules about outside services the chat prompt needs. */
-  private promptFlags(): { externalTools: boolean; webSearch?: "auto" | "approve" } {
-    const search = this.externalTools.find((t) => t.name === WEB_SEARCH_TOOL);
+  private promptFlags(activeExternalTools: readonly ToolDefinition[]): { externalTools: boolean; webSearch?: "auto" | "approve" } {
+    const search = activeExternalTools.find((t) => t.name === WEB_SEARCH_TOOL);
     return {
-      externalTools: this.externalTools.some((t) => t.name.startsWith(MCP_TOOL_PREFIX)),
+      externalTools: activeExternalTools.some((t) => t.name.startsWith(MCP_TOOL_PREFIX)),
       ...(search ? { webSearch: search.permission === "destructive" ? "approve" : "auto" } : {}),
     };
   }
@@ -294,8 +311,11 @@ export class AgentRunner {
     if (input.conversationId && !conversation) throw new NotFoundError("Conversation not found");
     let userMessage: ChatMessage;
     let previousReply: ChatMessage | null = null;
+    let projectScopeNote: string | null = null;
+    const filesEnabled = s.files.capability().enabled;
     if (input.retry && conversation) {
       // Drop the failed assistant reply and answer the last owner message again.
+      // Retries NEVER expand or alter previously authorized document scope (input.attachments/projectId ignored).
       const last = s.conversations.lastMessage(conversation.id);
       if (last?.role === "assistant" && last.status !== "complete") previousReply = last;
       const prev = previousReply ? s.conversations.messages(conversation.id, { limit: 2 }).at(-2) : last;
@@ -306,21 +326,95 @@ export class AgentRunner {
       }
       userMessage = prev;
     } else {
-      if (!conversation) {
-        conversation = s.conversations.create(titleFromMessage(input.message));
-        yield { type: "title", conversation_id: conversation.id, title: conversation.title };
+      const requestedAttachments = input.attachments ?? [];
+      if ((requestedAttachments.length > 0 || input.projectId) && !filesEnabled) {
+        throw new AppError("FORBIDDEN", "Files is disabled in Settings.", undefined, undefined, "FILES_DISABLED");
       }
-      userMessage = s.conversations.addMessage({ conversation_id: conversation.id, role: "user", content: input.message });
+      const created = s.db.transaction(() => {
+        for (const att of requestedAttachments) {
+          s.files.links.validateAttachable(att.file_id, att.version_id);
+        }
+        let conv = conversation;
+        let titleEvent: { id: string; title: string } | null = null;
+        if (!conv) {
+          conv = s.conversations.create(titleFromMessage(input.message));
+          titleEvent = { id: conv.id, title: conv.title };
+        }
+        const msg = s.conversations.addMessage({ conversation_id: conv.id, role: "user", content: input.message });
+        // Snapshot the authorized versions before the first yield. Project membership
+        // and current versions may change between acceptance and a later retry.
+        const pinned = new Map(requestedAttachments.map((att) => [att.version_id, att]));
+        let scopeNote: string | null = null;
+        if (input.projectId && filesEnabled) {
+          const totalProjectFiles = s.files.links.countActiveProjectFileVersions(input.projectId);
+          for (const file of s.files.links.activeProjectFileVersions(input.projectId, FILE_LIMITS.maxProjectScopedFiles)) {
+            pinned.set(file.version_id, { file_id: file.file_id, version_id: file.version_id });
+          }
+          if (totalProjectFiles > FILE_LIMITS.maxProjectScopedFiles) {
+            scopeNote = `Project document scope includes the ${FILE_LIMITS.maxProjectScopedFiles} most recent active files out of ${totalProjectFiles} attached project files.`;
+          }
+        }
+        s.files.links.attachToMessage(msg.id, [...pinned.values()]);
+        if (pinned.size > 0) {
+          s.conversations.markDocumentProtected(conv.id, "attached_documents");
+          conv = { ...conv, doc_protected: true };
+        }
+        return { conv, msg, titleEvent, scopeNote };
+      });
+      conversation = created.conv;
+      userMessage = created.msg;
+      projectScopeNote = created.scopeNote;
+      if (created.titleEvent) {
+        yield { type: "title", conversation_id: created.titleEvent.id, title: created.titleEvent.title };
+      }
     }
+    if (!conversation) throw new NotFoundError("Conversation not found");
+
+    // New turns and retries use exactly the same persisted document scope.
+    const persistedAttachments = s.files.links.listForMessages([userMessage.id]).get(userMessage.id) ?? [];
+    const scopedTargets: ScopedDocumentTarget[] = [];
+    const seenTargetVersions = new Set<string>();
+    for (const att of persistedAttachments) {
+      const key = `${att.file_id ?? att.link_id}:${att.version_id ?? ""}`;
+      if (seenTargetVersions.has(key)) continue;
+      seenTargetVersions.add(key);
+      scopedTargets.push({
+        file_id: att.file_id ?? att.link_id,
+        version_id: att.version_id ?? "",
+        name: att.name ?? "Unavailable file",
+        unavailable: att.unavailable,
+        unavailable_reason: att.unavailable_reason,
+      });
+    }
+    const isDocumentTurn = scopedTargets.length > 0;
+    if (isDocumentTurn && !conversation.doc_protected) {
+      s.conversations.markDocumentProtected(conversation.id, "persisted_message_attachments");
+      conversation = { ...conversation, doc_protected: true };
+    }
+    const conversationProtected = Boolean(conversation.doc_protected) || isDocumentTurn;
+    const canRetrieveDocuments = isDocumentTurn && filesEnabled;
+    const allowedVersionIds = new Set(
+      canRetrieveDocuments
+        ? scopedTargets.filter((t) => !t.unavailable && t.version_id).map((t) => t.version_id)
+        : [],
+    );
+    // Security policy: once a conversation has consumed protected document content or metadata,
+    // disable outbound tools (web_search, MCP) and automatic memory writing for this and all future turns.
+    const activeExternalTools = conversationProtected ? [] : this.externalTools;
 
     const assistantId = crypto.randomUUID();
     const journal = new ToolJournal(s.db, userMessage.id);
     const previousEntries = journal.entries();
     const retryWrites = new Set(previousEntries.map(({ activity }) => activity.name));
 
-    const localTools = this.ext?.tools ?? ALL_TOOLS;
-    const readOnlyBuiltIns = new Set(localTools.filter((t) => t.permission === "read" && !t.external).map((t) => t.name));
-    const allReadOnlyTools = new Set([...localTools, ...this.externalTools].filter((t) => t.permission === "read").map((t) => t.name));
+    const allLocalTools = [...(this.ext?.tools ?? ALL_TOOLS), ...this.extraLocalTools];
+    const localTools = allLocalTools.filter((t) => {
+      if (!filesEnabled && FILE_TOOL_NAMES.has(t.name)) return false;
+      if (conversationProtected && PROTECTED_MEMORY_WRITE_TOOLS.has(t.name)) return false;
+      return true;
+    });
+    const readOnlyBuiltIns = new Set(allLocalTools.filter((t) => t.permission === "read" && !t.external).map((t) => t.name));
+    const allReadOnlyTools = new Set([...localTools, ...activeExternalTools].filter((t) => t.permission === "read").map((t) => t.name));
 
     const storedUncertainty = input.retry ? journal.uncertainty() : null;
     const reconciledPreviousTools = previousReply ? reconcileToolActivities(s, previousReply.tools) : [];
@@ -360,6 +454,8 @@ export class AgentRunner {
     const tools: ToolActivity[] = hasLegacyUncertainty ? [...legacyEvidenceTools] : [];
     let executor: ToolExecutor | null = null;
     let finalized = false;
+    let docContext: TurnDocumentContext | null = null;
+    let sourceRegistry = new TurnSourceRegistry();
 
     const settleBounded = async (timedOut = false): Promise<void> => {
       if (!executor) return;
@@ -415,6 +511,9 @@ export class AgentRunner {
             })
           : text;
       const hasOutstandingInFlight = (executor?.inFlightCount ?? 0) > 0;
+      const validatedCitations = status === "complete" && sourceRegistry.size > 0
+        ? validateCitations(content, sourceRegistry.all())
+        : [];
       const message = s.db.transaction(() => {
         const message = s.conversations.addMessage({
           id: assistantId,
@@ -425,6 +524,11 @@ export class AgentRunner {
           status,
           error,
         });
+        if (validatedCitations.length > 0) {
+          s.files.links.saveCitations(message.id, validatedCitations);
+          const hydrated = s.files.links.listCitationsForMessages([message.id]).get(message.id);
+          if (hydrated?.length) message.citations = hydrated;
+        }
         s.db.run(`DELETE FROM tal_chat_turns WHERE user_message_id = ?`, userMessage.id);
         // Never clear outstanding receipts while an async tool is still in flight.
         if (status === "complete" && !hasOutstandingInFlight) journal.clear();
@@ -482,36 +586,54 @@ export class AgentRunner {
 
       let history = loadRecentHistory(cursor);
 
-      // Built-in (or semantic) tools come first so an MCP tool can never shadow one;
-      // web search and MCP tools share the same budget, caps, validation and approvals.
-      executor = new ToolExecutor(
-        [...localTools, ...this.externalTools],
-        {
-          services: s,
-          timezone: settings.timezone,
-          mode: "chat",
-          conversationId: conversation.id,
-          signal: input.signal,
-          journal,
-          retryWrites,
-          retryUncertain,
-          onLateSettlement: (settlement) => {
-            if (!finalized) return;
-            reconcileLateToolOutcome(s, {
-              conversationId: conversation!.id,
-              userMessageId: userMessage.id,
-              assistantMessageId: assistantId,
-              settlement,
-              inFlightRemaining: Math.max(0, (executor?.inFlightCount ?? 1) - 1),
-            });
-          },
+      // Built-in (or semantic + file) tools come first so an MCP tool can never shadow one;
+      // web search, MCP, and memory-writing tools are excluded in document-protected conversations.
+      const toolCtx: ToolContext = {
+        services: s,
+        timezone: settings.timezone,
+        mode: "chat",
+        conversationId: conversation.id,
+        signal: input.signal,
+        journal,
+        retryWrites,
+        retryUncertain,
+        conversationProtected,
+        onDocumentAccess: (reason) => {
+          s.conversations.markDocumentProtected(conversation!.id, reason);
+          toolCtx.conversationProtected = true;
         },
+        ...(canRetrieveDocuments
+          ? {
+              documentScope: {
+                targets: scopedTargets,
+                versionIds: allowedVersionIds,
+                projectId: input.retry ? null : (input.projectId ?? null),
+                sourceRegistry,
+              },
+            }
+          : {}),
+        onLateSettlement: (settlement) => {
+          if (!finalized) return;
+          reconcileLateToolOutcome(s, {
+            conversationId: conversation!.id,
+            userMessageId: userMessage.id,
+            assistantMessageId: assistantId,
+            settlement,
+            inFlightRemaining: Math.max(0, (executor?.inFlightCount ?? 1) - 1),
+          });
+        },
+      };
+      executor = new ToolExecutor(
+        [...localTools, ...activeExternalTools],
+        toolCtx,
         { maxToolCalls: limits.maxToolCalls },
       );
       const allProviderTools = toProviderTools(executor);
       const latestModelMessage = asModelMessage(userMessage);
       const promptNow = new Date();
-      const promptFlags = this.promptFlags();
+      const promptFlags = this.promptFlags(activeExternalTools);
+      // Never run automatic memory learning in conversations that have accessed private documents.
+      const effectiveAutoMemory = conversationProtected ? false : settings.autoMemory;
 
       const retryReceipts =
         previousEntries.length || retryUncertain
@@ -527,15 +649,112 @@ export class AgentRunner {
             })
           : null;
 
+      // Integrate document context budgeting with provider-compatible token estimation,
+      // protecting mandatory prompt, retry receipts, latest owner message, and prior conversation history.
+      if (isDocumentTurn) {
+        const baseWithoutDocs = buildSystemPrompt({
+          agentName: settings.agentName,
+          timezone: settings.timezone,
+          now: promptNow,
+          autoMemory: effectiveAutoMemory,
+          memories,
+          conversationSummary: null,
+          documentProtected: conversationProtected,
+          ...(items ? { items } : {}),
+          ...promptFlags,
+        });
+        const retrySuffixForBase = retryReceipts
+          ? buildBoundedRetrySuffix(baseWithoutDocs, latestModelMessage, retryReceipts, limits.maxContextTokens)
+          : "";
+        const mandatoryBaseTokens = estimateProviderInputTokens(
+          baseWithoutDocs + retrySuffixForBase,
+          [latestModelMessage],
+          [],
+        );
+        const postMandatory = Math.max(0, limits.maxContextTokens - mandatoryBaseTokens - 48);
+
+        // Protect a floor for existing conversation history so long histories are not wiped out by document excerpts.
+        const maxPriorWindow = buildContextWindow(history, limits.maxContextTokens, cursor.createdAt, cursor.messageId, cursor.offset, { prefiltered: true });
+        const priorMessages = maxPriorWindow.messages.slice(0, -1);
+        const priorHistoryTokens = priorMessages.length > 0 ? estimateContextTokens(JSON.stringify(priorMessages)) + 4 : 0;
+        const historyFloor = Math.min(priorHistoryTokens, Math.floor(postMandatory * 0.35));
+        const budgetAfterHistory = Math.max(0, postMandatory - historyFloor);
+
+        const maxDocTokens = Math.max(
+          0,
+          Math.min(
+            FILE_LIMITS.maxRetrievalTokens,
+            Math.floor(budgetAfterHistory * FILE_LIMITS.maxRetrievalRemainingShare),
+          ),
+        );
+
+        if (canRetrieveDocuments) {
+          const extraNotes = projectScopeNote ? [projectScopeNote] : [];
+          let docBudget = maxDocTokens;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            sourceRegistry = new TurnSourceRegistry();
+            if (toolCtx.documentScope) toolCtx.documentScope.sourceRegistry = sourceRegistry;
+            docContext = s.files.retrieval.buildTurnContext(scopedTargets, userMessage.content, docBudget, {
+              registry: sourceRegistry,
+              extraNotes,
+            });
+            if (!docContext.promptSection) break;
+            const candidateSystem = buildSystemPrompt({
+              agentName: settings.agentName,
+              timezone: settings.timezone,
+              now: promptNow,
+              autoMemory: effectiveAutoMemory,
+              memories,
+              conversationSummary: null,
+              documentProtected: conversationProtected,
+              ...(items ? { items } : {}),
+              documents: docContext.promptSection,
+              ...promptFlags,
+            });
+            const candidateRetry = retryReceipts
+              ? buildBoundedRetrySuffix(candidateSystem, latestModelMessage, retryReceipts, limits.maxContextTokens)
+              : "";
+            const totalWithDocs = estimateProviderInputTokens(
+              candidateSystem + candidateRetry,
+              [latestModelMessage],
+              [],
+            );
+            const excess = totalWithDocs + 24 - limits.maxContextTokens;
+            if (excess <= 0) break;
+            docBudget = Math.max(0, docContext.estimatedTokens - excess - 16);
+            if (docBudget === 0) {
+              sourceRegistry = new TurnSourceRegistry();
+              if (toolCtx.documentScope) toolCtx.documentScope.sourceRegistry = sourceRegistry;
+              docContext = { promptSection: "", sources: [], notes: docContext.notes, estimatedTokens: 0, incomplete: true, omittedCount: docContext.sources.length };
+              break;
+            }
+          }
+        } else {
+          // Files disabled while retrying an older document message: do NOT retrieve document content.
+          const disabledNote = "Files is currently disabled in Settings, so attached document content cannot be retrieved. Tell the owner to re-enable Files in Settings if they want document analysis.";
+          const fittedDisabled = clipTextToTokenBudget(disabledNote, Math.min(80, postMandatory));
+          docContext = {
+            promptSection: fittedDisabled.text,
+            sources: [],
+            notes: [disabledNote],
+            estimatedTokens: estimateContextTokens(fittedDisabled.text),
+            incomplete: true,
+            omittedCount: scopedTargets.length,
+          };
+        }
+      }
+
       const buildSystemForSummary = (currentSummary: string | null): string => {
         const base = buildSystemPrompt({
           agentName: settings.agentName,
           timezone: settings.timezone,
           now: promptNow,
-          autoMemory: settings.autoMemory,
+          autoMemory: effectiveAutoMemory,
           memories,
           conversationSummary: currentSummary,
+          documentProtected: conversationProtected,
           ...(items ? { items } : {}),
+          ...(docContext?.promptSection ? { documents: docContext.promptSection } : {}),
           ...promptFlags,
         });
         if (!retryReceipts) return base;

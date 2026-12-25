@@ -5,6 +5,15 @@ import type { ValidationIssue } from "./validation";
 import { isValidTimeZone, scheduleSpecSchema } from "./recurrence";
 import { type TaskPlanDraft, taskPlanDraftSchema } from "./plans";
 import { DEFAULT_WEB_SEARCH, webSearchSettingsSchema } from "./web-search";
+import {
+  DEFAULT_FILE_SETTINGS,
+  FILE_LIMITS,
+  type DocumentCitation,
+  type MessageFileAttachment,
+  chatAttachmentsListSchema,
+  fileSettingsSchema,
+  fileUuidSchema,
+} from "./files";
 
 // ---------- Primitives ----------
 
@@ -116,6 +125,7 @@ export interface Project {
 export interface ProjectDetail {
   project: Project;
   task_counts: { open: number; completed: number };
+  file_count?: number;
 }
 
 export interface Conversation {
@@ -124,6 +134,8 @@ export interface Conversation {
   created_at: string;
   updated_at: string;
   message_count?: number;
+  /** True once this conversation has consumed protected document content or file metadata. */
+  doc_protected?: boolean;
 }
 
 export type PendingActionStatus = "pending" | "executing" | "approved" | "cancelled" | "expired" | "failed";
@@ -189,6 +201,10 @@ export interface ChatMessage {
   created_at: string;
   /** "import" for messages restored from a backup; they never count as live owner input. */
   source?: "chat" | "import";
+  /** Pinned file versions attached to a user message. */
+  attachments?: MessageFileAttachment[];
+  /** Validated source citations for an assistant answer over attached/scoped documents. */
+  citations?: DocumentCitation[];
 }
 
 export type AutomationStatus = "scheduled" | "running" | "paused" | "completed" | "failed";
@@ -250,6 +266,7 @@ export const taskCreateSchema = z.object({
   priority: z.enum(TASK_PRIORITIES).optional().default("medium"),
   due_at: isoDate.nullable().optional(),
   project_id: id.nullable().optional(),
+  file_ids: z.array(fileUuidSchema).max(FILE_LIMITS.maxEntityAttachmentsBatch).optional(),
 });
 export const taskUpdateSchema = z
   .object({
@@ -321,6 +338,8 @@ export const chatRequestSchema = z.object({
   conversation_id: id.optional(),
   message: shortText(16_000),
   retry: z.boolean().optional(),
+  attachments: chatAttachmentsListSchema.optional(),
+  project_id: id.optional(),
 });
 
 export const automationCreateSchema = z.object({
@@ -383,10 +402,12 @@ export const settingsSchema = z.object({
    * value (saved by a newer version, before a rollback) reads as off instead of failing validation.
    */
   webSearch: webSearchSettingsSchema.catch({ ...DEFAULT_WEB_SEARCH }),
+  /** Optional Files library preferences & local budget caps; never modified by untrusted backup imports. */
+  files: fileSettingsSchema.catch({ ...DEFAULT_FILE_SETTINGS }),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 export const settingsUpdateSchema = settingsSchema
-  .omit({ limits: true, memoryHistory: true, webSearch: true })
+  .omit({ limits: true, memoryHistory: true, webSearch: true, files: true })
   .partial()
   .extend({
     // Changes are still validated strictly; only reading stored settings is lenient.
@@ -394,6 +415,7 @@ export const settingsUpdateSchema = settingsSchema
     limits: limitsSchema.partial().optional(),
     memoryHistory: memoryHistorySettingsSchema.partial().optional(),
     webSearch: webSearchSettingsSchema.partial().optional(),
+    files: fileSettingsSchema.partial().optional(),
   });
 
 export const loginSchema = z.object({ password: z.string().min(1).max(256) });
@@ -437,6 +459,11 @@ export const backupSchema = z.object({
     event_rules: z.array(backupEntity({ id, name: z.string(), event_type: z.string() })).default([]),
     events: z.array(backupEntity({ id, source_id: id, event_type: z.string(), external_id: z.string(), title: z.string(), received_at: z.string() })).default([]),
     event_action_runs: z.array(backupEntity({ id, event_id: id, action_id: z.string(), action_type: z.string(), idempotency_key: z.string() })).default([]),
+    /** Additive metadata-only file catalog & links (never contains binary bytes, object keys or credentials). */
+    folders: z.array(backupEntity({ id, name: z.string(), created_at: z.string(), updated_at: isoDate })).default([]),
+    files: z.array(backupEntity({ id, name: z.string(), state: z.string(), created_at: z.string(), updated_at: isoDate })).default([]),
+    file_versions: z.array(backupEntity({ id, file_id: id, size_bytes: z.number(), created_at: z.string() })).default([]),
+    file_links: z.array(backupEntity({ id, entity_type: z.string(), entity_id: id, file_id: id, created_at: z.string() })).default([]),
   }),
 });
 export type Backup = z.infer<typeof backupSchema>;
@@ -453,6 +480,9 @@ export type ApiErrorCode =
   | "AI_UNAVAILABLE"
   | "AI_LIMIT_REACHED"
   | "CONFLICT"
+  | "PAYLOAD_TOO_LARGE"
+  | "UNSUPPORTED_MEDIA_TYPE"
+  | "RANGE_NOT_SATISFIABLE"
   | "NOT_CONFIGURED"
   | "SERVICE_UNAVAILABLE"
   | "INTERNAL_ERROR";
@@ -489,7 +519,40 @@ export type ApiErrorReason =
   | "MCP_URL_HTTPS_REQUIRED"
   | "MCP_URL_CREDENTIALS_FORBIDDEN"
   | "MCP_URL_FRAGMENT_FORBIDDEN"
-  | "MCP_URL_PRIVATE_HOST";
+  | "MCP_URL_PRIVATE_HOST"
+  | "FILES_NOT_CONFIGURED"
+  | "FILES_DISABLED"
+  | "FILES_STORAGE_UNAVAILABLE"
+  | "FILES_QUOTA_EXCEEDED"
+  | "FILES_COUNT_LIMIT"
+  | "FILES_UPLOAD_LIMIT"
+  | "FILES_DAILY_UPLOAD_LIMIT"
+  | "FILES_DAILY_OPS_LIMIT"
+  | "FILES_FILE_TOO_LARGE"
+  | "FILES_REVISION_CONFLICT"
+  | "FILES_IDEMPOTENCY_CONFLICT"
+  | "FILES_UPLOAD_EXPIRED"
+  | "FILES_UPLOAD_IN_PROGRESS"
+  | "FILES_UPLOAD_SIZE_MISMATCH"
+  | "FILES_UPLOAD_INVALID_STREAM"
+  | "FILES_CHECKSUM_MISMATCH"
+  | "FILES_BACKUP_INTEGRITY_ERROR"
+  | "FILES_EXPORT_SNAPSHOT_CHANGED"
+  | "FILES_BACKUP_TOO_LARGE"
+  | "FILES_CONTENT_MISSING"
+  | "FILES_UNSUPPORTED_FORMAT"
+  | "FILES_FOLDER_NOT_EMPTY"
+  | "FILES_FOLDER_CYCLE"
+  | "FILES_FOLDER_DEPTH"
+  | "FILES_FOLDER_NAME_EXISTS"
+  | "FILES_LINK_EXISTS"
+  | "FILES_SOURCE_UNAVAILABLE"
+  | "FILES_PROCESSING_LIMIT"
+  | "FILES_INDEX_FULL"
+  | "FILES_PURGE_IMPACT_CHANGED"
+  | "FILES_VERSION_MISMATCH"
+  | "FILES_EXPORT_PINNED"
+  | "FILES_EMPTY_NOT_SUPPORTED";
 
 export interface ApiErrorBody {
   error: { code: ApiErrorCode; reason?: ApiErrorReason; message: string; details?: unknown };

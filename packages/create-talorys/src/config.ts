@@ -12,6 +12,12 @@ export const DO_MIGRATIONS = [{ tag: "v1", new_sqlite_classes: ["TalorysAgent"] 
 
 export const DO_BINDING = "TalorysAgent";
 export const SERVICE_BINDING = "AGENT";
+export const FILES_R2_BINDING = "FILES";
+
+export function filesBucketName(installationId: string): string {
+  if (!/^[a-z][a-z0-9]{3,15}$/.test(installationId)) throw new Error(`Invalid installation id: ${installationId}`);
+  return `talorys-${installationId}-files`;
+}
 
 export interface ResourceNames {
   installationId: string;
@@ -40,6 +46,7 @@ export function resourceNames(installationId: string): ResourceNames {
 }
 
 export interface AgentConfigInput {
+  accountId?: string;
   workerName: string;
   installationId: string;
   version: string;
@@ -48,6 +55,8 @@ export interface AgentConfigInput {
   main?: string;
   /** Emits TALORYS_SEMANTIC_DEFAULT "on" so the agent seeds semantic recall once on first boot. */
   semanticDefault?: boolean;
+  /** Override the installation-specific bucket name when reusing an existing bucket. */
+  filesBucketName?: string;
 }
 
 /** wrangler.jsonc for the private agent Worker. */
@@ -63,9 +72,13 @@ export function generateAgentConfig(input: AgentConfigInput): Record<string, unk
     preview_urls: false,
     ai: { binding: "AI" },
     durable_objects: { bindings: [{ name: DO_BINDING, class_name: "TalorysAgent" }] },
+    ...(input.filesBucketName
+      ? { r2_buckets: [{ binding: FILES_R2_BINDING, bucket_name: input.filesBucketName }] }
+      : {}),
     migrations: DO_MIGRATIONS,
     vars: {
       TALORYS_INSTALLATION_ID: input.installationId,
+      ...(input.accountId ? { TALORYS_ACCOUNT_ID: input.accountId, TALORYS_WORKER_NAME: input.workerName } : {}),
       TALORYS_DEPLOYED_VERSION: input.version,
       TALORYS_DEFAULT_TIMEZONE: input.timezone,
       TALORYS_AGENT_NAME: input.agentName,

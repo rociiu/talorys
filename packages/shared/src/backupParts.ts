@@ -42,7 +42,7 @@ const size = (value: string) => encoder.encode(value).byteLength;
 export function* backupFragments(
   header: Omit<Backup, "data">,
   settings: unknown,
-  collections: Record<Exclude<keyof Backup["data"], "settings">, Iterable<unknown>>,
+  collections: Partial<Record<Exclude<keyof Backup["data"], "settings">, Iterable<unknown>>>,
   limit?: number,
 ) {
   const parts = limit !== undefined;
@@ -52,6 +52,7 @@ export function* backupFragments(
   if (parts && bytes + 2 > limit) { yield "null\n"; return; }
   yield first;
   for (const [name, records] of Object.entries(collections)) {
+    if (!records) continue;
     const field = JSON.stringify(name) + ":[";
     let open = false;
     for (const record of records) {

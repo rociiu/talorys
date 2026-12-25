@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { getZonedParts, type Task, type TodayEventsSummary, type TodayProject, type TodaySuggestion } from "@talorys/shared";
 import { AlarmClock, ArrowRight, ArrowUpRight, CalendarDays, CheckCircle2, ChevronRight, Circle, CircleDot, Flag, FolderKanban, Lightbulb, MessageSquare, Plus, Webhook, X } from "lucide-react";
+import { FilesAnnouncement } from "../components/files/FilesAnnouncement";
 import { OnboardingCard } from "../components/OnboardingCard";
 import { TaskEditor } from "../components/TaskEditor";
 import { actionTypeKey, EventStatusBadge } from "../components/events/EventLabels";
@@ -94,6 +95,7 @@ export default function TodayPage() {
         <TodayLoading />
       ) : (
         <div className="space-y-6 animate-fade-in">
+          <FilesAnnouncement />
           <OnboardingCard />
           {data.suggestion && suggestionVisible && <SuggestionCard suggestion={data.suggestion} onDismiss={dismissSuggestion} />}
 

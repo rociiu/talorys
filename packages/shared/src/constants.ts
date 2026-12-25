@@ -9,6 +9,8 @@ export const AGENT_INSTANCE_NAME = "personal-agent";
  */
 export const DEFAULT_MODEL = "@cf/zai-org/glm-4.7-flash";
 
+export const R2_DASHBOARD_URL = "https://dash.cloudflare.com/?to=/:account/r2/overview";
+
 export const BACKUP_FORMAT = "talorys-backup";
 export const BACKUP_VERSION = 1;
 export const BACKUP_MAX_BYTES = 25 * 1024 * 1024;

@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { Note, Project } from "@talorys/shared";
-import { ArrowLeft, ChevronDown, Crosshair, Eye, FoldHorizontal, FolderKanban, Keyboard, ListTodo, Pencil, Trash2, UnfoldHorizontal } from "lucide-react";
+import { FILE_NOTE_LINK_SCHEME, type EntityFileLink, type Note, type Project } from "@talorys/shared";
+import { ArrowLeft, ChevronDown, Crosshair, Eye, FoldHorizontal, FolderKanban, Keyboard, ListTodo, Paperclip, Pencil, Trash2, UnfoldHorizontal } from "lucide-react";
 import { Markdown } from "./Markdown";
 import { WriterEditor, type WriterHandle, taskStats, toggleTaskLine } from "./WriterEditor";
 import { Badge, Button, ConfirmDialog, ErrorNotice, Spinner } from "./ui";
 import { keys, useApiMutation, useProjects } from "../hooks/queries";
+import { fileKeys, useEntityFiles, useFileCapability } from "../hooks/files";
+import { FileAttachmentList } from "./files/FileAttachmentList";
+import { FilePicker, type PickedFileRef } from "./files/FilePicker";
 import { api, ApiError } from "../lib/api";
 import { cn, relativeTime } from "../lib/utils";
 import { useSession } from "../hooks/session";
@@ -47,6 +50,9 @@ function conflictDraft(local: NoteDraft, project: Note["project_id"] | undefined
 export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   const { t } = useI18n();
   const projects = useProjects();
+  const fileCap = useFileCapability();
+  const noteFiles = useEntityFiles("note", id, !!fileCap.data?.configured);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const { noteDrafts: drafts } = useSession();
   const toast = useToast();
   const revision = useRef(0);
@@ -239,6 +245,35 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
       onSuccess: onBack,
     },
   );
+  const attachFiles = useApiMutation(
+    async (picked: PickedFileRef[]) => {
+      for (const f of picked) {
+        await api(`/notes/${encodeURIComponent(id)}/files`, {
+          method: "POST",
+          body: { file_id: f.file_id, version_id: null },
+        });
+      }
+    },
+    {
+      invalidate: [fileKeys.entityFiles("note", id), fileKeys.all],
+      success: t("files.attached"),
+    },
+  );
+  const unlinkFile = useApiMutation(
+    (linkId: string) => api(`/notes/${encodeURIComponent(id)}/files/${encodeURIComponent(linkId)}`, { method: "DELETE" }),
+    {
+      invalidate: [fileKeys.entityFiles("note", id), fileKeys.all],
+      success: t("files.unlinked"),
+    },
+  );
+
+  const insertFileReference = useCallback((link: EntityFileLink) => {
+    if (!link.file_id || !link.file_name) return;
+    const safeLabel = link.file_name.replaceAll("[", "").replaceAll("]", "");
+    const refMd = `[${safeLabel}](${FILE_NOTE_LINK_SCHEME}${link.file_id})`;
+    setContent((prev) => (prev.trim() ? `${prev}\n${refMd}` : refMd));
+    setMode("edit");
+  }, []);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -344,7 +379,7 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
                   <Keyboard className="h-4 w-4" />
                 </Button>
                 {shortcutsOpen && (
-                  <div className="absolute left-0 top-full z-20 mt-1.5 w-60 rounded-xl border border-border bg-surface p-3 text-xs shadow-lg animate-fade-in">
+                  <div className="absolute right-0 top-full z-20 mt-1.5 w-60 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-3 text-xs shadow-lg animate-fade-in lg:left-0 lg:right-auto">
                     <p className="mb-2 font-semibold text-fg">{t("notes.shortcutsTitle")}</p>
                     <dl className="space-y-1.5 text-fg-muted">
                       {[
@@ -381,6 +416,11 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {fileCap.data?.configured && (
+            <Button variant="ghost" size="icon" onClick={() => setPickerOpen(true)} aria-label={t("files.attachFile")} title={t("files.attachFile")}>
+              <Paperclip className="h-4 w-4" />
+            </Button>
+          )}
           <Button variant="ghost" size="icon" className="hover:text-danger" onClick={() => setConfirmDelete(true)} aria-label={t("notes.deleteNote")}>
             <Trash2 className="h-4 w-4" />
           </Button>
@@ -415,6 +455,17 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
             onProjectChange={setProjectId}
             projects={projects.data ?? []}
           />
+          {fileCap.data?.configured && (noteFiles.data?.length ?? 0) > 0 && (
+            <div className="mt-4">
+              <FileAttachmentList
+                links={noteFiles.data ?? []}
+                onInsertLink={insertFileReference}
+                onUnlink={(linkId) => unlinkFile.mutate(linkId)}
+                unlinkingId={unlinkFile.isPending ? (unlinkFile.variables ?? null) : null}
+                compact
+              />
+            </div>
+          )}
           <div className="mt-7">
             {mode === "edit" ? (
               <div className="min-h-[55vh] cursor-text pb-[30vh]" onClick={(e) => e.target === e.currentTarget && editorRef.current?.focus()}>
@@ -444,6 +495,12 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
         onCancel={() => setConfirmDelete(false)}
         onConfirm={() => remove.mutate(undefined)}
         loading={remove.isPending}
+      />
+      <FilePicker
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        alreadySelectedIds={(noteFiles.data ?? []).map((l) => l.file_id).filter((x): x is string => Boolean(x))}
+        onConfirm={(picked) => attachFiles.mutate(picked)}
       />
     </div>
   );

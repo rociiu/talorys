@@ -20,7 +20,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../app";
 import { body, query } from "../middleware";
-import { ValidationError } from "../errors";
+import { AppError, ValidationError } from "../errors";
 import { localDayBounds } from "../../services/time";
 import { buildToday } from "../../services/today";
 
@@ -58,8 +58,23 @@ dataRoutes.get("/tasks/categories", (c) => {
 
 dataRoutes.post("/tasks", async (c) => {
   const input = await body(c, taskCreateSchema);
+  const s = c.env.agent.services;
   assertProject(c, input.project_id);
-  return c.json({ task: c.env.agent.services.tasks.create(input) }, 201);
+  const { file_ids, ...taskInput } = input;
+  if (file_ids && file_ids.length > 0) {
+    if (c.get("remote") || !c.get("sessionId")) {
+      throw new AppError("FORBIDDEN", "Access tokens cannot attach private files.");
+    }
+    const task = s.db.transaction(() => {
+      const uniqueIds = [...new Set(file_ids)];
+      for (const fid of uniqueIds) s.files.links.validateAttachable(fid, null);
+      const created = s.tasks.create(taskInput);
+      for (const fid of uniqueIds) s.files.links.attach("task", created.id, fid, null, { inTransaction: true });
+      return created;
+    });
+    return c.json({ task }, 201);
+  }
+  return c.json({ task: s.tasks.create(taskInput) }, 201);
 });
 
 dataRoutes.get("/tasks/:id", (c) => c.json({ task: c.env.agent.services.tasks.require(c.req.param("id")) }));
@@ -193,7 +208,12 @@ dataRoutes.get("/projects", (c) => c.json({ projects: c.env.agent.services.proje
 dataRoutes.get("/projects/:id", (c) => {
   const s = c.env.agent.services;
   const project = s.projects.require(c.req.param("id"));
-  return c.json({ project, task_counts: s.tasks.projectCounts(project.id) });
+  const fileCount = s.files.links.countForEntity("project", project.id);
+  return c.json({
+    project,
+    task_counts: s.tasks.projectCounts(project.id),
+    ...(s.files.isConfigured() || fileCount > 0 ? { file_count: fileCount } : {}),
+  });
 });
 
 dataRoutes.post("/projects", async (c) => {

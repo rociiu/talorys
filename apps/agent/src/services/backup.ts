@@ -21,13 +21,14 @@ import { ValidationError } from "../api/errors";
 import { decodeTools } from "../db/repositories/conversations";
 import { allocateNoteRevision } from "../db/repositories/notes";
 import { validateEndpoint } from "../mcp/url";
+import { FILE_BACKUP_FORMAT, FILE_BACKUP_VERSION } from "@talorys/shared";
 
 /**
  * Settings a backup may never change: they control cost and model behaviour, and a
  * backup file is untrusted input. The owner changes them in Settings instead. The agent
  * name counts because it goes into the system prompt as instructions, not marked as data.
  */
-export const IMPORT_IGNORED_SETTINGS = ["model", "limits", "demoMode", "autoMemory", "memoryHistory", "agentName", "webSearch"] as const;
+export const IMPORT_IGNORED_SETTINGS = ["model", "limits", "demoMode", "autoMemory", "memoryHistory", "agentName", "webSearch", "files"] as const;
 
 export { exportData } from "./backup-export";
 
@@ -49,6 +50,8 @@ export interface ImportSummary {
   event_rules: number;
   /** Imported historical events are never replayed. */
   events: number;
+  /** Metadata-only imported files arrive in `missing` state until verified binaries are restored. */
+  files?: number;
   ignored_settings: string[];
 }
 
@@ -98,29 +101,44 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
     }
     const projectExists = (id: unknown) => typeof id === "string" && !!db.one(`SELECT 1 AS x FROM tal_projects WHERE id = ?`, id);
     for (const c of d.conversations) {
+      const protectedFlag = c.doc_protected === true || c.doc_protected === 1 ? 1 : 0;
       // Summaries go into the system prompt but are invisible in the UI, so imported ones are
       // dropped and regenerated from the (visible) messages when needed.
-      // The guard is row-level last-writer-wins on updated_at, which also moves when a
-      // message is added (ConversationRepository.touch()): a backup exported after newer
-      // chat activity beats a rename made earlier. If renames ever need to win on their
-      // own, they need a separate title timestamp; the tests pin this behaviour.
+      // Document protection is strictly monotonic: an imported protected conversation stays
+      // protected, and an already-protected local conversation can never be unprotected by a backup.
       db.run(
-        `INSERT INTO tal_conversations (id, title, summary, summary_upto, created_at, updated_at) VALUES (?, ?, NULL, NULL, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at
-         WHERE excluded.updated_at > tal_conversations.updated_at`,
-        c.id, c.title, c.created_at, iso(c.updated_at),
+        `INSERT INTO tal_conversations (id, title, summary, summary_upto, doc_protected, doc_protected_at, doc_protected_reason, created_at, updated_at)
+         VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = CASE WHEN excluded.updated_at > tal_conversations.updated_at THEN excluded.title ELSE tal_conversations.title END,
+           updated_at = CASE WHEN excluded.updated_at > tal_conversations.updated_at THEN excluded.updated_at ELSE tal_conversations.updated_at END,
+           doc_protected = max(tal_conversations.doc_protected, excluded.doc_protected),
+           doc_protected_at = coalesce(tal_conversations.doc_protected_at, excluded.doc_protected_at),
+           doc_protected_reason = coalesce(tal_conversations.doc_protected_reason, excluded.doc_protected_reason)`,
+        c.id,
+        c.title,
+        protectedFlag,
+        protectedFlag === 1 ? now : null,
+        protectedFlag === 1 ? "backup_import" : null,
+        c.created_at,
+        iso(c.updated_at),
       );
     }
+    const FILE_TOOL_NAMES = new Set(["search_files", "get_file_info", "search_document_content", "read_document_excerpt"]);
     let messages = 0;
     for (const m of d.messages) {
       if (!db.one(`SELECT 1 AS x FROM tal_conversations WHERE id = ?`, m.conversation_id)) continue;
+      const decodedTools = decodeTools(m.tools).map(({ approval: _a, plan: _p, ...t }) => t);
       db.run(
         `INSERT INTO tal_messages (id, conversation_id, role, content, tools, status, error, created_at, source)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'import') ON CONFLICT(id) DO NOTHING`,
         // Approvals and task plans refer to drafts in the exporting instance; an imported one could only mislead.
-        m.id, m.conversation_id, m.role, m.content, JSON.stringify(decodeTools(m.tools).map(({ approval: _a, plan: _p, ...t }) => t)),
+        m.id, m.conversation_id, m.role, m.content, JSON.stringify(decodedTools),
         pick(m.status, ["complete", "error", "cancelled"], "complete"), strOrNull(m.error), m.created_at,
       );
+      if (decodedTools.some((t) => FILE_TOOL_NAMES.has(t.name))) {
+        s.conversations.markDocumentProtected(m.conversation_id, "backup_import_file_tool");
+      }
       messages++;
     }
     const statedDate = (v: unknown) => (typeof v === "string" && /^\d{4}(-\d{2}(-\d{2})?)?$/.test(v) ? v : null);
@@ -402,6 +420,60 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
         strOrNull(run.finished_at),
       );
     }
+    // Metadata-only file catalog restore: stage via FileBackupService so missing binaries are explicitly marked `missing`.
+    let importedFilesCount = 0;
+    if (d.folders.length > 0 || d.files.length > 0 || d.file_versions.length > 0 || d.file_links.length > 0) {
+      const fileRes = s.files.backup.importManifest({
+        format: FILE_BACKUP_FORMAT,
+        version: FILE_BACKUP_VERSION,
+        snapshot_id: `workspace-import-${backup.exported_at}`.slice(0, 64),
+        exported_at: backup.exported_at,
+        metadata_only: true,
+        folders: d.folders.map((f) => ({
+          id: f.id,
+          parent_id: strOrNull(f.parent_id),
+          name: f.name,
+          created_at: f.created_at,
+          updated_at: iso(f.updated_at),
+        })),
+        files: d.files.map((f) => ({
+          id: f.id,
+          folder_id: strOrNull(f.folder_id),
+          name: f.name,
+          description: str(f.description),
+          favorite: f.favorite === true,
+          current_version_id: strOrNull(f.current_version_id),
+          state: pick(f.state, ["active", "trashed", "missing"], "missing"),
+          created_at: f.created_at,
+          updated_at: iso(f.updated_at),
+          trashed_at: strOrNull(f.trashed_at),
+        })),
+        versions: d.file_versions.map((v) => ({
+          id: v.id,
+          file_id: v.file_id,
+          version_number: typeof v.version_number === "number" && Number.isInteger(v.version_number) && v.version_number >= 1 ? v.version_number : 1,
+          size_bytes: Math.max(1, Math.floor(v.size_bytes)),
+          declared_mime: str(v.declared_mime, "application/octet-stream"),
+          detected_mime: str(v.detected_mime, "application/octet-stream"),
+          sha256: typeof v.sha256 === "string" && /^[0-9a-f]{64}$/i.test(v.sha256) ? v.sha256 : null,
+          state: "missing" as const,
+          created_at: v.created_at,
+        })),
+        links: d.file_links
+          .filter((l) => ["task", "project", "note", "message"].includes(l.entity_type))
+          .map((l) => ({
+            id: l.id,
+            entity_type: l.entity_type as "task" | "project" | "note" | "message",
+            entity_id: l.entity_id,
+            file_id: l.file_id,
+            version_id: strOrNull(l.version_id),
+            created_at: l.created_at,
+          })),
+        missing_versions: d.file_versions.map((v) => v.id),
+      }, { inTransaction: true });
+      importedFilesCount = fileRes.files_imported;
+    }
+
     const settings: Record<string, unknown> = { ...d.settings };
     const ignored = IMPORT_IGNORED_SETTINGS.filter((key) => key in settings);
     for (const key of ignored) delete settings[key];
@@ -424,6 +496,7 @@ export async function importData(s: Services, raw: unknown): Promise<ImportSumma
       event_sources: eventSources,
       event_rules: eventRules,
       events: importedEvents,
+      ...(importedFilesCount > 0 ? { files: importedFilesCount } : {}),
       ignored_settings: [...ignored],
     };
   });

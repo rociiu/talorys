@@ -17,6 +17,8 @@ session secret and a Web Push key pair (browsers allow push on `localhost`). Set
 password, or delete the file to regenerate. A file made before push existed gets a
 Web Push key pair added on the next run; nothing else in it changes.
 
+`apps/agent/wrangler.jsonc` leaves the optional `FILES` R2 binding commented out by default so local dev matches the default Workers Free installation. Uncomment the `r2_buckets` line in `apps/agent/wrangler.jsonc` to test local Wrangler R2 emulation without a Cloudflare account. Run `npm run test:e2e -- files.spec.ts` for the desktop and mobile Files checks.
+
 ### Real Workers AI locally
 
 ```bash
@@ -32,7 +34,7 @@ npm run dev:remote-ai -w @talorys/agent   # instead of dev:agent
 | `npm test` | Shared, agent (inside workerd), Pages Function and installer tests |
 | `npm run test:e2e` | Playwright UI tests on an isolated local stack |
 | `npm run test:pack` | `npm pack` the installer and run it outside the monorepo |
-| `npm run test:smoke` | Optional real Cloudflare deployment test |
+| `npm run test:smoke` | [Real deployment test](deployment.md#real-account-smoke-test) (requires credentials; add `TALORYS_SMOKE_FILES=1` for optional R2 Files checks) |
 | `npm run typecheck` | TypeScript across all workspaces |
 | `npm run lint` | Biome |
 

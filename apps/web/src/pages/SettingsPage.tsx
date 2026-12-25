@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { BACKUP_MAX_BYTES, evaluatePasswordStrength, GITHUB_URL, LANGUAGES, LIMIT_CEILINGS, type Limits, type MemoryHistorySettings, type Settings, TALORYS_VERSION } from "@talorys/shared";
 import { ExternalLink, LogOut, Monitor, Moon, Sun, Upload } from "lucide-react";
@@ -11,6 +11,8 @@ import { PushNotificationsCard } from "../components/PushNotificationsCard";
 import { RemoteAccessCard } from "../components/RemoteAccessCard";
 import { McpServersCard } from "../components/McpServersCard";
 import { WebSearchCard } from "../components/WebSearchCard";
+import { InstallationHelp } from "../components/files/FilesSetup";
+import { StorageUsage } from "../components/files/StorageUsage";
 import { UsageBreakdown, UsagePricingNote } from "../components/UsageBreakdown";
 import { keys, useApiMutation, useSessions, useSetTheme, useSettings, useSystemInfo, useUpdateStatus, useUsage } from "../hooks/queries";
 import { useSession } from "../hooks/session";
@@ -95,6 +97,7 @@ export default function SettingsPage() {
           {tab === "AI" && <AiTab settings={settings} />}
           {tab === "Privacy" && <PrivacyTab />}
           {tab === "Security" && <SecurityTab />}
+          {tab === "Integrations" && <StorageUsage settings={settings} />}
           {tab === "Integrations" && <WebSearchCard settings={settings} />}
           {tab === "Integrations" && <McpServersCard />}
           {tab === "About" && <AboutTab settings={settings} />}
@@ -428,7 +431,10 @@ function PrivacyTab() {
         <div className="px-5 py-4 text-sm leading-6 text-fg-muted">
           {t("settings.yourDataExplain")}
         </div>
-        <Row label={t("settings.exportData")} hint={t("settings.exportDataHint")}>
+        <Row label={t("settings.exportData")} hint={<>
+          {t("settings.exportDataHint")} {t("files.workspaceHint")}{" "}
+          <Link to="/settings?tab=Integrations" className="font-medium text-accent hover:underline">{t("files.settingsSection")}</Link>
+        </>}>
           <BackupDownload />
         </Row>
         <Row label={t("settings.importData")} hint={t("settings.importDataHint")}>
@@ -621,8 +627,10 @@ function AboutTab({ settings }: { settings: Settings }) {
         </a>
       </Row>
       <Row label={t("settings.update")} hint={t("settings.updateHint")}>
-        <div className="flex justify-end">
-          <CopyCode>npx create-talorys@latest update</CopyCode>
+        <div className="space-y-2">
+          <CopyCode className="[&_code]:whitespace-normal">npx create-talorys@latest update</CopyCode>
+          <p className="text-xs leading-5 text-fg-muted">{t("files.updateHint")}</p>
+          <InstallationHelp />
         </div>
       </Row>
     </Section>

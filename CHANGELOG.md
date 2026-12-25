@@ -2,6 +2,19 @@
 
 All notable changes to Talorys are listed here. Versions match the `create-talorys` package.
 
+## Unreleased
+
+### Added
+
+- **Optional Talorys Files & Connected Workspace** — opt-in private personal file library backed by Cloudflare R2 Standard (`--files` / `--no-files` on install, explicit opt-in during `update`, or `enable files` later), with zero R2 requirement on default installations or default updates and graceful fallback if billing is declined or R2 access is unavailable during first-time setup. Upload once and link files across tasks, projects, notes (`talorys-file://`), chat, and interactive task plans without duplicating binaries
+- **Exact Quota Accounting, Hardened Uploads & Durable Binary Restore** — idempotent 3-step streaming uploads and durable `tal_file_restore_attempts` backup binary restoration with pre-claim stream validation, deterministic settlement on stream initialization or R2 failures (zero stranded attempts or duplicate quota releases), exact byte-length verification, incremental SHA-256 hashing, magic-byte MIME sniffing, atomic byte/file/version-count reservations, delta-based idempotent cleanup, immutable versions with replace flow, virtual folders (up to depth 16), authenticated byte-range downloads (`206`/`416`) with sandbox CSP headers, Trash/Restore, bounded incremental permanent purge, and two-directional cursor-based reconciliation
+- **Document Processing Retries, Durable Privacy & Turn-Scoped Citations** — native UTF-8 extraction for text/Markdown and consented Workers AI `toMarkdown()` conversion for PDF/DOCX/XLSX/raster images, retryable `retry_scheduled` recovery with monotonic generation + attempt lease fencing, coalesced Agents SDK future-deadline scheduling, durable conversation-level `doc_protected` privacy across follow-up turns/summaries/retries/restarts/trash/purge/restore (blocking `web_search`, `mcp_*`, `remember`, `update_memory`, and `autoMemory` at discovery and execution time), turn-scoped `TurnSourceRegistry` citations (`[S1]`) covering initial and mid-turn tool excerpts, and provider-compatible document context budgeting
+- **Large-Library Multipart Files Backup, Explicit Completion Semantics & Five-Language Localization** — bounded UTF-8 byte-sized v2 multipart Files manifest export and resumable staged import (supporting up to 10,000 files, 20,000 versions, and >25 MiB multibyte metadata without buffering the full manifest in Worker memory, with catalog-epoch snapshot consistency, export pin renewal, per-part idempotent retries, cross-part relationship validation, and legacy v1 single-manifest compatibility); unified `complete` / `partial` / `failed` completion model across browser and CLI with documented exit codes (`0` complete, `1` failed, `2` partial, plus `--allow-partial`); consistent Files-disabled capability enforcement; Settings R2 activation guide, Today announcement, health checks, and reconciliation; and complete translations across English, Polish, Korean, Simplified Chinese, and Traditional Chinese
+
+### Upgrading
+
+- Run `npx create-talorys@latest update` as usual. Migrations 20–23 add the optional Files tables, durable restore tracking, attempt fencing, reconciliation cursors, conversation-level `doc_protected` privacy columns, restore target tracking, and multipart backup export/import staging tables with catalog-epoch invalidation triggers — without affecting existing data or requiring R2. Interactive upgrades default to **Update without Files** and remember declined choices; unattended `update --yes` upgrades cleanly without R2 and preserves any previously provisioned bucket (failing closed if a provisioned bucket is missing). Run `npx create-talorys@latest enable files` whenever you want to add optional R2 storage.
+
 ## 0.5.0 — 2026-12-18
 
 ### Added

@@ -97,6 +97,72 @@ export function translateErrorReason(reason: ApiErrorReason | string, i18n: Pick
       return i18n.t("errors.mcpUrlFragmentForbidden");
     case "MCP_URL_PRIVATE_HOST":
       return i18n.t("errors.mcpUrlPrivateHost");
+    case "FILES_NOT_CONFIGURED":
+      return i18n.t("errors.filesNotConfigured");
+    case "FILES_DISABLED":
+      return i18n.t("errors.filesDisabled");
+    case "FILES_STORAGE_UNAVAILABLE":
+      return i18n.t("errors.filesStorageUnavailable");
+    case "FILES_QUOTA_EXCEEDED":
+      return i18n.t("errors.filesQuotaExceeded");
+    case "FILES_COUNT_LIMIT":
+      return i18n.t("errors.filesCountLimit");
+    case "FILES_UPLOAD_LIMIT":
+      return i18n.t("errors.filesUploadLimit");
+    case "FILES_DAILY_UPLOAD_LIMIT":
+      return i18n.t("errors.filesDailyUploadLimit");
+    case "FILES_DAILY_OPS_LIMIT":
+      return i18n.t("errors.filesDailyOpsLimit");
+    case "FILES_FILE_TOO_LARGE":
+      return i18n.t("errors.filesFileTooLarge");
+    case "FILES_EMPTY_NOT_SUPPORTED":
+      return i18n.t("errors.filesEmptyNotSupported");
+    case "FILES_REVISION_CONFLICT":
+      return i18n.t("errors.filesRevisionConflict");
+    case "FILES_IDEMPOTENCY_CONFLICT":
+      return i18n.t("errors.filesIdempotencyConflict");
+    case "FILES_UPLOAD_EXPIRED":
+      return i18n.t("errors.filesUploadExpired");
+    case "FILES_UPLOAD_IN_PROGRESS":
+      return i18n.t("errors.filesUploadInProgress");
+    case "FILES_UPLOAD_SIZE_MISMATCH":
+      return i18n.t("errors.filesUploadSizeMismatch");
+    case "FILES_CONTENT_MISSING":
+      return i18n.t("errors.filesContentMissing");
+    case "FILES_UNSUPPORTED_FORMAT":
+      return i18n.t("errors.filesUnsupportedFormat");
+    case "FILES_FOLDER_NOT_EMPTY":
+      return i18n.t("errors.filesFolderNotEmpty");
+    case "FILES_FOLDER_CYCLE":
+      return i18n.t("errors.filesFolderCycle");
+    case "FILES_FOLDER_DEPTH":
+      return i18n.t("errors.filesFolderDepth");
+    case "FILES_FOLDER_NAME_EXISTS":
+      return i18n.t("errors.filesFolderNameExists");
+    case "FILES_LINK_EXISTS":
+      return i18n.t("errors.filesLinkExists");
+    case "FILES_SOURCE_UNAVAILABLE":
+      return i18n.t("errors.filesSourceUnavailable");
+    case "FILES_PROCESSING_LIMIT":
+      return i18n.t("errors.filesProcessingLimit");
+    case "FILES_INDEX_FULL":
+      return i18n.t("errors.filesIndexFull");
+    case "FILES_PURGE_IMPACT_CHANGED":
+      return i18n.t("errors.filesPurgeImpactChanged");
+    case "FILES_VERSION_MISMATCH":
+      return i18n.t("errors.filesVersionMismatch");
+    case "FILES_EXPORT_PINNED":
+      return i18n.t("errors.filesExportPinned");
+    case "FILES_UPLOAD_INVALID_STREAM":
+      return i18n.t("errors.filesUploadInvalidStream");
+    case "FILES_CHECKSUM_MISMATCH":
+      return i18n.t("errors.filesChecksumMismatch");
+    case "FILES_BACKUP_INTEGRITY_ERROR":
+      return i18n.t("errors.filesBackupIntegrityError");
+    case "FILES_EXPORT_SNAPSHOT_CHANGED":
+      return i18n.t("errors.filesExportSnapshotChanged");
+    case "FILES_BACKUP_TOO_LARGE":
+      return i18n.t("errors.filesBackupTooLarge");
     default:
       return null;
   }
@@ -136,6 +202,10 @@ function translateValidationReason(reason: ValidationIssueReason, i18n: Pick<I18
       return i18n.t("validation.eventInvalidNavigationPath");
     case "INVALID_BASE64URL":
       return i18n.t("validation.invalidBase64url");
+    case "FILE_INVALID_NAME":
+      return i18n.t("validation.fileInvalidName");
+    case "FILE_DUPLICATE_ATTACHMENT":
+      return i18n.t("validation.fileDuplicateAttachment");
   }
 }
 

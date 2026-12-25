@@ -4,6 +4,9 @@ import type { PendingAction } from "@talorys/shared";
 import { AppError, NotFoundError } from "../api/errors";
 import type { z } from "zod";
 import type { Services } from "../services/container";
+import type { ScopedDocumentTarget, TurnSourceRegistry } from "../files/retrieval";
+
+const PROTECTED_MEMORY_WRITE_TOOLS = new Set(["remember", "update_memory"]);
 
 export type ToolPermission = "read" | "write" | "destructive";
 
@@ -33,6 +36,17 @@ export interface ToolContext {
   retryUncertain?: boolean;
   /** Called if an already-dispatched async tool finishes after the executor has been sealed. */
   onLateSettlement?: (settlement: LateToolSettlement) => void;
+  /** Explicitly approved document scope for this chat turn (attached files or explicit project scope). */
+  documentScope?: {
+    targets: readonly ScopedDocumentTarget[];
+    versionIds: ReadonlySet<string>;
+    projectId?: string | null;
+    sourceRegistry?: TurnSourceRegistry;
+  };
+  /** True once this conversation has consumed protected document content or private file metadata. */
+  conversationProtected?: boolean;
+  /** Called immediately when a file tool accesses private file metadata or content in chat. */
+  onDocumentAccess?: (reason: string) => void;
 }
 
 /** The exact target of a destructive call, resolved before anything changes. */
@@ -136,10 +150,25 @@ export class ToolExecutor {
     return this.calls >= this.limits.maxToolCalls;
   }
 
-  /** Tools permitted in this context. Scheduled runs never get write, destructive or external tools. */
+  /**
+   * Tools permitted in this context.
+   * - Scheduled runs never get write, destructive, or external tools.
+   * - Document-protected conversations never get external tools or automatic memory-writing tools.
+   */
   available(): ToolDefinition[] {
     if (this.limits.maxToolCalls <= 0) return [];
-    return this.tools.filter((t) => this.ctx.mode === "chat" || (!t.external && (t.permission === "read" || t.name === "notify_owner")));
+    const protectedConv =
+      Boolean(this.ctx.conversationProtected)
+      || (this.ctx.conversationId ? this.ctx.services.conversations.isDocumentProtected(this.ctx.conversationId) : false);
+    return this.tools.filter((t) => {
+      if (this.ctx.mode !== "chat") {
+        return !t.external && (t.permission === "read" || t.name === "notify_owner");
+      }
+      if (protectedConv && (t.external || PROTECTED_MEMORY_WRITE_TOOLS.has(t.name))) {
+        return false;
+      }
+      return true;
+    });
   }
 
   find(name: string): ToolDefinition | undefined {
@@ -210,6 +239,16 @@ export class ToolExecutor {
       throw new ToolError("This response has already finished. No additional tools can run.");
     }
     this.ctx.signal?.throwIfAborted();
+    const isProtected =
+      Boolean(this.ctx.conversationProtected)
+      || (this.ctx.conversationId ? this.ctx.services.conversations.isDocumentProtected(this.ctx.conversationId) : false);
+    const rawTool = this.tools.find((t) => t.name === name);
+    if (isProtected && rawTool?.external) {
+      throw new ToolError("External tools are disabled in conversations that have accessed private files or documents.");
+    }
+    if (isProtected && rawTool && PROTECTED_MEMORY_WRITE_TOOLS.has(rawTool.name)) {
+      throw new ToolError("Saving memories is disabled in conversations that have accessed private files or documents.");
+    }
     const tool = this.find(name);
     if (!tool) throw new ToolError(`Tool "${name}" is not available.`);
     if (this.calls >= this.limits.maxToolCalls) {
@@ -383,6 +422,9 @@ export async function runApprovedAction(tools: ToolDefinition[], ctx: ToolContex
   }
   try {
     const commit = () => {
+      if (tool.external && ctx.services.conversations.isDocumentProtected(stored.conversation_id)) {
+        throw new ToolError("External actions are disabled in conversations that have accessed private files or documents.");
+      }
       const version = targetVersion(tool, stored.target_id, ctx);
       if (version === null) throw new ToolError("This item no longer exists.");
       if (!stored.target_version || version !== stored.target_version) {

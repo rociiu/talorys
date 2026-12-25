@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isValidCalendarDate } from "./recurrence";
 import { TASK_PRIORITIES } from "./constants";
+import { FILE_LIMITS, planSourceFileSchema } from "./files";
 
 /** Size limits for a proposed task plan, enforced on the AI's proposal, on edits and on confirmation. */
 export const TASK_PLAN_LIMITS = {
@@ -52,6 +53,7 @@ export const taskPlanContentSchema = z
     description: z.string().trim().max(TASK_PLAN_LIMITS.description).default(""),
     project: planProjectSchema.default({ mode: "none" }),
     tasks: z.array(planTaskSchema).min(1, "Keep at least one task").max(TASK_PLAN_LIMITS.maxTasks),
+    source_files: z.array(planSourceFileSchema).max(FILE_LIMITS.maxChatAttachments).optional(),
   })
   .superRefine((plan, ctx) => {
     const ids = new Set<string>();
@@ -108,6 +110,11 @@ export const proposedPlanInputSchema = z.object({
     )
     .min(2)
     .max(TASK_PLAN_LIMITS.maxTasks),
+  source_files: z
+    .array(planSourceFileSchema)
+    .max(FILE_LIMITS.maxChatAttachments)
+    .optional()
+    .describe("Optional source files this plan was derived from (only use file IDs from attached or explicitly scoped documents)"),
 });
 export type ProposedPlanInput = z.infer<typeof proposedPlanInputSchema>;
 

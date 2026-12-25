@@ -13,8 +13,9 @@ export const FAKE_WRANGLER = join(dirname(fileURLToPath(import.meta.url)), "fake
 export interface FakeState {
   loggedIn: boolean;
   accounts: { id: string; name: string }[];
-  workers: Record<string, Record<string, { secrets: Record<string, { length: number; prefix: string }>; migrations: unknown[]; workers_dev: boolean; vars: Record<string, string>; deploys: number; durableObjectData: string }>>;
+  workers: Record<string, Record<string, { secrets: Record<string, { length: number; prefix: string }>; migrations: unknown[]; workers_dev: boolean; vars: Record<string, string>; r2_buckets?: { binding: string; bucket_name: string }[]; deploys: number; durableObjectData: string }>>;
   pages: Record<string, Record<string, { subdomain: string; deployments: number }>>;
+  r2?: Record<string, Record<string, { created_at: string }>>;
   calls: { key: string; args: string[]; account: string }[];
   failNext: Record<string, string>;
   subdomainSuffix?: string;
@@ -66,6 +67,7 @@ export class ScriptedUi implements Ui {
   readonly interactive: boolean;
   readonly log: string[] = [];
   readonly prompts: string[] = [];
+  readonly selectChoices: { message: string; labels: string[] }[] = [];
   constructor(
     private readonly answers: unknown[] = [],
     interactive = true,
@@ -118,6 +120,7 @@ export class ScriptedUi implements Ui {
     return this.next<string>(message);
   }
   async select<T>(message: string, choices: SelectChoice<T>[]) {
+    this.selectChoices.push({ message, labels: choices.map((c) => c.label) });
     const label = this.next<string>(message);
     const c = choices.find((x) => x.label === label);
     if (!c) throw new Error(`No choice ${label}`);

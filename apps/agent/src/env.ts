@@ -2,6 +2,8 @@ import type { TalorysAgent } from "./agent/talorys-agent";
 
 export interface Env {
   AI?: Ai;
+  /** Optional private R2 Standard bucket for the Files library. Never required by default installs. */
+  FILES?: R2Bucket;
   TalorysAgent: DurableObjectNamespace<TalorysAgent>;
   /** PBKDF2 hash of the owner password, set by the installer as a Worker secret. */
   OWNER_PASSWORD_HASH?: string;
@@ -51,5 +53,7 @@ export interface Env {
   TALORYS_AGENT_NAME?: string;
   /** Informational, written by the installer. */
   TALORYS_INSTALLATION_ID?: string;
+  TALORYS_ACCOUNT_ID?: string;
+  TALORYS_WORKER_NAME?: string;
   TALORYS_DEPLOYED_VERSION?: string;
 }

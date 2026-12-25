@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router";
 import { useSession } from "./hooks/session";
+import { FileUploadProvider } from "./hooks/files";
 import { AppShell } from "./components/AppShell";
 import { LoginPage } from "./pages/LoginPage";
 import { ChatPage } from "./pages/ChatPage";
@@ -13,9 +14,11 @@ const MemoryPage = lazy(() => import("./pages/MemoryPage"));
 const TasksPage = lazy(() => import("./pages/TasksPage"));
 const ProjectsPage = lazy(() => import("./pages/ProjectsPage"));
 const NotesPage = lazy(() => import("./pages/NotesPage"));
+const FilesPage = lazy(() => import("./pages/FilesPage"));
 const AutomationsPage = lazy(() => import("./pages/AutomationsPage"));
 const EventsPage = lazy(() => import("./pages/EventsPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const CloudflareCallback = lazy(() => import("./components/files/CloudflareSetup").then((m) => ({ default: m.CloudflareCallback })));
 const McpOAuthCallback = lazy(() => import("./components/McpServersCard").then((m) => ({ default: m.McpOAuthCallback })));
 
 function FullScreen({ children }: { children: React.ReactNode }) {
@@ -40,22 +43,26 @@ export function App() {
   if (!session.authenticated) return <LoginPage configured={session.configured} />;
 
   return (
-    <Routes>
-      <Route element={<AppShell />}>
-        <Route index element={<Navigate to="/today" replace />} />
-        <Route path="today" element={<Lazy><TodayPage /></Lazy>} />
-        <Route path="chat/:conversationId?" element={<ChatPage />} />
-        <Route path="memory" element={<Lazy><MemoryPage /></Lazy>} />
-        <Route path="tasks" element={<Lazy><TasksPage /></Lazy>} />
-        <Route path="projects/:projectId?" element={<Lazy><ProjectsPage /></Lazy>} />
-        <Route path="notes/:noteId?" element={<Lazy><NotesPage /></Lazy>} />
-        <Route path="automations" element={<Lazy><AutomationsPage /></Lazy>} />
-        <Route path="events" element={<Lazy><EventsPage /></Lazy>} />
-        <Route path="settings" element={<Lazy><SettingsPage /></Lazy>} />
-        <Route path="settings/mcp-oauth" element={<Lazy><McpOAuthCallback /></Lazy>} />
-        <Route path="*" element={<Navigate to="/today" replace />} />
-      </Route>
-    </Routes>
+    <FileUploadProvider>
+      <Routes>
+        <Route element={<AppShell />}>
+          <Route index element={<Navigate to="/today" replace />} />
+          <Route path="today" element={<Lazy><TodayPage /></Lazy>} />
+          <Route path="chat/:conversationId?" element={<ChatPage />} />
+          <Route path="memory" element={<Lazy><MemoryPage /></Lazy>} />
+          <Route path="tasks" element={<Lazy><TasksPage /></Lazy>} />
+          <Route path="projects/:projectId?" element={<Lazy><ProjectsPage /></Lazy>} />
+          <Route path="notes/:noteId?" element={<Lazy><NotesPage /></Lazy>} />
+          <Route path="files/:fileId?" element={<Lazy><FilesPage /></Lazy>} />
+          <Route path="automations" element={<Lazy><AutomationsPage /></Lazy>} />
+          <Route path="events" element={<Lazy><EventsPage /></Lazy>} />
+          <Route path="settings" element={<Lazy><SettingsPage /></Lazy>} />
+          <Route path="settings/cloudflare" element={<Lazy><CloudflareCallback /></Lazy>} />
+          <Route path="settings/mcp-oauth" element={<Lazy><McpOAuthCallback /></Lazy>} />
+          <Route path="*" element={<Navigate to="/today" replace />} />
+        </Route>
+      </Routes>
+    </FileUploadProvider>
   );
 }
 

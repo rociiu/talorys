@@ -272,8 +272,10 @@ test.describe("PR #142 UI/UX regressions", () => {
 
     try {
       // Switch to Dark and verify persistence across reload
+      const darkSave = page.waitForResponse((r) => r.url().endsWith("/api/settings") && r.request().method() === "PATCH");
       await page.getByRole("button", { name: "Dark", exact: true }).click();
       await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+      expect((await darkSave).ok()).toBeTruthy();
       await page.reload();
       await expect(page.locator("html")).toHaveClass(/\bdark\b/);
 
@@ -290,10 +292,15 @@ test.describe("PR #142 UI/UX regressions", () => {
         return route.continue();
       });
 
-      await page.getByRole("button", { name: "Light", exact: true }).click();
-      await expect(page.getByRole("alert").or(page.getByRole("status")).first()).toBeVisible();
-      await expect.poll(() => page.evaluate(() => localStorage.getItem("talorys.theme"))).toBe("system");
-      await page.unroute("**/api/settings");
+      try {
+        const failSave = page.waitForResponse((r) => r.url().endsWith("/api/settings") && r.request().method() === "PATCH");
+        await page.getByRole("button", { name: "Light", exact: true }).click();
+        expect((await failSave).status()).toBe(500);
+        await expect(page.getByRole("alert").or(page.getByRole("status")).first()).toBeVisible();
+        await expect.poll(() => page.evaluate(() => localStorage.getItem("talorys.theme"))).toBe("system");
+      } finally {
+        if (!page.isClosed()) await page.unrouteAll({ behavior: "wait" });
+      }
 
       // Serialized persistence: clicking Dark then Light while Dark is delayed must never overlap writes
       // and must persist Light on the server across reload.
@@ -302,6 +309,7 @@ test.describe("PR #142 UI/UX regressions", () => {
         releaseFirst = r;
       });
       const seenThemes: string[] = [];
+      const completedThemes: string[] = [];
       let activeWrites = 0;
       let maxActiveWrites = 0;
       await page.route("**/api/settings", async (route) => {
@@ -309,23 +317,40 @@ test.describe("PR #142 UI/UX regressions", () => {
         const body = route.request().postDataJSON() as { theme?: string };
         if (!body?.theme) return route.continue();
         seenThemes.push(body.theme);
+        const isFirst = seenThemes.length === 1;
         activeWrites++;
         maxActiveWrites = Math.max(maxActiveWrites, activeWrites);
-        if (seenThemes.length === 1) await firstGate;
-        const response = await route.fetch();
-        activeWrites--;
-        return route.fulfill({ response });
+        let response: Awaited<ReturnType<typeof route.fetch>>;
+        try {
+          if (isFirst) await firstGate;
+          response = await route.fetch();
+        } finally {
+          activeWrites--;
+        }
+        await route.fulfill({ response });
+        completedThemes.push(body.theme);
       });
 
-      await page.getByRole("button", { name: "Dark", exact: true }).click();
-      await expect.poll(() => seenThemes.length).toBe(1);
-      await page.getByRole("button", { name: "Light", exact: true }).click();
-      // While Dark is still pending, Light must remain queued (no overlapping PATCH)
-      expect(seenThemes).toEqual(["dark"]);
-      releaseFirst();
-      await expect.poll(() => seenThemes).toEqual(["dark", "light"]);
-      expect(maxActiveWrites).toBe(1);
-      await page.unroute("**/api/settings");
+      try {
+        await page.getByRole("button", { name: "Dark", exact: true }).click();
+        await expect.poll(() => seenThemes.length).toBe(1);
+        await page.getByRole("button", { name: "Light", exact: true }).click();
+        // While Dark is still pending, Light must remain queued (no overlapping PATCH)
+        expect(seenThemes).toEqual(["dark"]);
+        const lightSave = page.waitForResponse((r) => {
+          if (!r.url().endsWith("/api/settings") || r.request().method() !== "PATCH") return false;
+          const body = r.request().postDataJSON() as { theme?: string } | null;
+          return body?.theme === "light";
+        });
+        releaseFirst();
+        await expect.poll(() => completedThemes.length).toBe(2);
+        expect((await lightSave).ok()).toBeTruthy();
+        expect(seenThemes).toEqual(["dark", "light"]);
+        expect(maxActiveWrites).toBe(1);
+      } finally {
+        releaseFirst();
+        if (!page.isClosed()) await page.unrouteAll({ behavior: "wait" });
+      }
 
       await page.reload();
       await expect(page.locator("html")).not.toHaveClass(/\bdark\b/);
@@ -491,6 +516,24 @@ test.describe("PR #142 UI/UX regressions", () => {
 
     const drawer = page.getByRole("dialog", { name: "More" });
     await expect(drawer).toBeVisible();
+
+    // Bottom sheet must span full viewport width and sit flush at the bottom on narrow and wide mobile viewports.
+    const assertBottomSheetPosition = async () => {
+      const vp = page.viewportSize()!;
+      const box = await drawer.boundingBox();
+      expect(box).not.toBeNull();
+      expect(Math.abs(box!.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box!.width - vp.width)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box!.y + box!.height - vp.height)).toBeLessThanOrEqual(1);
+    };
+    await assertBottomSheetPosition();
+
+    // Also verify wide mobile / small tablet (< 768px, e.g. 634x524) where max-w-lg previously left side gaps.
+    const origViewport = page.viewportSize()!;
+    await page.setViewportSize({ width: 634, height: 524 });
+    await assertBottomSheetPosition();
+    await page.setViewportSize(origViewport);
+
     for (const label of ["Projects", "Memory", "Automations", "Events", "Settings"]) {
       await expect(drawer.getByRole("link", { name: label })).toBeVisible();
     }
@@ -513,5 +556,92 @@ test.describe("PR #142 UI/UX regressions", () => {
     await expect(page).toHaveURL(/\/settings/);
     const settingsOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(settingsOverflow).toBeLessThanOrEqual(page.viewportSize()!.width);
+  });
+
+  test("all modals, drawers, command palette, and popovers stay inside mobile viewports @mobile", async ({ page, isMobile }) => {
+    test.skip(!isMobile, "mobile only");
+    await login(page);
+    const origViewport = page.viewportSize()!;
+
+    const expectWithinViewport = async (locator: ReturnType<Page["locator"]>, margin = 0) => {
+      const vp = page.viewportSize()!;
+      const box = await locator.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.x).toBeGreaterThanOrEqual(margin - 1);
+      expect(box!.y).toBeGreaterThanOrEqual(margin - 1);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(vp.width - margin + 1);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(vp.height - margin + 1);
+      return box!;
+    };
+
+    try {
+      // 1. NotificationCenter (right Drawer) stays flush right and full-height on narrow & wide mobile.
+      for (const vp of [{ width: 360, height: 640 }, { width: 634, height: 524 }]) {
+        await page.setViewportSize(vp);
+        await page.getByRole("button", { name: /Notifications/i }).first().click();
+        const notifDrawer = page.getByRole("dialog", { name: "Notifications" });
+        await expect(notifDrawer).toBeVisible();
+        const box = await expectWithinViewport(notifDrawer);
+        expect(Math.abs(box.y)).toBeLessThanOrEqual(1);
+        expect(Math.abs(box.height - vp.height)).toBeLessThanOrEqual(1);
+        expect(Math.abs(box.x + box.width - vp.width)).toBeLessThanOrEqual(1);
+        await page.keyboard.press("Escape");
+        await expect(notifDrawer).toBeHidden();
+      }
+
+      // 2. CommandPalette stays within viewport on narrow mobile and short landscape, and shows mobile Close button.
+      for (const vp of [{ width: 360, height: 640 }, { width: 667, height: 375 }]) {
+        await page.setViewportSize(vp);
+        await page.getByRole("button", { name: "Quick search" }).first().click();
+        const palette = page.locator("dialog[data-command-palette]");
+        await expect(palette).toBeVisible();
+        await expectWithinViewport(palette, 8);
+        if (vp.width < 640) {
+          await palette.getByRole("button", { name: "Close" }).click();
+        } else {
+          await page.keyboard.press("Escape");
+        }
+        await expect(palette).toBeHidden();
+      }
+
+      // 3. ChatUsage popover & Chat Conversations left Drawer stay within narrow (360px) and wide (634px) mobile viewports.
+      await page.goto("/chat");
+      for (const vp of [{ width: 360, height: 640 }, { width: 634, height: 524 }]) {
+        await page.setViewportSize(vp);
+        await page.getByRole("button", { name: /AI usage/i }).click();
+        const usagePopover = page.getByRole("dialog", { name: /Today/i });
+        await expect(usagePopover).toBeVisible();
+        await expectWithinViewport(usagePopover, 4);
+        await page.keyboard.press("Escape");
+        await expect(usagePopover).toBeHidden();
+
+        await page.getByRole("button", { name: /Conversation history/i }).click();
+        const leftDrawer = page.getByRole("dialog", { name: "Conversations" });
+        await expect(leftDrawer).toBeVisible();
+        const lBox = await expectWithinViewport(leftDrawer);
+        expect(Math.abs(lBox.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(lBox.y)).toBeLessThanOrEqual(1);
+        expect(Math.abs(lBox.height - vp.height)).toBeLessThanOrEqual(1);
+        await page.keyboard.press("Escape");
+        await expect(leftDrawer).toBeHidden();
+      }
+
+      // 4. Centered Dialog modal fits cleanly within narrow portrait (360x640) and short landscape (667x375) without clipping footer.
+      await page.goto("/automations");
+      for (const vp of [{ width: 360, height: 640 }, { width: 667, height: 375 }]) {
+        await page.setViewportSize(vp);
+        await page.getByRole("button", { name: "New", exact: true }).click();
+        const dialog = page.getByRole("dialog", { name: "New automation" });
+        await expect(dialog).toBeVisible();
+        await expectWithinViewport(dialog, 8);
+        const createBtn = dialog.getByRole("button", { name: "Create" });
+        await expect(createBtn).toBeVisible();
+        await expectWithinViewport(createBtn, 4);
+        await page.keyboard.press("Escape");
+        await expect(dialog).toBeHidden();
+      }
+    } finally {
+      await page.setViewportSize(origViewport);
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { DEFAULT_LIMITS, DEFAULT_MODEL, DEFAULT_MEMORY_HISTORY, DEFAULT_WEB_SEARCH, type Settings, settingsSchema, settingsUpdateSchema } from "@talorys/shared";
+import { DEFAULT_FILE_SETTINGS, DEFAULT_LIMITS, DEFAULT_MODEL, DEFAULT_MEMORY_HISTORY, DEFAULT_WEB_SEARCH, type Settings, settingsSchema, settingsUpdateSchema } from "@talorys/shared";
 import type { z } from "zod";
 import { type Database, now } from "../db/database";
 import { ValidationError } from "../api/errors";
@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS: Settings = {
   memoryHistory: { ...DEFAULT_MEMORY_HISTORY },
   updateCheck: true,
   webSearch: { ...DEFAULT_WEB_SEARCH },
+  files: { ...DEFAULT_FILE_SETTINGS },
 };
 
 const SETTINGS_KEY = "app.settings";
@@ -37,6 +38,7 @@ export class SettingsService {
       limits: { ...DEFAULT_SETTINGS.limits, ...(stored.limits ?? {}) },
       memoryHistory: { ...DEFAULT_SETTINGS.memoryHistory, ...(stored.memoryHistory ?? {}) },
       webSearch: { ...DEFAULT_SETTINGS.webSearch, ...(stored.webSearch ?? {}) },
+      files: { ...DEFAULT_SETTINGS.files, ...(stored.files ?? {}) },
     };
     const parsed = settingsSchema.safeParse(merged);
     if (parsed.success) return parsed.data;
@@ -55,6 +57,7 @@ export class SettingsService {
       limits: { ...current.limits, ...stripUndefined(parsedPatch.data.limits ?? {}) },
       memoryHistory: { ...current.memoryHistory, ...stripUndefined(parsedPatch.data.memoryHistory ?? {}) },
       webSearch: { ...current.webSearch, ...stripUndefined(parsedPatch.data.webSearch ?? {}) },
+      files: { ...current.files, ...stripUndefined(parsedPatch.data.files ?? {}) },
     };
     const parsed = settingsSchema.safeParse(next);
     if (!parsed.success) throw ValidationError.fromZod(parsed.error);

@@ -7,6 +7,7 @@
 | Web app (React, Vite, Tailwind, TanStack Query, React Router) | `apps/web/src` | Cloudflare Pages (static) |
 | API proxy | `apps/web/functions/api/[[path]].ts` | Pages Function |
 | Agent Worker (Hono API + `TalorysAgent`) | `apps/agent/src` | Cloudflare Workers + Durable Objects |
+| Private file storage *(optional)* | `apps/agent/src/files` | Cloudflare R2 Standard via optional Worker `FILES` binding |
 | Shared schemas, recurrence, crypto | `packages/shared` | Bundled into all of the above |
 | Installer | `packages/create-talorys` | The owner's machine (Node.js) |
 
@@ -311,7 +312,13 @@ confirming. A turn the owner stops withdraws any plan it proposed.
 `tal_login_attempts`, `tal_usage_daily`, `tal_model_usage_daily`,
 `tal_memory_reviews`, `tal_push_subscriptions`, `tal_event_sources`,
 `tal_events`, `tal_event_rules`, `tal_event_action_runs`, `tal_event_dedup`,
-`tal_event_daily_counts`, plus FTS tables. Migration 3
+`tal_event_daily_counts`, Files tables (`tal_file_revision_seq`,
+`tal_folders`, `tal_files`, `tal_file_versions`, `tal_file_uploads`,
+`tal_file_upload_attempts`, `tal_file_jobs`, `tal_file_derivatives`,
+`tal_file_documents`, `tal_file_chunks`, `tal_file_chunks_fts`,
+`tal_file_usage`, `tal_file_ops_daily`, `tal_file_cleanup_queue`,
+`tal_file_export_pins`, `tal_task_files`, `tal_project_files`,
+`tal_note_files`, `tal_message_files`, `tal_message_citations`), plus FTS tables. Migration 3
 added `tal_messages.source` (chat or import); migration 4 added memory lifecycle
 columns (`status`, `superseded_by`, `valid_from`, `valid_until`) and the
 `tal_memory_reviews` table; existing memories default to `active`. Migration 5
@@ -333,7 +340,62 @@ migration 18 adds `tal_pending_actions.claimed_at`, `tal_conversations.summary_u
 migration 19 adds `tal_chat_turn_uncertainty` for durable legacy retry protection,
 `tal_conversations.summary_upto_offset` for resumable Unicode-safe summary cursors,
 and `tal_mcp_servers.auth_generation` for OAuth authorization identity binding (conservatively
-invalidating unclaimed pre-migration pending MCP approvals).
+invalidating unclaimed pre-migration pending MCP approvals);
+migration 20 adds the Files & Connected Workspace schema (folders, immutable file
+versions, durable 3-step upload sessions/attempts, background jobs/cleanup queue, bounded
+extracted document chunks + FTS5 index, usage/ops ledgers, export pins, and typed
+task/project/note/message file link tables) with export snapshot invalidation triggers;
+migration 21 hardens Files with strictly additive columns and tables: conversation-level
+`doc_protected` privacy flags (with conservative backfill), `tal_file_restore_attempts`
+for durable binary restore tracking, `reserved_files` / `reserved_versions` and
+`reconcile_version_cursor` / `reconcile_derivative_cursor` on `tal_file_usage` (with exact
+ledger recomputation), monotonic `last_generation` + `active_attempt_token` / `attempt_token`
+lease fencing on document extraction artifacts, and `chunk_locator` on `tal_message_citations`.
+Migration 22 adds `tal_file_restore_targets` to track the intended current version across
+workspace backup parts and binary uploads. The file revision prevents a late restore
+from replacing a newer local edit.
+Migration 23 adds bounded multipart Files backup support: `tal_file_catalog_epoch` with
+mutation triggers across all seven Files catalog tables for snapshot consistency,
+`tal_file_export_sessions` for cursor-based UTF-8 byte-bounded part streaming, and
+`tal_file_import_sessions` / `tal_file_import_parts` / `tal_file_import_{folders,files,versions,links,pending}`
+for isolated, resumable, cross-part-validated staged imports.
+
+## Files & Storage (R2, optional)
+
+`apps/agent/src/files/` — see [files.md](files.md).
+
+- **Storage adapter (`files/storage.ts`)**: narrow `FileStorage` interface backed by
+  `R2FileStorage` (strictly scoped to `talorys/<installation_id>/`) when the optional `FILES`
+  R2 binding is present. Without `FILES`, core Talorys runs normally on Workers Free, the Files
+  nav link stays hidden, and file write routes return `503 FILES_NOT_CONFIGURED`.
+- **Quota ledger (`files/quota.ts`)**: exact, idempotent accounting upholding
+  `total_managed_bytes = committed_bytes + reserved_bytes + derivative_bytes + cleanup_bytes`
+  plus atomic file/version count reservations, delta-based cleanup queueing, single-release
+  cleanup completion, explicit derivative ownership, and deterministic consistency verification.
+- **3-step uploads & durable restore (`files/uploads.ts`, `files/backup.ts`, `files/backup-multipart.ts`)**: idempotent
+  capacity reservation, pre-claim stream validation, protected stream initialization with
+  deterministic failure settlement (no stranded `receiving` attempts or premature cleanup),
+  raw binary streaming with exact byte-length enforcement (0-byte files rejected), incremental
+  SHA-256 hashing, magic-byte MIME sniffing, distinct attempt keys, claim generation fencing,
+  bounded UTF-8 cursor-based v2 multipart manifest export/staged import (with legacy v1
+  compatibility), durable `tal_file_restore_attempts` tracking with concurrency fencing and
+  orphan cleanup, and zero SQLite transactions held across R2 I/O.
+- **Document extraction, privacy, citations & budgeting (`files/processing.ts`, `files/retrieval.ts`,
+  `agent/runner.ts`, `tools/registry.ts`)**: on-demand native UTF-8 or consented Workers AI
+  `toMarkdown()` conversion (PDF/DOCX/XLSX/raster images), 512 KiB canonical Markdown
+  derivative in R2, retryable `retry_scheduled` recovery preserving `pending_generation`,
+  monotonic generation + attempt lease fencing across all async boundaries, durable
+  conversation-level `doc_protected` state blocking outbound tools (`web_search`, `mcp_*`),
+  memory writes (`remember`, `update_memory`), `autoMemory`, and pending external approvals at
+  discovery and execution time, turn-scoped `TurnSourceRegistry` citations covering initial
+  and mid-turn document tool excerpts, and provider-compatible token budgeting integrated with
+  `context-budget.ts`.
+- **Durable scheduling, bounded purge & cursor reconciliation (`files/jobs.ts`)**: coalesced
+  Agents SDK scheduler (`runFileJobs`) computing the minimum across queued/retry jobs, future
+  cleanup retries, running job leases, active upload/restore/pin expirations, and maintenance
+  deadlines (with 60s storage outage backoff and restart repair); bounded incremental R2
+  batch-delete purges; and two-directional persistent-cursor reconciliation (R2 prefix → SQLite
+  and SQLite versions/derivatives → R2).
 
 ## Event Ingestion Pipeline
 
@@ -370,7 +432,10 @@ invalidating unclaimed pre-migration pending MCP approvals).
 
 ## Free-tier choices
 
-No KV/D1/R2/Vectorize/Workflows. One Durable Object holds everything. Static
+Core Talorys runs on the Cloudflare Workers Free plan: a single SQLite-backed Durable Object
+holds all workspace data and metadata with no R2 bucket required. Optional Files storage uses
+a separate R2 subscription with account-wide overage caveats only if explicitly opted in
+(see [files.md](files.md)). Static
 assets are served without invoking Functions (Pages routes only `/api/*` to the
 function). Reminders and digests are deterministic. Chat context allocation
 (`agent/context-budget.ts`) reserves mandatory system instructions and the full

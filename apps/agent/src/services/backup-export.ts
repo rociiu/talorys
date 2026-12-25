@@ -15,13 +15,22 @@ function parse(value: unknown, fallback: unknown) {
 
 // Explicit projections keep credentials, session state and derived indexes out
 // of both export formats. Parents must precede children across file boundaries.
-function collections({ db }: Services) {
+function collections({ db }: Services): Partial<Record<Collection, Iterable<RecordRow>>> {
   function* rows(sql: string, transform?: (row: RecordRow) => RecordRow, ...args: number[]) {
     for (const row of db.iterate<RecordRow>(sql, ...args)) yield transform ? transform(row) : row;
   }
+  const hasFileData =
+    !!db.one(`SELECT 1 AS x FROM tal_folders LIMIT 1`)
+    || !!db.one(`SELECT 1 AS x FROM tal_files WHERE state IN ('active','trashed','missing') LIMIT 1`);
   return {
     projects: rows(`SELECT * FROM tal_projects ORDER BY created_at`),
-    conversations: rows(`SELECT id, title, summary, summary_upto, created_at, updated_at FROM tal_conversations ORDER BY created_at`),
+    conversations: rows(
+      `SELECT id, title, summary, summary_upto, doc_protected, created_at, updated_at FROM tal_conversations ORDER BY created_at`,
+      (row) => {
+        const { doc_protected, ...rest } = row;
+        return doc_protected === 1 ? { ...rest, doc_protected: true } : rest;
+      },
+    ),
     messages: rows(`SELECT id, conversation_id, role, content, tools, status, error, created_at FROM tal_messages ORDER BY created_at ASC, rowid ASC`),
     // Walk backwards from current facts. LEFT JOIN also retains orphaned rows.
     memories: rows(`WITH RECURSIVE chain(id, depth) AS (
@@ -50,7 +59,30 @@ function collections({ db }: Services) {
     event_action_runs: rows(`SELECT id, event_id, rule_id, rule_name, rule_version, action_id, action_type, status, idempotency_key,
       attempts, target_entity_type, target_entity_id, error, created_at, started_at, finished_at
       FROM tal_event_action_runs ORDER BY created_at DESC LIMIT ?`, (row) => row, EVENT_LIMITS.maxRetainedEvents * 2),
-  } satisfies Record<Collection, Iterable<RecordRow>>;
+    // Additive metadata-only file catalog & links: included only when files/folders exist so standard backups keep identical keys.
+    ...(hasFileData
+      ? {
+          folders: rows(`WITH RECURSIVE tree(id, depth) AS (
+            SELECT id, 0 FROM tal_folders WHERE parent_id IS NULL
+            UNION ALL SELECT f.id, t.depth + 1 FROM tal_folders f JOIN tree t ON f.parent_id = t.id WHERE t.depth < 20
+          ) SELECT f.id, f.parent_id, f.name, f.created_at, f.updated_at
+            FROM tal_folders f LEFT JOIN tree t ON t.id = f.id ORDER BY coalesce(t.depth, 999) ASC, f.created_at ASC`),
+          files: rows(`SELECT id, folder_id, name, description, favorite, current_version_id, state, created_at, updated_at, trashed_at
+            FROM tal_files WHERE state IN ('active','trashed','missing') ORDER BY created_at ASC`, (row) => ({
+            ...row, favorite: row.favorite === 1,
+          })),
+          file_versions: rows(`SELECT v.id, v.file_id, v.version_number, v.size_bytes, v.declared_mime, v.detected_mime, v.sha256, v.state, v.created_at
+            FROM tal_file_versions v JOIN tal_files f ON f.id = v.file_id
+            WHERE f.state IN ('active','trashed','missing') AND v.state IN ('ready','missing')
+            ORDER BY v.created_at ASC, v.version_number ASC`),
+          file_links: rows(`SELECT id, 'task' AS entity_type, task_id AS entity_id, file_id, version_id, created_at FROM tal_task_files
+            UNION ALL SELECT id, 'project' AS entity_type, project_id AS entity_id, file_id, version_id, created_at FROM tal_project_files
+            UNION ALL SELECT id, 'note' AS entity_type, note_id AS entity_id, file_id, version_id, created_at FROM tal_note_files
+            UNION ALL SELECT id, 'message' AS entity_type, message_id AS entity_id, file_id, version_id, created_at FROM tal_message_files
+            WHERE unavailable = 0 AND file_id IS NOT NULL`),
+        }
+      : {}),
+  };
 }
 
 function fragments(s: Services, parts: boolean, limit: number) {

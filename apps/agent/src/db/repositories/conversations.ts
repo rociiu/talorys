@@ -19,6 +19,41 @@ export interface ConversationRecord extends Conversation {
   summary_upto: string | null;
   summary_upto_id: string | null;
   summary_upto_offset: number | null;
+  doc_protected: boolean;
+  doc_protected_at?: string | null;
+  doc_protected_reason?: string | null;
+}
+
+interface ConversationRow {
+  id: string;
+  title: string;
+  summary: string | null;
+  summary_upto: string | null;
+  summary_upto_id: string | null;
+  summary_upto_offset: number | null;
+  doc_protected: number;
+  doc_protected_at: string | null;
+  doc_protected_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  message_count?: number;
+}
+
+function toConversationRecord(row: ConversationRow): ConversationRecord {
+  return {
+    id: row.id,
+    title: row.title,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    ...(row.message_count !== undefined ? { message_count: row.message_count } : {}),
+    doc_protected: row.doc_protected === 1,
+    summary: row.summary,
+    summary_upto: row.summary_upto,
+    summary_upto_id: row.summary_upto_id,
+    summary_upto_offset: row.summary_upto_offset,
+    doc_protected_at: row.doc_protected_at,
+    doc_protected_reason: row.doc_protected_reason,
+  };
 }
 
 export interface SummaryCursorQuery {
@@ -60,28 +95,46 @@ export class ConversationRepository {
   constructor(private readonly db: Database) {}
 
   list(opts: { q?: string; limit?: number } = {}): Conversation[] {
-    if (opts.q) {
-      const pattern = likePattern(opts.q);
-      return this.db.all<Conversation>(
-        `SELECT c.id, c.title, c.created_at, c.updated_at,
-           (SELECT count(*) FROM tal_messages m WHERE m.conversation_id = c.id) AS message_count
-         FROM tal_conversations c
-         WHERE c.title LIKE ? ESCAPE '\\'
-            OR EXISTS (SELECT 1 FROM tal_messages m WHERE m.conversation_id = c.id AND m.content LIKE ? ESCAPE '\\')
-         ORDER BY c.updated_at DESC LIMIT ?`,
-        pattern, pattern, opts.limit ?? 50,
-      );
+    interface ListRow {
+      id: string;
+      title: string;
+      created_at: string;
+      updated_at: string;
+      doc_protected: number;
+      message_count: number;
     }
-    return this.db.all<Conversation>(
-      `SELECT c.id, c.title, c.created_at, c.updated_at,
-         (SELECT count(*) FROM tal_messages m WHERE m.conversation_id = c.id) AS message_count
-       FROM tal_conversations c ORDER BY c.updated_at DESC LIMIT ?`,
-      opts.limit ?? 200,
-    );
+    const rows = opts.q
+      ? (() => {
+          const pattern = likePattern(opts.q);
+          return this.db.all<ListRow>(
+            `SELECT c.id, c.title, c.created_at, c.updated_at, c.doc_protected,
+               (SELECT count(*) FROM tal_messages m WHERE m.conversation_id = c.id) AS message_count
+             FROM tal_conversations c
+             WHERE c.title LIKE ? ESCAPE '\\'
+                OR EXISTS (SELECT 1 FROM tal_messages m WHERE m.conversation_id = c.id AND m.content LIKE ? ESCAPE '\\')
+             ORDER BY c.updated_at DESC LIMIT ?`,
+            pattern, pattern, opts.limit ?? 50,
+          );
+        })()
+      : this.db.all<ListRow>(
+          `SELECT c.id, c.title, c.created_at, c.updated_at, c.doc_protected,
+             (SELECT count(*) FROM tal_messages m WHERE m.conversation_id = c.id) AS message_count
+           FROM tal_conversations c ORDER BY c.updated_at DESC LIMIT ?`,
+          opts.limit ?? 200,
+        );
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+      message_count: r.message_count,
+      ...(r.doc_protected === 1 ? { doc_protected: true } : {}),
+    }));
   }
 
   get(id: string): ConversationRecord | null {
-    return this.db.one<ConversationRecord>(`SELECT * FROM tal_conversations WHERE id = ?`, id);
+    const row = this.db.one<ConversationRow>(`SELECT * FROM tal_conversations WHERE id = ?`, id);
+    return row ? toConversationRecord(row) : null;
   }
 
   require(id: string): ConversationRecord {
@@ -97,16 +150,41 @@ export class ConversationRepository {
       title,
       created_at: ts,
       updated_at: ts,
+      doc_protected: false,
       summary: null,
       summary_upto: null,
       summary_upto_id: null,
       summary_upto_offset: null,
+      doc_protected_at: null,
+      doc_protected_reason: null,
     };
     this.db.run(
       `INSERT INTO tal_conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)`,
       c.id, c.title, c.created_at, c.updated_at,
     );
     return c;
+  }
+
+  /**
+   * Monotonically marks a conversation as having consumed protected document content or metadata.
+   * Once set, this flag is never cleared across turns, retries, summaries, restarts, or file deletions.
+   */
+  markDocumentProtected(id: string, reason: string): void {
+    const ts = now();
+    this.db.run(
+      `UPDATE tal_conversations
+       SET doc_protected = 1,
+           doc_protected_at = coalesce(doc_protected_at, ?),
+           doc_protected_reason = coalesce(doc_protected_reason, ?)
+       WHERE id = ?`,
+      ts,
+      reason.slice(0, 64),
+      id,
+    );
+  }
+
+  isDocumentProtected(id: string): boolean {
+    return this.db.one<{ p: number }>(`SELECT doc_protected AS p FROM tal_conversations WHERE id = ?`, id)?.p === 1;
   }
 
   rename(id: string, title: string): ConversationRecord {
@@ -134,6 +212,8 @@ export class ConversationRepository {
       this.db.run(`DELETE FROM tal_chat_turn_uncertainty WHERE user_message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ?)`, id);
       this.db.run(`DELETE FROM tal_pending_actions WHERE conversation_id = ?`, id);
       this.db.run(`DELETE FROM tal_task_plan_drafts WHERE conversation_id = ?`, id);
+      this.db.run(`DELETE FROM tal_message_files WHERE message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ?)`, id);
+      this.db.run(`DELETE FROM tal_message_citations WHERE message_id IN (SELECT id FROM tal_messages WHERE conversation_id = ?)`, id);
       this.db.run(`DELETE FROM tal_messages WHERE conversation_id = ?`, id);
       this.db.run(`DELETE FROM tal_conversations WHERE id = ?`, id);
     });
@@ -146,6 +226,8 @@ export class ConversationRepository {
       this.db.run(`DELETE FROM tal_chat_turn_uncertainty`);
       this.db.run(`DELETE FROM tal_pending_actions`);
       this.db.run(`DELETE FROM tal_task_plan_drafts`);
+      this.db.run(`DELETE FROM tal_message_files`);
+      this.db.run(`DELETE FROM tal_message_citations`);
       this.db.run(`DELETE FROM tal_messages`);
       return this.db.run(`DELETE FROM tal_conversations`).changes;
     });
@@ -322,6 +404,8 @@ export class ConversationRepository {
       this.db.run(`DELETE FROM tal_chat_turns WHERE user_message_id = ?`, id);
       this.db.run(`DELETE FROM tal_chat_tool_runs WHERE user_message_id = ?`, id);
       this.db.run(`DELETE FROM tal_chat_turn_uncertainty WHERE user_message_id = ?`, id);
+      this.db.run(`DELETE FROM tal_message_files WHERE message_id = ?`, id);
+      this.db.run(`DELETE FROM tal_message_citations WHERE message_id = ?`, id);
       this.db.run(`DELETE FROM tal_messages WHERE id = ?`, id);
     });
   }

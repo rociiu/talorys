@@ -11,7 +11,9 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 export const securityHeaders: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next();
-  c.res.headers.set("cache-control", "no-store");
+  if (!c.res.headers.get("cache-control")?.toLowerCase().includes("no-store")) {
+    c.res.headers.set("cache-control", "no-store");
+  }
   c.res.headers.set("x-content-type-options", "nosniff");
   c.res.headers.set("referrer-policy", "same-origin");
 };
@@ -119,23 +121,36 @@ export async function body<S extends z.ZodType>(c: Context<AppEnv>, schema: S, m
 }
 
 /**
- * Reads a body as UTF-8, counting bytes as they arrive and cancelling once past the limit.
+ * Reads a body as raw bytes, counting bytes as they arrive and cancelling once past the limit.
  * Content-Length alone is not enough: a streamed body has none and would be read in full.
  */
-async function readLimited(request: Request, maxBytes: number): Promise<string> {
-  if (!request.body) return "";
+export async function readLimitedBytes(request: Request, maxBytes: number): Promise<Uint8Array> {
+  const length = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(length) && length > maxBytes) {
+    throw new ValidationError("Request body too large.");
+  }
+  if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel();
-      throw new ValidationError("Request body too large.");
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new ValidationError("Request body too large.");
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
   }
   const bytes = new Uint8Array(total);
   let offset = 0;
@@ -143,7 +158,12 @@ async function readLimited(request: Request, maxBytes: number): Promise<string> 
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(bytes);
+  return bytes;
+}
+
+async function readLimited(request: Request, maxBytes: number): Promise<string> {
+  const bytes = await readLimitedBytes(request, maxBytes);
+  return bytes.byteLength === 0 ? "" : new TextDecoder().decode(bytes);
 }
 
 export function query<S extends z.ZodType>(c: Context<AppEnv>, schema: S): z.infer<S> {

@@ -16,6 +16,9 @@ import { AppError } from "../api/errors";
 import { semanticNeighbors } from "../semantic/neighbors";
 import { CLEF_MODEL, type ClefRun } from "../memory/conflict";
 import type { EventScheduler } from "../events/dispatcher";
+import type { FileJobScheduler } from "../files/jobs";
+import { createWorkersAiConverter } from "../files/processing";
+import { fileTools } from "../tools/files";
 
 interface AgentState {
   /** Unread notifications, kept in agent state for cheap polling. */
@@ -27,6 +30,10 @@ interface AutomationPayload {
 }
 
 interface EventDispatcherPayload {
+  reason: string;
+}
+
+interface FileJobsPayload {
   reason: string;
 }
 
@@ -66,6 +73,16 @@ export class TalorysAgent extends Agent<Env, AgentState> {
         },
         exists: async (id) => (await this.getScheduleById(id)) !== undefined,
       };
+      const fileScheduler: FileJobScheduler = {
+        schedule: async (at) => {
+          const s = await this.schedule<FileJobsPayload>(at, "runFileJobs", { reason: "dispatch" });
+          return s.id;
+        },
+        cancel: async (id) => {
+          await this.cancelSchedule(id);
+        },
+        exists: async (id) => (await this.getScheduleById(id)) !== undefined,
+      };
       this._services = createServices(
         this.ctx.storage,
         this.env,
@@ -80,6 +97,13 @@ export class TalorysAgent extends Agent<Env, AgentState> {
           scheduler: eventScheduler,
           aiProvider: () => this.aiProvider(),
           onNotificationsChanged: () => this.refreshUnread(),
+        },
+        {
+          scheduler: fileScheduler,
+          getConverter: () => {
+            if (!(this.aiProvider() instanceof CloudflareWorkersAIProvider)) return null;
+            return createWorkersAiConverter(this.env.AI);
+          },
         },
       );
       migrate(this._services.db);
@@ -102,6 +126,12 @@ export class TalorysAgent extends Agent<Env, AgentState> {
       if (recovered > 0) services.activity.record("event.reconciled", `Recovered ${recovered} interrupted event(s) after restart`);
     } catch (error) {
       console.error("Event dispatcher reconciliation failed", error);
+    }
+    try {
+      const { recovered } = await services.files.jobs.reconcileOnStart();
+      if (recovered > 0) services.activity.record("file.jobs_reconciled", `Recovered ${recovered} interrupted file job(s) after restart`);
+    } catch (error) {
+      console.error("File jobs reconciliation failed", error);
     }
   }
 
@@ -143,6 +173,7 @@ export class TalorysAgent extends Agent<Env, AgentState> {
       this.aiProvider(),
       semanticExtensions(this.services, this.env, (work) => this.ctx.waitUntil(work)),
       [...webSearchTools(this.services.webSearch), ...this.services.mcp.chatTools()],
+      { extraLocalTools: fileTools(this.services.files) },
     );
   }
 
@@ -176,6 +207,11 @@ export class TalorysAgent extends Agent<Env, AgentState> {
   async runEventDispatcher(_payload?: EventDispatcherPayload, schedule?: { id: string }): Promise<void> {
     await this.services.eventDispatcher.processBatch({ firedScheduleId: schedule?.id });
     this.refreshUnread();
+  }
+
+  /** Coalesced scheduled callback invoked by the Agents SDK for file processing, purge cleanup, and reconciliation. */
+  async runFileJobs(_payload?: FileJobsPayload, schedule?: { id: string }): Promise<void> {
+    await this.services.files.jobs.processBatch({ firedScheduleId: schedule?.id });
   }
 
   /**

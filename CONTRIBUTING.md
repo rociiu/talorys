@@ -5,12 +5,14 @@ are all welcome.
 
 ## Principles
 
-Talorys is a **single-user, self-hosted** agent that must stay within the
-Cloudflare free plan. Changes should keep these properties:
+Talorys is a **single-user, self-hosted** agent built to run on the Cloudflare
+Workers Free plan by default (with optional R2-backed Files storage available on
+explicit opt-in). Changes should keep these properties:
 
 - No telemetry, analytics or calls to services run by Talorys developers.
-- No paid Cloudflare services enabled automatically, and no automatic switch
-  to a paid model.
+- Keep core installs free of paid or subscription-only Cloudflare add-ons (never
+  provision R2 without explicit owner opt-in and billing acknowledgment; never
+  switch to a paid model automatically).
 - Secrets, API tokens and AI/storage bindings never reach browser code.
 - The agent gets no shell, code execution, arbitrary HTTP or deployment tools.
   New tools need a Zod schema, a permission level, and owner confirmation for
