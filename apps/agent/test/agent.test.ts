@@ -80,6 +80,17 @@ describe("tool execution limits", () => {
     });
   });
 
+  it("takes the days of a weekly schedule by name", async () => {
+    await inAgent(async (agent) => {
+      const ex = new ToolExecutor(ALL_TOOLS, { services: agent.services, timezone: "UTC", mode: "chat" }, { maxToolCalls: 3 });
+      const gym = { name: "Gym", kind: "reminder", message: "Go to the gym" };
+      const { automation } = (await ex.execute("create_automation", { ...gym, schedule: { type: "weekly", days: ["mon", "wed"], time: "19:00" } })) as { automation: { id: string } };
+      expect(agent.services.automations.get(automation.id)?.schedule).toEqual({ type: "weekly", days: [1, 3], time: "19:00" });
+      await expect(ex.execute("create_automation", { ...gym, schedule: { type: "weekly", days: [0, 2], time: "19:00" } })).rejects.toThrow(/Invalid input/);
+      await agent.services.automations.delete(automation.id);
+    });
+  });
+
   it("disables all tools when the limit is 0", async () => {
     await inAgent((agent) => {
       const ex = new ToolExecutor(ALL_TOOLS, { services: agent.services, timezone: "UTC", mode: "chat" }, { maxToolCalls: 0 });
