@@ -1,4 +1,4 @@
-import { scheduleSpecSchema } from "@talorys/shared";
+import { type ScheduleSpec, scheduleSpecSchema } from "@talorys/shared";
 import { z } from "zod";
 import { AppError } from "../api/errors";
 import { defineTool, quoteTitle, ToolError } from "./registry";
@@ -11,11 +11,27 @@ function resolveReminderAt(i: { at?: string; in_minutes?: number }, timezone: st
   return at;
 }
 
+const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
+
+/** The owner's schedule, with days by name: models often count from Monday, even when told that 0 is Sunday. */
+const [once, daily, weekly, monthly, interval] = scheduleSpecSchema.options;
+const toolScheduleSchema = z.discriminatedUnion("type", [
+  once,
+  daily,
+  weekly.extend({ days: z.array(z.enum(DAYS)).min(1).max(7) }),
+  monthly,
+  interval,
+]);
+
+function toSpec(schedule: z.infer<typeof toolScheduleSchema>): ScheduleSpec {
+  return schedule.type === "weekly" ? { ...schedule, days: schedule.days.map((d) => DAYS.indexOf(d)) } : schedule;
+}
+
 export const reminderTools = [
   defineTool({
     name: "create_reminder",
     description:
-      "Create a one-time reminder shown in the owner's notification center. Give either 'at' (local time 'YYYY-MM-DDTHH:MM' in the owner's timezone) or 'in_minutes'.",
+      "Create a one-time reminder shown in the owner's notification center. For anything that repeats, use only create_automation. Give either 'at' (local time 'YYYY-MM-DDTHH:MM' in the owner's timezone) or 'in_minutes'.",
     permission: "write",
     maxCallsPerTurn: 3,
     input: z.object({
@@ -50,7 +66,7 @@ export const reminderTools = [
     description: [
       "Create a recurring schedule. kind: 'reminder' (show message, no AI), 'task_digest' (deterministic summary of due/overdue tasks, no AI),",
       "or 'agent_prompt' (run an AI prompt with read-only tools; use only when AI reasoning is truly needed).",
-      "schedule examples: {type:'daily',time:'09:00'}, {type:'weekly',days:[5],time:'17:00'} (0=Sunday),",
+      "schedule examples: {type:'daily',time:'09:00'} (weekends too), {type:'weekly',days:['mon','tue','wed','thu','fri'],time:'17:00'} (every weekday),",
       "{type:'monthly',day:1,time:'08:00'}, {type:'interval',minutes:120}, {type:'once',at:'2026-01-31T09:00'}. Times are local.",
     ].join(" "),
     permission: "write",
@@ -59,12 +75,12 @@ export const reminderTools = [
       name: z.string().min(1).max(200),
       kind: z.enum(["reminder", "task_digest", "agent_prompt"]),
       message: z.string().max(2000).optional().describe("Reminder text or AI prompt"),
-      schedule: scheduleSpecSchema,
+      schedule: toolScheduleSchema,
     }),
     label: (i) => `Scheduling “${i.name}”`,
     validate: (i, ctx) => {
       try {
-        ctx.services.automations.validateCreate({ kind: i.kind, message: i.message ?? "", schedule: i.schedule });
+        ctx.services.automations.validateCreate({ kind: i.kind, message: i.message ?? "", schedule: toSpec(i.schedule) });
       } catch (error) {
         if (error instanceof AppError) throw new ToolError(error.message);
         throw error;
@@ -75,7 +91,7 @@ export const reminderTools = [
         name: i.name,
         kind: i.kind,
         message: i.message ?? "",
-        schedule: i.schedule,
+        schedule: toSpec(i.schedule),
         enabled: true,
       });
       return { automation: { id: a.id, name: a.name, schedule: a.schedule_description, next_run: formatLocal(a.next_run, ctx.timezone) } };
