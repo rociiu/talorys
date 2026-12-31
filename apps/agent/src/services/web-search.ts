@@ -35,6 +35,7 @@ const ENDPOINTS: Record<WebSearchProvider, string> = {
   tavily: "https://api.tavily.com/search",
   exa: "https://api.exa.ai/search",
   youcom: "https://ydc-index.io/v1/search",
+  keenable: "https://api.keenable.ai/v1/search",
 };
 
 /** You.com's free MCP server: what You.com searches use when no YDC_API_KEY is set. */
@@ -42,9 +43,15 @@ export const YOUCOM_MCP_ENDPOINT = "https://api.you.com/mcp/free";
 /** Sent on You.com requests only, so You.com can tell traffic from this integration apart. */
 export const YOUCOM_USER_AGENT = "youdotcom-integration/rociiu-talorys";
 const MCP_REQUEST_ID = 1;
+/** What Keenable searches use when no KEENABLE_API_KEY is set. */
+export const KEENABLE_PUBLIC_ENDPOINT = "https://api.keenable.ai/v1/search/public";
+/** Sent on Keenable requests only. The public endpoint requires the calling app's name. */
+export const KEENABLE_TITLE = "Talorys";
 
 function endpoint(provider: WebSearchProvider, key: string | null): string {
-  return provider === "youcom" && !key ? YOUCOM_MCP_ENDPOINT : ENDPOINTS[provider];
+  if (!key && provider === "youcom") return YOUCOM_MCP_ENDPOINT;
+  if (!key && provider === "keenable") return KEENABLE_PUBLIC_ENDPOINT;
+  return ENDPOINTS[provider];
 }
 
 /**
@@ -68,8 +75,16 @@ function youcomRequest(key: string | null, query: string): RequestInit {
   return { method: "POST", headers, body: JSON.stringify(call) };
 }
 
+/** Keenable takes the same body with and without a key; only the endpoint and the key header differ. */
+function keenableRequest(key: string | null, query: string): RequestInit {
+  const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json", "x-keenable-title": KEENABLE_TITLE };
+  if (key) headers["x-api-key"] = key;
+  return { method: "POST", headers, body: JSON.stringify({ query, max_results: WEB_SEARCH_LIMITS.maxResults }) };
+}
+
 function request(provider: WebSearchProvider, key: string | null, query: string): RequestInit {
   if (provider === "youcom") return youcomRequest(key, query);
+  if (provider === "keenable") return keenableRequest(key, query);
   if (!key) throw new ToolError(`${WEB_SEARCH_PROVIDER_NAMES[provider]} needs an API key.`);
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
   if (provider === "tavily") {
@@ -163,8 +178,8 @@ export function parseResults(provider: WebSearchProvider, body: unknown): WebSea
     const r = item as Record<string, unknown>;
     const url = safeUrl(r.url);
     if (!url) continue;
-    const published = provider === "tavily" ? r.published_date : provider === "youcom" ? r.page_age : r.publishedDate;
-    const excerpt = provider === "tavily" ? r.content : provider === "youcom" ? youcomExcerpt(r) : r.text;
+    const published = provider === "tavily" ? r.published_date : provider === "youcom" ? r.page_age : provider === "keenable" ? r.published_at : r.publishedDate;
+    const excerpt = provider === "tavily" ? r.content : provider === "youcom" ? youcomExcerpt(r) : provider === "keenable" ? r.snippet : r.text;
     out.push({
       title: oneLine(r.title, WEB_SEARCH_LIMITS.maxTitle) || new URL(url).host,
       url,
@@ -199,8 +214,8 @@ async function readCapped(response: Response): Promise<string> {
   return new TextDecoder().decode(all);
 }
 
-function limitReached(name: string, keylessYoucom: boolean): string {
-  return `${name}'s usage limit was reached. Try again later${keylessYoucom ? ", or set the YDC_API_KEY Worker secret for higher limits" : ""}.`;
+function limitReached(provider: WebSearchProvider, keyless: boolean): string {
+  return `${WEB_SEARCH_PROVIDER_NAMES[provider]}'s usage limit was reached. Try again later${keyless ? `, or set the ${WEB_SEARCH_KEY_SECRETS[provider]} Worker secret for higher limits` : ""}.`;
 }
 
 /** What the active web search is right now; null when it is off or the chosen provider has no key. */
@@ -229,14 +244,13 @@ export class WebSearchService {
   fetch: typeof fetch = (input, init) => fetch(input, init);
 
   constructor(
-    private readonly env: Pick<Env, "TAVILY_API_KEY" | "EXA_API_KEY" | "YDC_API_KEY">,
+    private readonly env: Pick<Env, "TAVILY_API_KEY" | "EXA_API_KEY" | "YDC_API_KEY" | "KEENABLE_API_KEY">,
     private readonly settings: SettingsService,
     private readonly activity: ActivityLog,
   ) {}
 
   private key(provider: WebSearchProvider): string | null {
-    const value = provider === "tavily" ? this.env.TAVILY_API_KEY : provider === "exa" ? this.env.EXA_API_KEY : this.env.YDC_API_KEY;
-    return value?.trim() ? value.trim() : null;
+    return this.env[WEB_SEARCH_KEY_SECRETS[provider]]?.trim() || null;
   }
 
   /** A provider can be used when it has a key, or when it works without one. */
@@ -267,7 +281,8 @@ export class WebSearchService {
     const { provider } = active;
     const name = WEB_SEARCH_PROVIDER_NAMES[provider];
     const key = this.key(provider);
-    const keylessYoucom = provider === "youcom" && !key;
+    const keyless = !key;
+    const keylessYoucom = provider === "youcom" && keyless;
     const started = Date.now();
     const log = (outcome: string) => this.activity.record("web_search.call", `${name} → ${outcome} (${Date.now() - started} ms)`);
     const timeout = AbortSignal.timeout(WEB_SEARCH_LIMITS.timeoutMs);
@@ -285,8 +300,8 @@ export class WebSearchService {
       await response.body?.cancel();
       log(`HTTP ${response.status}`);
       const reason =
-        (response.status === 401 || response.status === 403) && !keylessYoucom ? `${name} rejected the API key.`
-        : response.status === 429 || response.status === 432 || response.status === 402 ? limitReached(name, keylessYoucom)
+        (response.status === 401 || response.status === 403) && !keyless ? `${name} rejected the API key.`
+        : response.status === 429 || response.status === 432 || response.status === 402 ? limitReached(provider, keyless)
         : `${name} returned an error (HTTP ${response.status}).`;
       throw new ToolError(reason);
     }
@@ -305,7 +320,7 @@ export class WebSearchService {
       if ("error" in reply) {
         const limited = /rate.?limit|too many|quota/i.test(reply.error);
         log(limited ? "usage limit reached" : "error");
-        throw new ToolError(limited ? limitReached(name, true) : `${name} returned an error.`);
+        throw new ToolError(limited ? limitReached(provider, true) : `${name} returned an error.`);
       }
       body = reply.body;
     }

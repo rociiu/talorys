@@ -76,8 +76,9 @@ describe("web search: off by default", () => {
     expect(JSON.parse(text).providers).toEqual([
       { id: "tavily", name: "Tavily", configured: true, secret: "TAVILY_API_KEY", keyless: false },
       { id: "exa", name: "Exa", configured: false, secret: "EXA_API_KEY", keyless: false },
-      // You.com works without a key, so it can be picked on a fresh install.
+      // You.com and Keenable work without a key, so they can be picked on a fresh install.
       { id: "youcom", name: "You.com", configured: true, secret: "YDC_API_KEY", keyless: true },
+      { id: "keenable", name: "Keenable", configured: true, secret: "KEENABLE_API_KEY", keyless: true },
     ]);
   });
 
@@ -406,6 +407,22 @@ describe("web search: redirect rejection", () => {
       credentialHeader: "user-agent",
       credentialValue: "youdotcom-integration/rociiu-talorys",
     },
+    {
+      provider: "keenable" as const,
+      name: "Keenable",
+      endpoint: "https://api.keenable.ai/v1/search",
+      env: { KEENABLE_API_KEY: "keen-redirect-key" },
+      credentialHeader: "x-api-key",
+      credentialValue: "keen-redirect-key",
+    },
+    {
+      provider: "keenable" as const,
+      name: "Keenable",
+      endpoint: "https://api.keenable.ai/v1/search/public",
+      env: {},
+      credentialHeader: "x-keenable-title",
+      credentialValue: "Talorys",
+    },
   ];
   const CASES = PROVIDERS.flatMap((p) => REDIRECT_STATUSES.map((status) => ({ ...p, status })));
 
@@ -655,5 +672,140 @@ describe("web search: You.com", () => {
     expect((await c.json("/api/settings")).settings.webSearch.provider).toBe("off");
     done(await chat(c, "web search node 24 release"));
     expect(f.requests).toEqual([]);
+  });
+});
+
+describe("web search: Keenable", () => {
+  const KEENABLE_BODY = {
+    query: "node 24 release",
+    results: [
+      { url: "https://nodejs.org/en/blog/release/v24.0.0", title: "Node.js 24 is out", snippet: "Node.js 24   ships V8 13.6\nand npm 11.", published_at: "2026-05-06T00:00:00Z", acquired_at: "2026-12-31T00:00:00Z" },
+      { url: "javascript:alert(1)", title: "Bad link", snippet: "dropped", published_at: null },
+      { url: "https://undated.example/post", title: "Undated", snippet: "No date.", published_at: null, acquired_at: "2026-12-31T00:00:00Z" },
+    ],
+  };
+  const LIMIT = "Keenable's usage limit was reached. Try again later";
+
+  /** Runs one search with the given env and fake provider response, then turns web search back off. */
+  async function run(env: { KEENABLE_API_KEY?: string }, respond: () => Response) {
+    return inAgent(async (a) => {
+      const settings = new SettingsService(a.services.db);
+      const service = new WebSearchService(env, settings, a.services.activity);
+      const seen: { url: string; method: string; redirect: string; headers: Headers; body: unknown }[] = [];
+      service.fetch = async (input, init) => {
+        const req = new Request(input, init);
+        seen.push({ url: req.url, method: req.method, redirect: req.redirect, headers: req.headers, body: JSON.parse(await req.text()) });
+        return respond();
+      };
+      settings.update({ webSearch: { provider: "keenable", policy: "auto" } });
+      try {
+        const out = await service.search("node 24 release").then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error: error as Error }),
+        );
+        const summary = a.services.activity.list(5).find((e: any) => e.type === "web_search.call")?.summary as string | undefined;
+        return { ...out, seen, summary };
+      } finally {
+        settings.update({ webSearch: { provider: "off" } });
+      }
+    }) as Promise<{ value?: { provider: string; results: unknown[] }; error?: Error; seen: { url: string; method: string; redirect: string; headers: Headers; body: unknown }[]; summary?: string }>;
+  }
+
+  it("maps results: snippet as the excerpt, the publish date only when known, http(s) links only", () => {
+    expect(parseResults("keenable", KEENABLE_BODY)).toEqual([
+      { title: "Node.js 24 is out", url: "https://nodejs.org/en/blog/release/v24.0.0", excerpt: "Node.js 24 ships V8 13.6 and npm 11.", published: "2026-05-06" },
+      { title: "Undated", url: "https://undated.example/post", excerpt: "No date." },
+    ]);
+    expect(parseResults("keenable", { results: "nope" })).toEqual([]);
+    expect(parseResults("keenable", null)).toEqual([]);
+  });
+
+  it("without a key, calls the public endpoint with only the query, the result limit and the app name", async () => {
+    for (const env of [{}, { KEENABLE_API_KEY: "  " }]) {
+      const r = await run(env, () => Response.json(KEENABLE_BODY));
+      expect(r.error).toBeUndefined();
+      expect(r.value?.provider).toBe("keenable");
+      expect(r.value?.results).toHaveLength(2);
+      expect(r.seen).toHaveLength(1);
+      const [req] = r.seen;
+      expect(req!.url).toBe("https://api.keenable.ai/v1/search/public");
+      expect(req!.method).toBe("POST");
+      expect(req!.redirect).toBe("manual");
+      expect(req!.headers.get("x-keenable-title")).toBe("Talorys");
+      expect(req!.headers.get("x-api-key")).toBeNull();
+      expect(req!.body).toEqual({ query: "node 24 release", max_results: 5 });
+      // Logged with the provider and outcome, never the query.
+      expect(r.summary).toMatch(/^Keenable → 2 result\(s\)/);
+      expect(r.summary).not.toContain("node 24 release");
+    }
+  });
+
+  it("with KEENABLE_API_KEY, calls the keyed endpoint and never logs the key", async () => {
+    const r = await run({ KEENABLE_API_KEY: "keen-test-key" }, () => Response.json(KEENABLE_BODY));
+    expect(r.value?.results).toHaveLength(2);
+    const [req] = r.seen;
+    expect(req!.url).toBe("https://api.keenable.ai/v1/search");
+    expect(req!.headers.get("x-api-key")).toBe("keen-test-key");
+    expect(req!.body).toEqual({ query: "node 24 release", max_results: 5 });
+    expect(r.summary).not.toContain("keen-test-key");
+  });
+
+  it("suggests the optional key on a keyless rate limit only", async () => {
+    const keyless = await run({}, () => new Response("slow down", { status: 429 }));
+    expect(keyless.error).toEqual(new ToolError(`${LIMIT}, or set the KEENABLE_API_KEY Worker secret for higher limits.`));
+    const keyed = await run({ KEENABLE_API_KEY: "keen-test-key" }, () => new Response("slow down", { status: 429 }));
+    expect(keyed.error).toEqual(new ToolError(`${LIMIT}.`));
+  });
+
+  it("does not call a keyless 401 or 403 a rejected key", async () => {
+    for (const status of [401, 403]) {
+      const keyless = await run({}, () => new Response("blocked", { status }));
+      expect(keyless.error).toEqual(new ToolError(`Keenable returned an error (HTTP ${status}).`));
+      const keyed = await run({ KEENABLE_API_KEY: "keen-test-key" }, () => new Response("blocked", { status }));
+      expect(keyed.error).toEqual(new ToolError("Keenable rejected the API key."));
+    }
+  });
+
+  it("reports a failed or unusable response, with and without a key", async () => {
+    for (const env of [{}, { KEENABLE_API_KEY: "keen-test-key" }]) {
+      const failed = await run(env, () => new Response("down", { status: 503 }));
+      expect(failed.error).toEqual(new ToolError("Keenable returned an error (HTTP 503)."));
+      expect(failed.summary).toMatch(/^Keenable → HTTP 503/);
+      const notJson = await run(env, () => new Response("<html>", { status: 200 }));
+      expect(notJson.error).toBeInstanceOf(ToolError);
+    }
+  });
+
+  it("stops waiting at the timeout, with and without a key", async () => {
+    for (const env of [{}, { KEENABLE_API_KEY: "keen-test-key" }]) {
+      const controller = new AbortController();
+      const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const r = await run(env, () => {
+          const reason = new DOMException("Timed out", "TimeoutError");
+          controller.abort(reason);
+          throw reason;
+        });
+        expect(timeoutSpy).toHaveBeenCalledWith(10_000);
+        expect(r.error).toEqual(new ToolError("Keenable didn't answer in time."));
+        expect(r.summary).toMatch(/^Keenable → timed out/);
+        assertPrivacySafeErrorLog(errorSpy.mock.calls, { provider: "keenable", reason: "timeout" }, ["node 24 release", "keen-test-key"]);
+      } finally {
+        timeoutSpy.mockRestore();
+        errorSpy.mockRestore();
+      }
+    }
+  });
+
+  it("is chosen in settings without a key and searches through chat", async () => {
+    const f = fakeSearch(() => Response.json(KEENABLE_BODY));
+    await useFake(f);
+    const c = await loggedIn();
+    expect((await setWebSearch(c, { provider: "keenable", policy: "auto" })).status).toBe(200);
+    const message = done(await chat(c, "web search node 24 release"));
+    expect(message.tools[0]).toMatchObject({ name: "web_search", status: "success" });
+    expect(message.content).toContain("https://nodejs.org/en/blog/release/v24.0.0");
+    expect(f.requests.map((r) => r.url)).toEqual(["https://api.keenable.ai/v1/search/public"]);
   });
 });

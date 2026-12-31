@@ -1279,6 +1279,7 @@ export const zhCN = {
   "webSearch.noKeyNeeded": "{name}（无需密钥）",
   "webSearch.optionalKeyLabel": "{name} API 密钥（可选）",
   "webSearch.optionalKeyHint": "{name} 无需密钥即可使用。如需更高限额，可将其设为 Worker 密钥：{command}。",
+  "webSearch.keenableNote": "Keenable 会记录收到的查询。不设密钥时，限额按 IP 地址计算，而 Worker 共用出口地址，因此可能比你自身的用量更早达到限额。",
   "webSearch.beforeEachLabel": "每次搜索前",
   "webSearch.beforeEachHint": "先询问会在批准卡片上显示每次查询内容，在你批准之前不会发送任何信息。",
   "webSearch.beforeEachSelectLabel": "每次网络搜索前",

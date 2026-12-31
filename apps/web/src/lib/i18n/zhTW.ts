@@ -1279,6 +1279,7 @@ export const zhTW = {
   "webSearch.noKeyNeeded": "{name}（無需金鑰）",
   "webSearch.optionalKeyLabel": "{name} API 金鑰（選填）",
   "webSearch.optionalKeyHint": "{name} 無需金鑰即可運作。若需要較高額度，請將其設為 Worker 密鑰：{command}。",
+  "webSearch.keenableNote": "Keenable 會記錄收到的查詢。未設定金鑰時，額度依 IP 位址計算，而 Worker 共用對外位址，因此可能比你自己的用量更早達到上限。",
   "webSearch.beforeEachLabel": "每次搜尋前",
   "webSearch.beforeEachHint": "選擇先詢問我時，每次搜尋詞都會顯示在核准卡片上，在你核准前不會傳送任何內容。",
   "webSearch.beforeEachSelectLabel": "每次網路搜尋前",
