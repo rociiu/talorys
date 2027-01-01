@@ -114,7 +114,13 @@ async function doctor(dir: string, deps: Deps): Promise<number> {
     wrangler.accountId = account.id;
     ui.success(`Account ${account.name}`);
     let filesBucket = manifest.files?.bucket_name;
-    if (await wrangler.workerExists(manifest.worker_name)) {
+    if (await wrangler.privateWorker(manifest.worker_name, manifest.worker_id, manifest.worker_creation_tag)) {
+      ui.success("Backend workers.dev URL disabled");
+      ui.success("Backend Preview URLs disabled");
+      if (!(await wrangler.hasDeployment(manifest.worker_name))) {
+        ui.error("Private Worker has no deployment yet. Re-run the installer to resume.");
+        return 1;
+      }
       filesBucket ??= (await wrangler.deployedFilesBucket(manifest.worker_name)) ?? undefined;
       ui.success(`Worker ${manifest.worker_name} exists`);
       const secrets = await wrangler.listSecrets(manifest.worker_name);

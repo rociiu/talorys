@@ -56,6 +56,9 @@ async function readStdin() {
 }
 
 switch (key) {
+  case "auth":
+    console.log(JSON.stringify({ token: "test-token" }));
+    break;
   case "--version":
     console.log("4.149.0 (fake)");
     break;
@@ -69,7 +72,7 @@ switch (key) {
   case "deployments": {
     const name = flag("--name");
     if (!ws[name]) fail(`This Worker does not exist on your account. [code: 10007]`);
-    console.log(JSON.stringify(args[1] === "status" ? { versions: [{ version_id: "active" }] } : [{ id: "dep" }]));
+    console.log(JSON.stringify(args[1] === "status" ? { versions: [{ version_id: "active" }] } : ws[name].deploys ? [{ id: "dep" }] : []));
     break;
   }
   case "versions": {
@@ -102,6 +105,8 @@ switch (key) {
       fail("Migrations must be append-only");
     }
     ws[cfg.name] = {
+      id: existing?.id,
+      preview_urls: cfg.preview_urls,
       secrets: existing?.secrets ?? {},
       migrations: cfg.migrations,
       workers_dev: cfg.workers_dev,

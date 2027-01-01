@@ -1,5 +1,5 @@
 import { getAgentByName } from "agents";
-import { AGENT_INSTANCE_NAME } from "@talorys/shared";
+import { AGENT_INSTANCE_NAME, checkPasswordStrength, isPasswordHash } from "@talorys/shared";
 import type { Env } from "./env";
 
 export { TalorysAgent } from "./agent/talorys-agent";
@@ -24,6 +24,12 @@ export default {
     // WebSocket upgrades are not part of the API surface.
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
       return Response.json({ error: { code: "FORBIDDEN", message: "WebSockets are not supported" } }, { status: 400 });
+    }
+    // The installer uploads code before provisioning credentials. Do not even
+    // initialize the owner Durable Object during that interval.
+    if ((env.SESSION_SECRET?.length ?? 0) < 32 ||
+      (!isPasswordHash(env.OWNER_PASSWORD_HASH) && (!env.OWNER_PASSWORD || checkPasswordStrength(env.OWNER_PASSWORD) !== null))) {
+      return Response.json({ error: { code: "NOT_CONFIGURED" } }, { status: 503, headers: { "Cache-Control": "no-store" } });
     }
     const agent = await getAgentByName(env.TalorysAgent, AGENT_INSTANCE_NAME);
     return agent.fetch(request);

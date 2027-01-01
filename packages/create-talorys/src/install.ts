@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DEFAULT_MODEL } from "@talorys/shared/constants";
@@ -210,7 +211,13 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
     : await ui.step("Reserving resource names", () => allocateNames(wrangler), (n) => `Resource names reserved (${n.installationId})`);
 
   // Which secrets still need to be created? Never overwrite an existing owner password.
-  const workerExists = manifest ? await wrangler.workerExists(names.workerName) : false;
+  const existingId = manifest ? await wrangler.privateWorker(names.workerName, manifest.worker_id, manifest.worker_creation_tag) : null;
+  const workerExists = existingId !== null && await wrangler.hasDeployment(names.workerName);
+  if (manifest?.deployment_version && !workerExists) throw new CliError("The recorded deployment is missing. Check the installation before retrying.");
+  if (manifest && existingId) {
+    manifest.worker_id = existingId;
+    delete manifest.worker_creation_tag;
+  }
   // Settings can connect R2 without access to the owner's local talorys.json.
   if (workerExists && manifest) {
     const bucket = await wrangler.deployedFilesBucket(names.workerName);
@@ -420,6 +427,17 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
         : `Workers AI configured (${DEFAULT_MODEL}${available === null ? ", availability not verifiable with this login" : ""})`,
     );
 
+    if (!manifest.worker_id) {
+      manifest.worker_creation_tag ??= `talorys-${randomUUID()}`;
+      writeManifest(dir, manifest);
+      manifest.worker_id = await wrangler.createPrivateWorker(names.workerName, manifest.worker_creation_tag);
+      delete manifest.worker_creation_tag;
+      writeManifest(dir, manifest);
+    }
+    const workerId = manifest.worker_id;
+    const verifyPrivacy = () => wrangler.privateWorker(names.workerName, workerId);
+    await verifyPrivacy();
+
     // The first deploy creates the SQLite Durable Object namespace via the v1 migration.
     // Later deploys keep it (migrations are append-only), so data survives upgrades.
     await ui.step(
@@ -427,6 +445,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
       () => wrangler.deployWorker(join(dir, "agent", "wrangler.jsonc")),
       () => "Agent backend deployed (private Worker + SQLite Durable Object)",
     );
+    await verifyPrivacy();
     manifest = markStep(dir, { ...manifest, deployment_version: template.version }, "worker");
 
     const pushKeys = needsPushKeys ? await generatePushKeys() : {};
@@ -448,6 +467,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
           () => `${[needsPushKeys && "Push notification keys", needsMcpKey && "MCP credential key", needsEventKey && "Event signing-secret key"].filter(Boolean).join(", ")} created (stored as Cloudflare secrets)`);
       }
     }
+    await verifyPrivacy();
     manifest = markStep(dir, manifest, "secrets");
 
     const publicUrl = await ui.step("Deploying Cloudflare Pages", () => deployPages(deps, dir, names.pagesProjectName), (url) => `Cloudflare Pages deployed (${url})`);

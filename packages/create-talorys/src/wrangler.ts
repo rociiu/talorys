@@ -16,6 +16,13 @@ export interface WhoAmI {
   accounts: CloudflareAccount[];
 }
 
+interface WorkerInfo {
+  id: string;
+  name: string;
+  tags?: string[];
+  subdomain?: { enabled?: boolean; previews_enabled?: boolean };
+}
+
 export interface PagesProject {
   name: string;
   domains: string[];
@@ -119,6 +126,67 @@ export class Wrangler {
     const out = `${r.stderr}\n${r.stdout}`.toLowerCase();
     if (out.includes("10007") || out.includes("not found") || out.includes("does not exist")) return false;
     throw explainWranglerFailure("Checking the Worker", `${r.stderr}\n${r.stdout}`);
+  }
+
+  // Wrangler deploy applies subdomain settings after upload. Use the Workers API
+  // to set them at creation and independently read them back around deployment.
+  private async workerRequest(name: string, creationTag?: string): Promise<WorkerInfo | null> {
+    if (!this.accountId || !/^[a-zA-Z0-9_-]+$/.test(name)) throw new CliError("Invalid Worker or account.");
+    const base = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(this.accountId)}/workers/workers`;
+    const auth = await this.run(["auth", "token", "--json"], { timeoutMs: 60_000 });
+    let response: Response;
+    let data: { success: boolean; result?: WorkerInfo; errors?: { code: number }[] };
+    try {
+      const { token } = JSON.parse(auth.stdout);
+      if (auth.code !== 0 || typeof token !== "string" || !token) throw new Error();
+      response = await fetch(creationTag ? base : `${base}/${name}`, {
+        method: creationTag ? "POST" : "GET",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+        body: creationTag ? JSON.stringify({ name, tags: [creationTag], subdomain: { enabled: false, previews_enabled: false } }) : undefined,
+      });
+      data = await response.json() as typeof data;
+    } catch {
+      // Never include auth output, response bodies or request headers in diagnostics.
+      throw new CliError("Cannot confirm Worker privacy.", "Check the network and Wrangler login, then retry.");
+    }
+    if (!creationTag && response.status === 404 && data?.errors?.[0]?.code === 10007) return null;
+    const worker = data?.result;
+    if (!response.ok || data?.success !== true || !worker || typeof worker.id !== "string" || !worker.id || worker.name !== name) {
+      throw new CliError(`Cannot confirm Worker identity (HTTP ${response.status}).`, "Check Workers Scripts permissions and the installation account.");
+    }
+    return worker;
+  }
+
+  async createPrivateWorker(name: string, tag: string): Promise<string> {
+    const worker = await this.workerRequest(name, tag);
+    if (!worker) throw new CliError("Worker creation failed.");
+    return worker.id;
+  }
+
+  async privateWorker(name: string, id?: string, pendingTag?: string): Promise<string | null> {
+    const worker = await this.workerRequest(name);
+    if (!worker) {
+      if (id) throw new CliError("The recorded Worker is missing. Check the installation account before retrying.");
+      return null;
+    }
+    if ((id && id !== worker.id) || (pendingTag && !worker.tags?.includes(pendingTag))) {
+      throw new CliError("Worker identity differs from talorys.json. Check the installation before retrying.");
+    }
+    const unsafe = [
+      worker.subdomain?.enabled !== false && "workers.dev",
+      worker.subdomain?.previews_enabled !== false && "Preview URLs",
+    ].filter(Boolean);
+    if (unsafe.length) throw new CliError(`Cannot confirm disabled ${unsafe.join(" and ")} for the backend.`, "Disable both in Cloudflare Workers settings and retry.");
+    return worker.id;
+  }
+
+  async hasDeployment(name: string): Promise<boolean> {
+    const result = await this.runOk("Checking Worker deployments", ["deployments", "list", "--name", name, "--json"]);
+    const deployments = parseJsonOutput<unknown>(result.stdout);
+    if (!Array.isArray(deployments)) throw new CliError("Cannot confirm Worker deployment history.");
+    return deployments.length > 0;
   }
 
   /** Read the active version, not a draft. Never redeploy over an ambiguous Files binding. */

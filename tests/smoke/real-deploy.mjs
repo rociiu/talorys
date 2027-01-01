@@ -48,6 +48,11 @@ async function smoke() {
   runCli(["--yes", "--dir", installDir, "--account-id", CLOUDFLARE_ACCOUNT_ID, "--name", "Smoke"], "Fresh install without Files");
   let manifest = JSON.parse(readFileSync(join(installDir, "talorys.json"), "utf8"));
   assert.equal(manifest.files, undefined, "Fresh default install must not provision R2");
+  assert.ok(manifest.worker_id, "Fresh install must pin the private Worker identity");
+  runCli(["doctor", "--dir", installDir], "Check backend privacy and Pages connectivity");
+  runCli(["update", "--yes", "--dir", installDir], "Update private Worker");
+  const updated = JSON.parse(readFileSync(join(installDir, "talorys.json"), "utf8"));
+  assert.equal(updated.worker_id, manifest.worker_id, "Update must preserve the Worker identity");
   const base = manifest.public_url;
   console.log(`• Deployed at ${base}`);
 

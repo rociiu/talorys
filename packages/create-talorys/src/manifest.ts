@@ -14,6 +14,10 @@ export interface Manifest {
   account_id: string;
   account_name?: string;
   worker_name: string;
+  /** Immutable Cloudflare identity. Older installations pin it on their next update. */
+  worker_id?: string;
+  /** Correlates a create response lost before worker_id could be persisted. */
+  worker_creation_tag?: string;
   pages_project_name: string;
   public_url: string | null;
   deployment_version: string | null;
@@ -56,6 +60,9 @@ export function readManifest(dir: string): Manifest | null {
     if (typeof data[key] !== "string" || !data[key]) {
       throw new CliError(`${path} is missing "${key}".`, "Restore the file, or move it away to start a fresh installation.");
     }
+  }
+  if (data.worker_id !== undefined && (typeof data.worker_id !== "string" || !data.worker_id.trim())) {
+    throw new CliError("Invalid Worker identity in talorys.json.");
   }
   // Older manifests omit Files. Reject inconsistent state before an update can
   // drop a binding or treat an unrelated bucket as an interrupted creation.

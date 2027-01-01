@@ -398,6 +398,8 @@ describe("installer: optional Files (R2) provisioning", () => {
       fetch: fakeSite() as unknown as typeof fetch,
     });
     expect(docCode).toBe(0);
+    expect(docUi.log).toContain("success:Backend workers.dev URL disabled");
+    expect(docUi.log).toContain("success:Backend Preview URLs disabled");
     expect(docUi.log.some((l) => /Files \(R2\) is optional and not enabled/i.test(l))).toBe(true);
   });
 

@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 
 const pkgDir = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -75,7 +75,7 @@ try {
     new Promise((resolve) => {
       const child = (async () => {
         const { spawn } = await import("node:child_process");
-        const p = spawn(process.execPath, [cli, ...args], {
+        const p = spawn(process.execPath, ["--import", pathToFileURL(join(pkgDir, "test/fake-worker-api.mjs")).href, cli, ...args], {
           cwd: work,
           env: {
             ...process.env,

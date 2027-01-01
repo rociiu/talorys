@@ -20,13 +20,34 @@ npx create-talorys@latest
 | Optionally verify or create private R2 bucket (only when opted in) | `capabilities/files.ts` |
 | Write Worker bundle, frontend, generated `wrangler.jsonc` files | `scaffold.ts`, `config.ts` |
 | Check the Workers AI model exists (no inference) | `wrangler ai models schema` |
+| Create an empty Worker with both URL flags disabled and verify its identity and settings | Cloudflare Workers API via Wrangler credentials |
 | Deploy the private Worker (creates the SQLite DO on first deploy) | `wrangler deploy` |
 | Store `OWNER_PASSWORD_HASH`, `SESSION_SECRET`, Web Push keys (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`), `MCP_CREDENTIAL_KEY` and `EVENT_CREDENTIAL_KEY` via stdin | `wrangler secret bulk` |
 | Create/reconcile the Pages project and deploy it | `wrangler pages project create`, `wrangler pages deploy` |
 | Verify through the public URL | `verify.ts` |
 
-The Worker is always deployed before Pages, because the Pages service binding
-refers to it.
+### First deployment and recovery
+
+The installer uses the [Workers API](https://developers.cloudflare.com/api/workers/methods/create/)
+with the selected account and Wrangler login (Workers Scripts Write). It sets
+both `subdomain.enabled` and `subdomain.previews_enabled` to false at creation,
+before uploading any code. Wrangler still performs the deployment, including
+the first SQLite migration and binding together.
+
+The installer reads both settings before uploading, after deployment and after
+configuring secrets, before publishing Pages. These checks sample Cloudflare's
+configuration. They cannot establish continuous edge routing history. During
+setup the backend returns HTTP 503 for API requests until owner credentials
+and the session secret are configured, before accessing the Durable Object.
+
+Keep `talorys.json` and retry in the same directory after an interruption. The
+manifest records the Worker ID, or a temporary creation tag if the create
+response was lost. Older installations record the ID on their next update.
+An empty Worker can resume without an active version. If the ID differs,
+check the account and restore the correct manifest. If a URL is enabled,
+disable both workers.dev and Preview URLs in the Worker settings, then run
+`npx create-talorys@latest doctor` and retry. The installer stops if either
+setting cannot be verified.
 
 ### Generated Worker config
 
