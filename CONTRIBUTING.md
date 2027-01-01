@@ -27,7 +27,7 @@ For anything larger than a bug fix, please open an issue first to discuss it.
 Requires Node.js 22.12+.
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
@@ -42,10 +42,11 @@ http://localhost:5173 and sign in with `talorys-dev-password`. See
 npm run typecheck
 npm run lint
 npm test
+npx playwright install chromium
 npm run test:e2e
 ```
 
-If you changed the installer, also run `npm run test:pack`.
+These checks work from a fresh checkout after `npm ci`. To verify the packaged installer and generated templates, run `npm run build` followed by `npm run test:pack`.
 
 - Add or update tests for behaviour changes.
 - Update the docs when you change user-facing behaviour.

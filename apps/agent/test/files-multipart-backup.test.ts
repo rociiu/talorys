@@ -726,10 +726,17 @@ describe("P1: Bounded multipart Files backup & resumable staged restore", () => 
       expect(quota.checkLedgerConsistency().ok).toBe(true);
 
       // 4. Abandoned export & import sessions expire cleanly and cascade staging rows!
+      const cancelled = backup.startExportSession({ pin: true });
+      backup.cancelExportSession(cancelled.snapshot_id);
+      const cancelledRow = () => db.one("SELECT status FROM tal_file_export_sessions WHERE snapshot_id = ?", cancelled.snapshot_id);
       const abandonedExp = backup.startExportSession({ pin: true, partMaxBytes: 4096 });
       expect(jobRepo.nextWorkDeadline()).toBeTruthy();
+      backup.expireStaleBackupSessions();
+      expect(cancelledRow()).toBeTruthy();
+      expect(jobRepo.hasActiveExportPin(abandonedExp.pin_id!, ids[0]!.vid)).toBe(true);
       fakeNow += 8 * 60 * 60_000; // +8 hours past both export pin TTL (2h) and import staging TTL (6h)
       const expiredSessions = backup.expireStaleBackupSessions();
+      expect(cancelledRow()).toBeFalsy();
       expect(expiredSessions).toBeGreaterThanOrEqual(2);
       expect(jobRepo.hasActiveExportPin(abandonedExp.pin_id!, ids[0]!.vid)).toBe(false);
       expect(db.one<{ n: number }>(`SELECT count(*) AS n FROM tal_file_import_folders`)?.n).toBe(0);

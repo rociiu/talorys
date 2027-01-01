@@ -37,15 +37,15 @@
 			},
 			"a11y": {
 				"noSvgWithoutTitle": "off",
-				"useKeyWithClickEvents": "off",
+				"useKeyWithClickEvents": "warn",
 				"noStaticElementInteractions": "off",
 				"useSemanticElements": "off",
-				"noLabelWithoutControl": "off",
+				"noLabelWithoutControl": "warn",
 				"noNoninteractiveElementInteractions": "off",
 				"noAutofocus": "off"
 			},
 			"correctness": {
-				"useExhaustiveDependencies": "off"
+				"useExhaustiveDependencies": "warn"
 			}
 		}
 	},

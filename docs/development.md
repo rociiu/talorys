@@ -1,7 +1,9 @@
 # Development
 
+Local and generated Workers keep observability enabled with tracing off to limit request data collection and avoid additional trace volume. No trace sampling is configured.
+
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
@@ -31,9 +33,9 @@ npm run dev:remote-ai -w @talorys/agent   # instead of dev:agent
 | Script | What it does |
 | --- | --- |
 | `npm run build` | Web build, Worker bundle (dry run), CLI + templates |
-| `npm test` | Shared, agent (inside workerd), Pages Function and installer tests |
+| `npm test` | Offline semantic evaluation, shared, agent (inside workerd), web, Pages Function and installer tests |
 | `npm run test:e2e` | Playwright UI tests on an isolated local stack |
-| `npm run test:pack` | `npm pack` the installer and run it outside the monorepo |
+| `npm run test:pack` | After `npm run build`, `npm pack` the installer and run it outside the monorepo |
 | `npm run test:smoke` | [Real deployment test](deployment.md#real-account-smoke-test) (requires credentials; add `TALORYS_SMOKE_FILES=1` for optional R2 Files checks) |
 | `npm run typecheck` | TypeScript across all workspaces |
 | `npm run lint` | Biome |

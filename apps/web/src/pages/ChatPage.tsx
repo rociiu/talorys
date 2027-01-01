@@ -121,6 +121,7 @@ export function ChatPage() {
   usePageTitle(conversation.data?.conversation.title ?? t("nav.chat"));
 
   // Reset transient stream state when switching conversations (unless it belongs to the new one).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Reset scroll only on navigation, including while streaming.
   useEffect(() => {
     setStream((s) => (s && s.conversationId === (conversationId ?? null) ? s : streaming ? s : null));
     stickToBottom.current = true;
@@ -130,6 +131,7 @@ export function ChatPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Message changes trigger a fresh DOM measurement.
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
@@ -803,6 +805,7 @@ function Composer({
     setValue((typed) => (typed.trim() ? `${text}\n\n${typed}` : text));
     ref.current?.focus();
   };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Remeasure after the textarea value changes.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;

@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      real_smoke:
+        description: Deploy and remove a temporary Cloudflare installation
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -12,8 +18,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -25,9 +31,10 @@ jobs:
       - run: npm run test:pack
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
-      # Skips itself when the secrets are not configured.
       - name: Real-account smoke test
+        if: github.event_name == 'workflow_dispatch' && inputs.real_smoke
         env:
+          TALORYS_SMOKE_CLEANUP: "1"
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npm run test:smoke

@@ -266,7 +266,7 @@ Requirements: **Node.js 22.12+**.
 ```bash
 git clone https://github.com/rociiu/talorys.git
 cd talorys
-npm install
+npm ci
 npm run dev
 ```
 

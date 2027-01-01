@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
-import { format, translate } from "../src/lib/i18n/core";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { loadLanguage, format, translate } from "../src/lib/i18n/core";
 
 // A partial Korean translation, so the fallback stays covered once ko.ts is complete.
 vi.mock("../src/lib/i18n/ko", () => ({ ko: { "login.unlock": "잠금 해제" } }));
+
+beforeAll(() => loadLanguage("ko"));
 
 describe("English fallback", () => {
   it("returns the Korean message for a translated key", () => {

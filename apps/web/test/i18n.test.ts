@@ -1,16 +1,26 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { format, formatMessage, translate } from "../src/lib/i18n/core";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { loadLanguage, format, formatMessage, translate } from "../src/lib/i18n/core";
 import { en } from "../src/lib/i18n/en";
 import { ko } from "../src/lib/i18n/ko";
 import { pl } from "../src/lib/i18n/pl";
 import { zhCN } from "../src/lib/i18n/zhCN";
 import { zhTW } from "../src/lib/i18n/zhTW";
-import { browserLanguage, type I18n } from "../src/lib/i18n";
+import { applyLanguage, browserLanguage, i18nNow, type I18n } from "../src/lib/i18n";
 import { translateApiError, translatePasswordPolicy, translateValidationDetails, translateZodError } from "../src/lib/i18n/errors";
 import { formatSchedule, formatWallDateTime, formatWallTime } from "../src/lib/i18n/schedule";
 import { ApiError } from "../src/lib/api";
 import { formatDateTime, relativeTime } from "../src/lib/utils";
 import { LANGUAGES, scheduleSpecSchema, serializeZodIssues, settingsSchema, taskCreateSchema, type Language } from "@talorys/shared";
+
+beforeAll(async () => { await Promise.all(LANGUAGES.map(loadLanguage)); });
+
+it("keeps the latest choice when a dictionary finishes loading late", async () => {
+  await applyLanguage("en");
+  const pending = applyLanguage("pl");
+  await applyLanguage("en");
+  await pending;
+  expect(i18nNow().language).toBe("en");
+});
 
 describe("translate", () => {
   it("returns the English message", () => {

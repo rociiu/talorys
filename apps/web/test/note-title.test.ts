@@ -1,19 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { LANGUAGES, type Language } from "@talorys/shared";
-import { translate } from "../src/lib/i18n/core";
+import type { I18n } from "../src/lib/i18n";
+import { loadLanguage, translate } from "../src/lib/i18n/core";
 import { DEFAULT_NOTE_TITLE, displayNoteTitle, isNoteDirty, normalizeSavedNoteTitle } from "../src/lib/noteTitle";
 
-const makeT = (lang: Language) => (key: Parameters<typeof translate>[2], ...params: Parameters<typeof translate> extends [Language, string, unknown, ...infer P] ? P : never) =>
-  translate(lang, lang, key, ...(params as []));
+const makeT = (lang: Language): I18n["t"] => (key, ...params) => translate(lang, lang, key, ...params);
+
+beforeAll(async () => { await Promise.all(LANGUAGES.map(loadLanguage)); });
 
 describe("note title data integrity", () => {
   it("keeps an existing Untitled note clean across all languages", () => {
     const note = { title: DEFAULT_NOTE_TITLE, content: "hello", project_id: null };
     expect(isNoteDirty(note, { title: DEFAULT_NOTE_TITLE, content: "hello", projectId: "" })).toBe(false);
     for (const lang of LANGUAGES) {
-      const t = translate.bind(null, lang, lang);
+      const t = makeT(lang);
       // Display presentation is localized, but persisted title state is untouched.
-      expect(displayNoteTitle(note.title, t as never)).toBe(translate(lang, lang, "notes.untitled"));
+      expect(displayNoteTitle(note.title, t)).toBe(translate(lang, lang, "notes.untitled"));
       expect(isNoteDirty(note, { title: note.title, content: note.content, projectId: "" })).toBe(false);
     }
   });
@@ -36,7 +38,7 @@ describe("note title data integrity", () => {
 
     // Display keeps the user's actual title even when viewed in English or another language.
     for (const viewLang of LANGUAGES) {
-      const t = makeT(viewLang) as never;
+      const t = makeT(viewLang);
       expect(displayNoteTitle(localizedDefault, t)).toBe(localizedDefault);
     }
   });

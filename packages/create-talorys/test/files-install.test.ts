@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli";
 import { install } from "../src/install";
 import { backupFilesCli, restoreFilesCli } from "../src/backup-files";
@@ -56,6 +56,17 @@ describe("installer: optional Files (R2) provisioning", () => {
     );
     expect(m3.files).toBeUndefined();
     expect(m3.files_declined).toBe(true);
+  });
+
+  it.each(["install", "update"] as const)("requires Files opt-in separately from billing on %s", async (mode) => {
+    const sb = makeSandbox();
+    const deps = { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates };
+    const opts = { dir: sb.dir, yes: true, password: STRONG_PASSWORD, ...FAST };
+    if (mode === "update") await install(opts, deps);
+    const before = readManifest(sb.dir);
+    await expect(install({ ...opts, mode, acceptR2Billing: true }, deps)).rejects.toThrow(/with --files/);
+    expect(sb.state().calls.some((c) => c.key.startsWith("r2 "))).toBe(false);
+    expect(readManifest(sb.dir)).toEqual(before);
   });
 
   it("refuses unattended Files provisioning without --accept-r2-billing", async () => {
@@ -358,7 +369,7 @@ describe("installer: optional Files (R2) provisioning", () => {
     expect(updated.files?.provisioned).toBe(true);
   });
 
-  it("validates --files / --no-files CLI flag conflicts cleanly and doctor stays healthy without Files", async () => {
+  it("validates --files / --no-files CLI flag conflicts cleanly and doctor stays healthy without Files", async ({ onTestFinished }) => {
     const sb = makeSandbox();
     const ui1 = new ScriptedUi([], false);
     expect(await main(["--dir", sb.dir, "--files", "--no-files"], { ui: ui1, wrangler: sb.wrangler() })).toBe(1);
@@ -377,6 +388,9 @@ describe("installer: optional Files (R2) provisioning", () => {
       { dir: sb.dir, yes: true, password: STRONG_PASSWORD, ...FAST },
       { ui: new ScriptedUi([], false), wrangler: sb.wrangler(), fetch: fakeSite(), templates: sb.templates },
     );
+    // Doctor looks up templates independently of install's injected test dependencies.
+    vi.stubEnv("TALORYS_TEMPLATES_DIR", sb.templates);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const docUi = new ScriptedUi([], false);
     const docCode = await main(["doctor", "--dir", sb.dir], {
       ui: docUi,

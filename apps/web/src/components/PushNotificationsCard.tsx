@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { PushDevice, PushStatus } from "@talorys/shared";
 import { Send, Trash2 } from "lucide-react";
@@ -102,14 +102,14 @@ function storeFailure(next: PushFailure | null) {
 function usePushMutations(publicKey: string) {
   const { t } = useI18n();
   const qc = useQueryClient();
-  const setStatus = (s: PushStatus) => qc.setQueryData(KEY, s);
+  const setStatus = useCallback((s: PushStatus) => qc.setQueryData(KEY, s), [qc]);
   const [browserSubscription, setBrowserSubscription] = useState<boolean | null>(null);
   const [confirmedDeviceId, setConfirmedDeviceId] = useState<string | null>(null);
   const [checking, setChecking] = useState(true);
   const [failure, setFailureState] = useState<PushFailure | null>(retainedFailure);
   const generation = useRef(0);
 
-  const reconcile = async ({ newAttempt = false, reportFailure = true } = {}) => {
+  const reconcile = useCallback(async ({ newAttempt = false, reportFailure = true } = {}) => {
     const ownGeneration = ++generation.current;
     if (newAttempt) storeFailure(null);
     setChecking(true);
@@ -130,7 +130,7 @@ function usePushMutations(publicKey: string) {
     } finally {
       if (generation.current === ownGeneration) setChecking(false);
     }
-  };
+  }, [publicKey, setStatus, t]);
 
   useEffect(() => {
     const listener = () => setFailureState(retainedFailure);
@@ -140,7 +140,7 @@ function usePushMutations(publicKey: string) {
       failureListeners.delete(listener);
       generation.current++;
     };
-  }, []);
+  }, [reconcile]);
 
   const toggle = useApiMutation<ToggleVariables, ToggleResult>(
     async (v) => {

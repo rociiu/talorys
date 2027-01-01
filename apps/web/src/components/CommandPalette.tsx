@@ -242,6 +242,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const indexById = useMemo(() => new Map(flatItems.map((item, idx) => [item.id, idx])), [flatItems]);
 
   return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: Native dialog Escape triggers onCancel.
     <dialog
       ref={dialogRef}
       data-command-palette=""
@@ -346,6 +347,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                       const active = idx === safeIndex;
                       const optionId = `${baseId}-opt-${item.id}`;
                       return (
+                        // biome-ignore lint/a11y/useKeyWithClickEvents: The combobox handles arrows and Enter through aria-activedescendant.
                         <div
                           key={item.id}
                           id={optionId}

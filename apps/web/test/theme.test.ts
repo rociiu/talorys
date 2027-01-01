@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import type { Settings } from "@talorys/shared";
+import { DEFAULT_FILE_SETTINGS, DEFAULT_WEB_SEARCH, type Settings } from "@talorys/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyTheme, getThemePreference, initTheme, resetThemeState, resolveTheme, type ThemePreference } from "../src/lib/theme";
 import { ThemePersistenceCoordinator, themeCoordinator } from "../src/lib/themePersistence";
@@ -24,7 +24,7 @@ function createThemeEnv(initialDark = false) {
 
   Object.defineProperty(globalThis, "window", {
     configurable: true,
-    value: { matchMedia: () => mql },
+    value: Object.assign(new EventTarget(), { matchMedia: () => mql }),
   });
   Object.defineProperty(globalThis, "document", {
     configurable: true,
@@ -81,7 +81,8 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
     demoMode: false,
     memoryHistory: { conflictReview: true, aiConflictCheck: false },
     updateCheck: true,
-    webSearch: { provider: "off", approvalPolicy: "approve" },
+    webSearch: { ...DEFAULT_WEB_SEARCH },
+    files: { ...DEFAULT_FILE_SETTINGS },
     ...overrides,
   };
 }

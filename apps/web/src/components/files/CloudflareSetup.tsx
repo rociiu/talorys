@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import type { FileCapability } from "@talorys/shared";
 import { fileKeys } from "../../hooks/files";
@@ -30,6 +30,7 @@ export function CloudflareSetup({ fallback }: { fallback: React.ReactNode }) {
     queryFn: () => api<{ target: Target | null }>("/files/setup"),
     retry: false,
   });
+  const id = useId();
   const [client, setClient] = useState("");
   const [account, setAccount] = useState("");
   const [accepted, setAccepted] = useState(false);
@@ -86,12 +87,12 @@ export function CloudflareSetup({ fallback }: { fallback: React.ReactNode }) {
       </div>
       <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void authorize(); }}>
         {!target.account && (
-          <label className="block">{t("files.oauthAccount")}
-            <Input required autoComplete="off" value={account} pattern="[a-f0-9]{32}" onChange={(e) => setAccount(e.target.value.trim())} />
+          <label htmlFor={id + "-account"} className="block">{t("files.oauthAccount")}
+            <Input id={id + "-account"} required autoComplete="off" value={account} pattern="[a-f0-9]{32}" onChange={(e) => setAccount(e.target.value.trim())} />
           </label>
         )}
-        <label className="block">{t("files.oauthClient")}
-          <Input required autoComplete="off" maxLength={128} pattern="[a-zA-Z0-9._\-]+" value={client} onChange={(e) => setClient(e.target.value.trim())} />
+        <label htmlFor={id + "-client"} className="block">{t("files.oauthClient")}
+          <Input id={id + "-client"} required autoComplete="off" maxLength={128} pattern="[a-zA-Z0-9._\-]+" value={client} onChange={(e) => setClient(e.target.value.trim())} />
         </label>
         <p className="break-words text-xs leading-5">{t("files.oauthTarget", { bucket: target.bucket, worker: target.worker })}</p>
         <label className="flex items-start gap-2 text-sm leading-5">
@@ -124,6 +125,7 @@ export function CloudflareCallback() {
   const [stopped, setStopped] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const exchange = useRef<Promise<{ status: string }> | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: The retry counter restarts polling without repeating the exchange.
   useEffect(() => {
     if (!exchange.current) {
       const params = new URLSearchParams(location.hash.slice(1) || location.search);

@@ -1,5 +1,5 @@
 import { DEFAULT_FILE_SETTINGS, FILE_LIMITS, type FileSettings } from "@talorys/shared";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useI18n } from "../../lib/i18n";
 import { Button, Input } from "../ui";
 
@@ -27,6 +27,7 @@ export function StorageLimits({ settings, pending, onSave }: {
   onSave: (patch: Partial<FileSettings>, saved: () => void) => void;
 }) {
   const { t, locale } = useI18n();
+  const id = useId();
   const [draft, setDraft] = useState<ReturnType<typeof values> | null>(null);
   const current = values(settings);
   const inputs = draft ?? current;
@@ -45,9 +46,9 @@ export function StorageLimits({ settings, pending, onSave }: {
         <p className="text-xs leading-5 text-fg-muted">{t("files.limitHint", { count: FILE_LIMITS.cleanupOpReserve })}</p>
         <div className="grid gap-3 sm:grid-cols-2">
           {fields.map(({ key, label, min, max }) => (
-            <label key={key} className="min-w-0 space-y-1 text-sm">
+            <label htmlFor={id + key} key={key} className="min-w-0 space-y-1 text-sm">
               <span>{t(label)}</span>
-              <Input type="number" required min={min} max={max} step={key === "maxStorageBytes" ? "any" : 1}
+              <Input id={id + key} type="number" required min={min} max={max} step={key === "maxStorageBytes" ? "any" : 1}
                 disabled={pending} value={inputs[key]} onChange={(e) => setDraft({ ...inputs, [key]: e.target.value })} />
               <span className="block text-xs tabular-nums text-fg-subtle">
                 {key === "maxStorageBytes" ? "10 MiB" : min.toLocaleString(locale)} – {max.toLocaleString(locale)}{key === "maxStorageBytes" && " GB"}

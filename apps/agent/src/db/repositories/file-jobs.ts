@@ -419,10 +419,10 @@ export class FileJobRepository {
     return row?.next_at ?? null;
   }
 
-  /** Earliest expiration among active export sessions and staged/committed import sessions. */
+  /** Terminal exports stay queryable until their original deadline, then need cleanup too. */
   nextBackupSessionExpiryAt(): string | null {
     const expRow = this.db.one<{ next_at: string | null }>(
-      `SELECT min(expires_at) AS next_at FROM tal_file_export_sessions WHERE status = 'active'`,
+      `SELECT min(expires_at) AS next_at FROM tal_file_export_sessions WHERE status IN ('active','completed','cancelled','expired','invalidated')`,
     );
     const impRow = this.db.one<{ next_at: string | null }>(
       `SELECT min(expires_at) AS next_at FROM tal_file_import_sessions WHERE status IN ('staging','committed')`,

@@ -3,7 +3,7 @@ import {
   FILE_BACKUP_FORMAT,
   FILE_BACKUP_MANIFEST_FILENAME,
   FILE_BACKUP_MULTIPART_VERSION,
-  FILE_LIMITS,
+  startExportPinRenewal,
   SESSION_COOKIE,
   canonicalPartRecordsJson,
   evaluateBackupCompletion,
@@ -38,13 +38,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { CliError } from "./errors";
 import { readManifest } from "./manifest";
 import type { Ui } from "./ui";
 
 const CSRF_HEADER = "x-talorys-request";
-const PIN_RENEW_INTERVAL_MS = Math.floor(FILE_LIMITS.exportPinTtlMs / 2);
 
 export interface BackupCliOptions {
   dir: string;
@@ -270,7 +270,6 @@ async function exportSnapshot(opts: BackupCliOptions, ui: Ui, stagedParts: strin
   let formatVersion: 1 | 2 = 2;
   let pinId: string | undefined;
   let snapshotId: string | undefined;
-  let lastPinRenewMs = Date.now();
   let metadataPartsExported = 0;
   let metadataPartsTotal = 0;
   let exported = 0;
@@ -284,18 +283,16 @@ async function exportSnapshot(opts: BackupCliOptions, ui: Ui, stagedParts: strin
     unverified: [],
   };
 
-  const maybeRenewPin = async () => {
-    if (!pinId) return;
-    const nowMs = Date.now();
-    if (nowMs - lastPinRenewMs < PIN_RENEW_INTERVAL_MS) return;
-    lastPinRenewMs = nowMs;
-    await fetchImpl(`${origin}/api/files/backup/pins/${encodeURIComponent(pinId)}/renew`, {
+  const startRenewal = (id: string) => startExportPinRenewal(async (signal) => {
+    const response = await fetchImpl(`${origin}/api/files/backup/pins/${encodeURIComponent(id)}/renew`, {
       method: "POST",
       headers: { ...headers, "content-type": "application/json" },
       body: "{}",
-      signal: opts.signal,
-    }).catch(() => {});
-  };
+      signal,
+    });
+    await response.body?.cancel();
+    return response.status;
+  }, opts.signal);
 
   const downloadVersion = async (v: { id: string; size_bytes: number; sha256: string | null; state: string }) => {
     if (v.state !== "ready") {
@@ -319,7 +316,6 @@ async function exportSnapshot(opts: BackupCliOptions, ui: Ui, stagedParts: strin
       details.integrityMismatches.push(`${v.id} (existing binary differs or cannot be verified, use a fresh --out directory)`);
       return;
     }
-    await maybeRenewPin();
 
     const tmpPath = `${destPath}.${generation}.part`;
     try {
@@ -340,42 +336,16 @@ async function exportSnapshot(opts: BackupCliOptions, ui: Ui, stagedParts: strin
       }
       const hash = createHash("sha256");
       let observed = 0;
-      const ws = createWriteStream(tmpPath, { mode: 0o600 });
-      try {
-        if (objRes.body) {
-          const reader = objRes.body.getReader();
-          for (;;) {
-            if (opts.signal?.aborted) {
-              await reader.cancel().catch(() => {});
-              throw new DOMException("Aborted", "AbortError");
-            }
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (!value || value.byteLength === 0) continue;
-            observed += value.byteLength;
-            hash.update(value);
-            if (!ws.write(value)) {
-              await new Promise<void>((r, rej) => {
-                ws.once("drain", r);
-                ws.once("error", rej);
-              });
-            }
-          }
-        } else {
-          const buf = Buffer.from(await objRes.arrayBuffer());
-          observed = buf.byteLength;
-          hash.update(buf);
-          ws.write(buf);
-        }
-        await new Promise<void>((r, rej) => {
-          ws.end(() => r());
-          ws.once("error", rej);
-        });
-      } catch (err) {
-        ws.destroy();
-        if (existsSync(tmpPath)) unlinkSync(tmpPath);
-        throw err;
-      }
+      // Let pipeline handle backpressure and propagate write errors before the final rename.
+      const source = objRes.body ? Readable.fromWeb(objRes.body) : Readable.from([]);
+      const measure = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          observed += chunk.byteLength;
+          hash.update(chunk);
+          callback(null, chunk);
+        },
+      });
+      await pipeline(source, measure, createWriteStream(tmpPath, { mode: 0o600 }), { signal: opts.signal });
 
       if (observed !== v.size_bytes) {
         if (existsSync(tmpPath)) unlinkSync(tmpPath);
@@ -433,6 +403,7 @@ async function exportSnapshot(opts: BackupCliOptions, ui: Ui, stagedParts: strin
     const payload: unknown = await manifestRes.json();
     pinId = fileBackupManifestSchema.pick({ pin_id: true }).parse(payload).pin_id;
     metadataPartsTotal = 1;
+    const stopRenewal = pinId ? startRenewal(pinId) : undefined;
 
     try {
       const manifest = legacyExportSchema.parse(payload);
@@ -447,6 +418,7 @@ async function exportSnapshot(opts: BackupCliOptions, ui: Ui, stagedParts: strin
         await downloadVersion(v);
       }
     } finally {
+      stopRenewal?.();
       if (pinId) {
         await fetchImpl(`${origin}/api/files/backup/pins/${encodeURIComponent(pinId)}`, {
           method: "DELETE",
@@ -464,6 +436,7 @@ async function exportSnapshot(opts: BackupCliOptions, ui: Ui, stagedParts: strin
     }
     const { session } = (await sessionRes.json()) as { session: FileBackupExportSessionInfo };
     pinId = session.pin_id;
+    const stopRenewal = pinId ? startRenewal(pinId) : undefined;
     snapshotId = session.snapshot_id;
     const descriptors: FileBackupPartDescriptor[] = [];
 
@@ -572,6 +545,7 @@ async function exportSnapshot(opts: BackupCliOptions, ui: Ui, stagedParts: strin
         }
       }
     } finally {
+      stopRenewal?.();
       if (pinId) {
         await fetchImpl(`${origin}/api/files/backup/pins/${encodeURIComponent(pinId)}`, {
           method: "DELETE",

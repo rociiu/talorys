@@ -433,3 +433,30 @@ export function exitCodeForCompletion(
   }
   return BACKUP_EXIT_CODES.FAILED;
 }
+
+/** Keep the snapshot pinned even during a single slow download. The server owns the hard deadline. */
+export function startExportPinRenewal(request: (signal: AbortSignal) => Promise<number>, signal?: AbortSignal): () => void {
+  const controller = new AbortController();
+  const stopped = () => signal?.aborted || controller.signal.aborted;
+  const interval = FILE_LIMITS.exportPinTtlMs / 2;
+  let timer = setTimeout(renew, interval);
+
+  async function renew() {
+    if (stopped()) return;
+    let delay = interval;
+    try {
+      const status = await request(AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]));
+      if ([401, 403, 404, 409, 410].includes(status)) return;
+      if (status < 200 || status >= 300) delay = 60_000;
+    } catch {
+      // A transient failure should not interrupt an in-flight object download.
+      delay = 60_000;
+    }
+    if (!stopped()) timer = setTimeout(renew, delay);
+  }
+
+  return () => {
+    clearTimeout(timer);
+    controller.abort();
+  };
+}

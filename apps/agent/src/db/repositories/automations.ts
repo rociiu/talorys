@@ -110,15 +110,21 @@ export class AutomationRepository {
     );
   }
 
-  /** Newest first. `before` pages backwards by `started_at`. */
-  runs(opts: { limit?: number; status?: string; automationId?: string; before?: string } = {}): AutomationRun[] {
+  /** Newest first. Use the ID to break timestamp ties while accepting older timestamp-only cursors. */
+  runs(opts: { limit?: number; status?: string; automationId?: string; before?: string; beforeId?: string } = {}): AutomationRun[] {
     const where: string[] = [];
     const args: unknown[] = [];
     if (opts.status) { where.push("status = ?"); args.push(opts.status); }
     if (opts.automationId) { where.push("automation_id = ?"); args.push(opts.automationId); }
-    if (opts.before) { where.push("started_at < ?"); args.push(opts.before); }
+    if (opts.before && opts.beforeId) {
+      where.push("(started_at, id) < (?, ?)");
+      args.push(opts.before, opts.beforeId);
+    } else if (opts.before) {
+      where.push("started_at < ?");
+      args.push(opts.before);
+    }
     return this.db.all<AutomationRun>(
-      `SELECT * FROM tal_automation_runs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY started_at DESC LIMIT ?`,
+      `SELECT * FROM tal_automation_runs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY started_at DESC, id DESC LIMIT ?`,
       ...args, opts.limit ?? 50,
     );
   }
@@ -139,7 +145,7 @@ export class AutomationRepository {
   /** Keeps the run history bounded. */
   pruneRuns(keep = 500): void {
     this.db.run(
-      `DELETE FROM tal_automation_runs WHERE status != 'running' AND id NOT IN (SELECT id FROM tal_automation_runs ORDER BY started_at DESC LIMIT ?)`,
+      `DELETE FROM tal_automation_runs WHERE status != 'running' AND id NOT IN (SELECT id FROM tal_automation_runs ORDER BY started_at DESC, id DESC LIMIT ?)`,
       keep,
     );
   }

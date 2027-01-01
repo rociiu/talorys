@@ -55,6 +55,22 @@ describe("configuration generation", () => {
     expect(dev.workers_dev).toBe(false);
   });
 
+  it("keeps local and generated bindings aligned with the Worker environment", () => {
+    const agent = join(__dirname, "../../../apps/agent");
+    const source = readFileSync(join(agent, "wrangler.jsonc"), "utf8");
+    const dev = stripJsonc(source.replace('// "r2_buckets"', '"r2_buckets"'));
+    const env = readFileSync(join(agent, "src/env.ts"), "utf8");
+    const bindings = [...env.matchAll(/^\s*(\w+)\??:\s*(?:Ai|R2Bucket|DurableObjectNamespace)\b/gm)].map(m => m[1]).sort();
+    const input = { workerName: "w", installationId: "abcd1234", version: "1", timezone: "UTC", agentName: "Ada" };
+    const prod = stripJsonc(toJsonc(generateAgentConfig({ ...input, filesBucketName: "talorys-abcd1234-files" })));
+    for (const config of [dev, prod]) {
+      expect([config.ai.binding, config.r2_buckets[0].binding, config.durable_objects.bindings[0].name].sort()).toEqual(bindings);
+      expect(config.observability.traces.enabled).toBe(false);
+    }
+    expect(generateAgentConfig(input).r2_buckets).toBeUndefined();
+    expect(stripJsonc(source).r2_buckets).toBeUndefined();
+  });
+
   it("Pages config binds the private Worker", () => {
     const cfg = stripJsonc(toJsonc(generatePagesConfig({ pagesProjectName: "p", workerName: "w" })));
     expect(cfg).toMatchObject({ name: "p", pages_build_output_dir: "./dist", services: [{ binding: "AGENT", service: "w" }] });

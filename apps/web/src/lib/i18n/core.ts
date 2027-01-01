@@ -1,10 +1,5 @@
 import { type Language, LANGUAGES } from "@talorys/shared";
 import { en } from "./en";
-import { ko } from "./ko";
-import { pl } from "./pl";
-import { zhCN } from "./zhCN";
-import { zhTW } from "./zhTW";
-
 type PluralCategory = Intl.LDMLPluralRule;
 /** A message whose form depends on {count}. "other" is required because every language has it. */
 export type PluralMessage = Partial<Record<PluralCategory, string>> & { other: string };
@@ -30,7 +25,17 @@ export type MessageParams<K extends MessageKey, V> = [ParamName<K>] extends [nev
 /** A message key that takes no parameters. */
 export type PlainMessageKey = { [K in MessageKey]: MessageParams<K, string> extends [] ? K : never }[MessageKey];
 
-const translations: Record<Language, Translation> = { en, ko, pl, "zh-CN": zhCN, "zh-TW": zhTW };
+const translations: Partial<Record<Language, Translation>> = { en };
+const loaders = {
+  ko: () => import("./ko").then((m) => m.ko),
+  pl: () => import("./pl").then((m) => m.pl),
+  "zh-CN": () => import("./zhCN").then((m) => m.zhCN),
+  "zh-TW": () => import("./zhTW").then((m) => m.zhTW),
+};
+
+export async function loadLanguage(language: Language): Promise<void> {
+  if (language !== "en" && !translations[language]) translations[language] = await loaders[language]();
+}
 
 const pluralRules = new Map<string, Intl.PluralRules>();
 const numberFormats = new Map<string, Intl.NumberFormat>();
@@ -81,7 +86,7 @@ export function formatMessage<V>(
 
 /** Looks up `key` in `language`, falling back to English, and formats it using the chosen message's plural rules. */
 export function format<V>(language: Language, locale: string, key: MessageKey, params?: Record<string, V | number>): (string | V)[] {
-  const localized = translations[language][key];
+  const localized = translations[language]?.[key];
   return formatMessage(localized ?? en[key], localized !== undefined ? language : "en", locale, params);
 }
 

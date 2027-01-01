@@ -1,4 +1,4 @@
-import { fileBackupIndexSchema, manifestDigestInput } from "@talorys/shared";
+import { FILE_LIMITS, fileBackupIndexSchema, manifestDigestInput } from "@talorys/shared";
 import { createHash } from "node:crypto";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Markdown } from "../src/components/Markdown";
 import {
   exportCompleteFilesBackup,
+  uploadFileThreeStep,
   formatBytes,
   importCompleteFilesBackup,
   StreamingSha256,
@@ -125,6 +126,47 @@ describe("Files frontend utilities and Markdown integration", () => {
 
 describe("Bounded-memory complete Files backup export & restore", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("renews a long export through a slow binary and stops after releasing the pin", async () => {
+    vi.useFakeTimers();
+    try {
+      const pin = crypto.randomUUID();
+      const ids = [crypto.randomUUID(), crypto.randomUUID()];
+      const ttl = FILE_LIMITS.exportPinTtlMs;
+      const renewals = vi.fn();
+      let expires = Date.now() + ttl;
+      let released = false;
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/export/sessions")) return new Response(null, { status: 404 });
+        if (url.endsWith("/export")) {
+          return Response.json({
+            version: 1, pin_id: pin, snapshot_id: pin,
+            versions: ids.map((id) => ({ id, state: "ready", size_bytes: 1, sha256: sha256Node("a") })),
+          });
+        }
+        if (url.endsWith(`/pins/${pin}/renew`) && init?.method === "POST") {
+          renewals();
+          expires = Date.now() + ttl;
+          return Response.json({ pin_id: pin, expires_at: new Date(expires).toISOString() });
+        }
+        if (url.endsWith(`/pins/${pin}`) && init?.method === "DELETE") {
+          released = true;
+          return Response.json({ released: 2 });
+        }
+        if (Date.now() >= expires) return new Response(null, { status: 409 });
+        if (url.includes(ids[0]!)) await vi.advanceTimersByTimeAsync(ttl + 1000);
+        return new Response("a");
+      });
+      const result = await exportCompleteFilesBackup({ directoryHandle: makeMemoryDir().handle });
+      expect(result.exportedCount).toBe(2);
+      expect(released).toBe(true);
+      expect(renewals).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(ttl);
+      expect(renewals).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("streams multiple files to a directory handle with SHA-256 verification and releases pin", async () => {
     const [v1, v2] = [crypto.randomUUID(), crypto.randomUUID()];
@@ -581,5 +623,48 @@ describe("Bounded-memory complete Files backup export & restore", () => {
       expect(sha256Node(await downloads.get(part.filename)!.text())).toBe(part.sha256);
     }
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/backup/objects/"))).toBe(false);
+  });
+});
+
+describe("resuming a file upload", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["expired", "cancelled", "failed"])("rotates the key after a confirmed %s reservation", async (state) => {
+    const onNewKey = vi.fn();
+    const onSession = vi.fn();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ upload: { id: "old", state } }))
+      .mockResolvedValueOnce(Response.json({ upload: { id: "new", state: "stored" } }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    await uploadFileThreeStep({ file: new File(["a"], "a.txt"), idempotencyKey: UUID, onNewKey, onSession });
+    const fresh = onNewKey.mock.calls[0]![0];
+    expect(fresh).not.toBe(UUID);
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body).idempotency_key).toBe(fresh);
+    expect(onSession.mock.calls).toEqual([["new"]]);
+    expect(fetchMock.mock.calls[2]![0]).toBe("/api/files/uploads/new/complete");
+  });
+
+  it("replays the original key after a lost response and recovers completed bytes", async () => {
+    const opts = { file: new File(["a"], "a.txt"), idempotencyKey: UUID, onNewKey: vi.fn() };
+    const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(Response.json({ upload: { id: "old", state: "completed" } }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(uploadFileThreeStep(opts)).rejects.toThrow();
+    await uploadFileThreeStep(opts);
+    expect(opts.onNewKey).not.toHaveBeenCalled();
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body).idempotency_key).toBe(UUID);
+    expect(fetchMock.mock.calls[2]![0]).toBe("/api/files/uploads/old/complete");
+  });
+
+  it("requires review after a replacement conflict", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({
+      upload: { id: "old", state: "failed", error_code: "FILES_REVISION_CONFLICT" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(uploadFileThreeStep({ file: new File(["a"], "a.txt"), replaceFileId: UUID, expectedFileRevision: 1 }))
+      .rejects.toMatchObject({ status: 409, reason: "FILES_REVISION_CONFLICT" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

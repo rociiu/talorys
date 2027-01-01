@@ -94,6 +94,7 @@ export function taskComponents(onToggleTask: (line: number) => void): Components
       const isTask = className?.includes("task-list-item");
       const done = isTask && node?.children.some((c) => c.type === "element" && c.tagName === "input" && c.properties?.checked);
       return (
+        // biome-ignore lint/a11y/useKeyWithClickEvents: The native checkbox handles keyboard activation and bubbles its click here.
         <li
           className={cn(className, done && "task-done")}
           onClick={isTask ? (e) => {
