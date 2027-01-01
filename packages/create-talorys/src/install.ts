@@ -428,15 +428,24 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
     );
 
     if (!manifest.worker_id) {
-      manifest.worker_creation_tag ??= `talorys-${randomUUID()}`;
+      const creationTag = (manifest.worker_creation_tag ??= `talorys-${randomUUID()}`);
       writeManifest(dir, manifest);
-      manifest.worker_id = await wrangler.createPrivateWorker(names.workerName, manifest.worker_creation_tag);
+      manifest.worker_id = await ui.step(
+        "Creating private agent Worker",
+        () => wrangler.createPrivateWorker(names.workerName, creationTag),
+        () => "Private agent Worker created (workers.dev and Preview URLs disabled)",
+      );
       delete manifest.worker_creation_tag;
       writeManifest(dir, manifest);
     }
     const workerId = manifest.worker_id;
-    const verifyPrivacy = () => wrangler.privateWorker(names.workerName, workerId);
-    await verifyPrivacy();
+    const verifyPrivacy = (phase: string) =>
+      ui.step(
+        `Verifying Worker privacy (${phase})`,
+        () => wrangler.privateWorker(names.workerName, workerId),
+        () => `Worker privacy verified (${phase})`,
+      );
+    await verifyPrivacy("before deployment");
 
     // The first deploy creates the SQLite Durable Object namespace via the v1 migration.
     // Later deploys keep it (migrations are append-only), so data survives upgrades.
@@ -445,7 +454,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
       () => wrangler.deployWorker(join(dir, "agent", "wrangler.jsonc")),
       () => "Agent backend deployed (private Worker + SQLite Durable Object)",
     );
-    await verifyPrivacy();
+    await verifyPrivacy("after deployment");
     manifest = markStep(dir, { ...manifest, deployment_version: template.version }, "worker");
 
     const pushKeys = needsPushKeys ? await generatePushKeys() : {};
@@ -467,7 +476,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
           () => `${[needsPushKeys && "Push notification keys", needsMcpKey && "MCP credential key", needsEventKey && "Event signing-secret key"].filter(Boolean).join(", ")} created (stored as Cloudflare secrets)`);
       }
     }
-    await verifyPrivacy();
+    await verifyPrivacy("before Pages");
     manifest = markStep(dir, manifest, "secrets");
 
     const publicUrl = await ui.step("Deploying Cloudflare Pages", () => deployPages(deps, dir, names.pagesProjectName), (url) => `Cloudflare Pages deployed (${url})`);
@@ -527,8 +536,12 @@ export async function resetPassword(opts: { dir: string; password?: string }, de
   const who = await ensureAuthenticated(deps);
   const account = await chooseAccount(ui, who.accounts, manifest.account_id);
   wrangler.accountId = account.id;
-  if (!(await wrangler.workerExists(manifest.worker_name))) {
+  const workerId = await wrangler.privateWorker(manifest.worker_name, manifest.worker_id, manifest.worker_creation_tag);
+  if (!workerId) {
     throw new CliError(`The Worker ${manifest.worker_name} was not found in ${account.name}.`, "Run `npx create-talorys@latest` to finish installation.");
+  }
+  if (!(await wrangler.hasDeployment(manifest.worker_name))) {
+    throw new CliError(`The Worker ${manifest.worker_name} has no deployment yet.`, "Run `npx create-talorys@latest` to finish installation.");
   }
   const password = await askPassword(ui, opts.password);
   await ui.step("Updating owner password", async () => {

@@ -29,7 +29,10 @@ export default {
     // initialize the owner Durable Object during that interval.
     if ((env.SESSION_SECRET?.length ?? 0) < 32 ||
       (!isPasswordHash(env.OWNER_PASSWORD_HASH) && (!env.OWNER_PASSWORD || checkPasswordStrength(env.OWNER_PASSWORD) !== null))) {
-      return Response.json({ error: { code: "NOT_CONFIGURED" } }, { status: 503, headers: { "Cache-Control": "no-store" } });
+      return Response.json(
+        { error: { code: "NOT_CONFIGURED", message: "Owner credentials are not configured." } },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
     }
     const agent = await getAgentByName(env.TalorysAgent, AGENT_INSTANCE_NAME);
     return agent.fetch(request);

@@ -137,8 +137,9 @@ export class Wrangler {
     let response: Response;
     let data: { success: boolean; result?: WorkerInfo; errors?: { code: number }[] };
     try {
-      const { token } = JSON.parse(auth.stdout);
-      if (auth.code !== 0 || typeof token !== "string" || !token) throw new Error();
+      if (auth.code !== 0) throw new Error();
+      const { token } = parseJsonOutput<{ token?: unknown }>(auth.stdout);
+      if (typeof token !== "string" || !token) throw new Error();
       response = await fetch(creationTag ? base : `${base}/${name}`, {
         method: creationTag ? "POST" : "GET",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -151,7 +152,7 @@ export class Wrangler {
       // Never include auth output, response bodies or request headers in diagnostics.
       throw new CliError("Cannot confirm Worker privacy.", "Check the network and Wrangler login, then retry.");
     }
-    if (!creationTag && response.status === 404 && data?.errors?.[0]?.code === 10007) return null;
+    if (!creationTag && response.status === 404 && data?.errors?.some((e) => e.code === 10007)) return null;
     const worker = data?.result;
     if (!response.ok || data?.success !== true || !worker || typeof worker.id !== "string" || !worker.id || worker.name !== name) {
       throw new CliError(`Cannot confirm Worker identity (HTTP ${response.status}).`, "Check Workers Scripts permissions and the installation account.");
@@ -160,6 +161,7 @@ export class Wrangler {
   }
 
   async createPrivateWorker(name: string, tag: string): Promise<string> {
+    if (!tag.trim()) throw new CliError("Invalid Worker creation tag.");
     const worker = await this.workerRequest(name, tag);
     if (!worker) throw new CliError("Worker creation failed.");
     return worker.id;

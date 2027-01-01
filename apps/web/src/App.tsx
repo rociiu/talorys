@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router";
 import { useSession } from "./hooks/session";
+import { ApiError } from "./lib/api";
 import { FileUploadProvider } from "./hooks/files";
 import { AppShell } from "./components/AppShell";
 import { LoginPage } from "./pages/LoginPage";
@@ -32,6 +33,9 @@ export function App() {
 
   if (loading) {
     return <FullScreen><Logo className="h-10 w-10" /><Spinner /></FullScreen>;
+  }
+  if (error instanceof ApiError && error.code === "NOT_CONFIGURED") {
+    return <LoginPage configured={false} />;
   }
   if (error || !session) {
     return (

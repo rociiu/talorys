@@ -114,24 +114,36 @@ async function doctor(dir: string, deps: Deps): Promise<number> {
     wrangler.accountId = account.id;
     ui.success(`Account ${account.name}`);
     let filesBucket = manifest.files?.bucket_name;
-    if (await wrangler.privateWorker(manifest.worker_name, manifest.worker_id, manifest.worker_creation_tag)) {
+    let workerId: string | null = null;
+    let workerCheckFailed = false;
+    try {
+      workerId = await wrangler.privateWorker(manifest.worker_name, manifest.worker_id, manifest.worker_creation_tag);
+    } catch (e) {
+      workerCheckFailed = true;
+      const err = e instanceof CliError ? e : new CliError(e instanceof Error ? e.message : String(e));
+      problems.push(err.message);
+      ui.error(err.message);
+      if (err.hint) ui.info(err.hint);
+    }
+    if (workerId) {
       ui.success("Backend workers.dev URL disabled");
       ui.success("Backend Preview URLs disabled");
       if (!(await wrangler.hasDeployment(manifest.worker_name))) {
-        ui.error("Private Worker has no deployment yet. Re-run the installer to resume.");
-        return 1;
-      }
-      filesBucket ??= (await wrangler.deployedFilesBucket(manifest.worker_name)) ?? undefined;
-      ui.success(`Worker ${manifest.worker_name} exists`);
-      const secrets = await wrangler.listSecrets(manifest.worker_name);
-      const missing = REQUIRED_SECRETS.filter((s) => !secrets.includes(s));
-      if (missing.length) {
-        problems.push(`Missing secrets: ${missing.join(", ")} — re-run the installer to configure them.`);
+        problems.push("Private Worker has no deployment yet. Re-run the installer to resume.");
         ui.error(problems.at(-1)!);
-      } else ui.success("Owner secrets configured");
-      // Optional, so not a problem: the app works without push.
-      if (PUSH_SECRETS.some((s) => !secrets.includes(s))) ui.warn("Push notification keys are not set — run `npx create-talorys@latest update` to add them.");
-    } else {
+      } else {
+        filesBucket ??= (await wrangler.deployedFilesBucket(manifest.worker_name)) ?? undefined;
+        ui.success(`Worker ${manifest.worker_name} exists`);
+        const secrets = await wrangler.listSecrets(manifest.worker_name);
+        const missing = REQUIRED_SECRETS.filter((s) => !secrets.includes(s));
+        if (missing.length) {
+          problems.push(`Missing secrets: ${missing.join(", ")} — re-run the installer to configure them.`);
+          ui.error(problems.at(-1)!);
+        } else ui.success("Owner secrets configured");
+        // Optional, so not a problem: the app works without push.
+        if (PUSH_SECRETS.some((s) => !secrets.includes(s))) ui.warn("Push notification keys are not set — run `npx create-talorys@latest update` to add them.");
+      }
+    } else if (!workerCheckFailed) {
       problems.push(`Worker ${manifest.worker_name} not found — re-run the installer to deploy it.`);
       ui.error(problems.at(-1)!);
     }

@@ -61,7 +61,11 @@ export function readManifest(dir: string): Manifest | null {
       throw new CliError(`${path} is missing "${key}".`, "Restore the file, or move it away to start a fresh installation.");
     }
   }
-  if (data.worker_id !== undefined && (typeof data.worker_id !== "string" || !data.worker_id.trim())) {
+  if (
+    (data.worker_id !== undefined && (typeof data.worker_id !== "string" || !data.worker_id.trim())) ||
+    (data.worker_creation_tag !== undefined && (typeof data.worker_creation_tag !== "string" || !data.worker_creation_tag.trim())) ||
+    (data.worker_id !== undefined && data.worker_creation_tag !== undefined)
+  ) {
     throw new CliError("Invalid Worker identity in talorys.json.");
   }
   // Older manifests omit Files. Reject inconsistent state before an update can

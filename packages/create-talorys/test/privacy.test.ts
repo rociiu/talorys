@@ -1,7 +1,9 @@
+import { writeFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli";
-import { install } from "../src/install";
-import { readManifest, writeManifest } from "../src/manifest";
+import { install, resetPassword } from "../src/install";
+import { manifestPath, readManifest, writeManifest } from "../src/manifest";
+import { Wrangler } from "../src/wrangler";
 import { fakeSite, makeSandbox, ScriptedUi, STRONG_PASSWORD } from "./helpers";
 
 function setup() {
@@ -60,16 +62,91 @@ describe("private Worker lifecycle", () => {
     expect(sb.state().calls.filter(c => c.key === "deploy")).toHaveLength(2);
   });
 
-  it("reports a public preview flag in doctor without changing settings", async ({ onTestFinished }) => {
+  it("reports a public preview flag in doctor without changing settings and completes remaining checks", async ({ onTestFinished }) => {
     const sb = setup();
     const m = await sb.run();
     sb.update(s => { Object.assign(s.workers.acc1![m.worker_name]!, { preview_urls: true }); });
     vi.stubEnv("TALORYS_TEMPLATES_DIR", sb.templates);
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const ui = new ScriptedUi([], false);
-    expect(await main(["doctor", "--dir", sb.dir], { ui, wrangler: sb.wrangler })).toBe(1);
+    expect(await main(["doctor", "--dir", sb.dir], { ui, wrangler: sb.wrangler, fetch: fakeSite() as unknown as typeof fetch })).toBe(1);
     expect(ui.log.some(line => line.includes("Cannot confirm disabled Preview URLs"))).toBe(true);
+    expect(ui.log.some(line => line.includes(`Pages project ${m.pages_project_name} exists`))).toBe(true);
+    expect(ui.log.some(line => line.startsWith("outro:") && line.includes("problem(s) found"))).toBe(true);
+    expect(ui.log.some(line => line.includes("Setup did not finish"))).toBe(false);
     expect(sb.state().calls.filter(c => c.key === "deploy")).toHaveLength(1);
+  });
+
+  it("reports an empty private Worker in doctor cleanly with an outro and without querying bindings", async ({ onTestFinished }) => {
+    const sb = setup();
+    sb.update(s => { s.failNext.deploy = "fetch failed"; });
+    await expect(sb.run()).rejects.toThrow();
+    vi.stubEnv("TALORYS_TEMPLATES_DIR", sb.templates);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const ui = new ScriptedUi([], false);
+    expect(await main(["doctor", "--dir", sb.dir], { ui, wrangler: sb.wrangler, fetch: fakeSite() as unknown as typeof fetch })).toBe(1);
+    expect(ui.log).toContain("success:Backend workers.dev URL disabled");
+    expect(ui.log).toContain("success:Backend Preview URLs disabled");
+    expect(ui.log.some(line => line.includes("Private Worker has no deployment yet"))).toBe(true);
+    expect(ui.log.some(line => line.startsWith("outro:") && line.includes("problem(s) found"))).toBe(true);
+    expect(sb.state().calls.map(c => c.key)).not.toContain("versions");
+  });
+
+  it("rejects invalid or conflicting Worker identity fields in talorys.json", async () => {
+    const sb = setup();
+    const m = await sb.run();
+    const path = manifestPath(sb.dir);
+    for (const bad of [
+      { ...m, worker_id: undefined, worker_creation_tag: "" },
+      { ...m, worker_id: undefined, worker_creation_tag: "   " },
+      { ...m, worker_id: undefined, worker_creation_tag: 123 },
+      { ...m, worker_creation_tag: "talorys-tag" },
+    ]) {
+      writeFileSync(path, JSON.stringify(bad));
+      expect(() => readManifest(sb.dir)).toThrow(/Invalid Worker identity/);
+    }
+    await expect(sb.wrangler.createPrivateWorker(m.worker_name, "")).rejects.toThrow(/Invalid Worker creation tag/);
+  });
+
+  it("blocks reset-password on mismatched identity, public URLs, or an undeployed Worker", async () => {
+    const sb = setup();
+    const m = await sb.run();
+
+    writeManifest(sb.dir, { ...m, worker_id: "different" });
+    await expect(
+      resetPassword({ dir: sb.dir, password: "Another-Strong-Password-9" }, { ui: new ScriptedUi([], false), wrangler: sb.wrangler }),
+    ).rejects.toThrow(/identity differs/);
+
+    writeManifest(sb.dir, m);
+    sb.update(s => { Object.assign(s.workers.acc1![m.worker_name]!, { preview_urls: true }); });
+    await expect(
+      resetPassword({ dir: sb.dir, password: "Another-Strong-Password-9" }, { ui: new ScriptedUi([], false), wrangler: sb.wrangler }),
+    ).rejects.toThrow(/Cannot confirm disabled Preview URLs/);
+
+    sb.update(s => { Object.assign(s.workers.acc1![m.worker_name]!, { preview_urls: false, deploys: 0 }); });
+    await expect(
+      resetPassword({ dir: sb.dir, password: "Another-Strong-Password-9" }, { ui: new ScriptedUi([], false), wrangler: sb.wrangler }),
+    ).rejects.toThrow(/has no deployment yet/);
+
+    expect(sb.state().calls.filter(c => c.key === "secret bulk")).toHaveLength(1);
+  });
+
+  it("parses auth token JSON even with leading warnings and checks all 10007 errors", async ({ onTestFinished }) => {
+    const sb = setup();
+    const m = await sb.run();
+    const wrangler = new Wrangler(async () => ({
+      code: 0,
+      stdout: `[WARNING] Notice before JSON\n${JSON.stringify({ type: "api_token", token: "test-token" })}\n`,
+      stderr: "",
+    }));
+    wrangler.accountId = "acc1";
+    expect(await wrangler.privateWorker(m.worker_name, m.worker_id)).toBe(m.worker_id);
+
+    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({ success: false, errors: [{ code: 99999 }, { code: 10007 }] }, { status: 404 }),
+    );
+    onTestFinished(() => { spy.mockRestore(); });
+    expect(await wrangler.privateWorker("talorys-missing0-agent")).toBeNull();
   });
 
   it("blocks upload when the read fails and keeps API errors out of diagnostics", async ({ onTestFinished }) => {
