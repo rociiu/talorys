@@ -36,10 +36,11 @@ automationRoutes.get("/automations/:id/runs", (c) => {
   const q = query(c, z.object({
     status: z.enum(["success", "error", "skipped", "running"]).optional(),
     before: z.string().max(40).optional(),
+    before_id: z.string().min(1).max(64).optional(),
     limit: z.coerce.number().int().min(1).max(100).optional(),
   }));
   const limit = q.limit ?? 25;
-  const runs = s.automationsRepo.runs({ automationId: id, status: q.status, before: q.before, limit: limit + 1 });
+  const runs = s.automationsRepo.runs({ automationId: id, status: q.status, before: q.before, beforeId: q.before_id, limit: limit + 1 });
   return c.json({ runs: runs.slice(0, limit), has_more: runs.length > limit });
 });
 

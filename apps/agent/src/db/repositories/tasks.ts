@@ -66,16 +66,16 @@ export class TaskRepository {
     switch (query.view) {
       case "today":
         // Open tasks due before the end of today (includes overdue) plus undated in-progress work.
-        where.push(`status != 'done' AND ((due_at IS NOT NULL AND due_at < ?) OR (due_at IS NULL AND status = 'in_progress'))`);
+        where.push(`status != 'done' AND ((due_at IS NOT NULL AND ${DUE} < ?) OR (due_at IS NULL AND status = 'in_progress'))`);
         params.push(query.dayEnd ?? nowIso);
         break;
       case "upcoming":
         // Undated work already under way is listed under today, so it is not upcoming as well.
-        where.push(`status != 'done' AND ((due_at IS NOT NULL AND due_at >= ?) OR (due_at IS NULL AND status != 'in_progress'))`);
+        where.push(`status != 'done' AND ((due_at IS NOT NULL AND ${DUE} >= ?) OR (due_at IS NULL AND status != 'in_progress'))`);
         params.push(query.dayEnd ?? nowIso);
         break;
       case "overdue":
-        where.push(`status != 'done' AND due_at IS NOT NULL AND due_at < ?`);
+        where.push(`status != 'done' AND due_at IS NOT NULL AND ${DUE} < ?`);
         params.push(nowIso);
         break;
       case "completed":
@@ -93,7 +93,7 @@ export class TaskRepository {
     const order =
       query.view === "completed"
         ? `completed_at DESC`
-        : `CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, ${PRIORITY_ORDER}, created_at ASC`;
+        : `CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, ${DUE} ASC, ${PRIORITY_ORDER}, created_at ASC, tal_tasks.rowid`;
     return this.db.all<Task>(
       `SELECT * FROM tal_tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY ${order} LIMIT ?`,
       ...params,

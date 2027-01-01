@@ -186,7 +186,7 @@ re-verifies. Schema migrations run transactionally inside the Durable Object.
 
 Core installations and default unattended updates (`update --yes`) run on Cloudflare Workers Free with no R2 bucket or billing acknowledgment required.
 
-- **Fresh install with Files**: pass `--files` (interactive confirmation, or `--yes --files --accept-r2-billing` unattended). Pass `--no-files` to skip and remember the choice.
+- **Fresh install with Files**: pass `--files` (interactive confirmation, or `--yes --files --accept-r2-billing` unattended). Pass `--no-files` to skip and remember the choice. On install and update, `--accept-r2-billing` requires `--files`. The `enable files` command already opts in.
 - **Enable later on an existing install**: run `npx create-talorys@latest enable files` (or `enable files --yes --accept-r2-billing` unattended).
 - **Interactive updates without Files**: default to **Update without Files** and remember declined choices; declining billing or encountering an R2 permission denial during first-time setup lets deployment continue without Files.
 - **Existing Files installations**: updates always preserve the existing bucket and data (even if `--no-files` is passed) and **fail closed** if a previously provisioned bucket is missing in Cloudflare (never silently creating a blank replacement).
@@ -230,6 +230,8 @@ retry only the GitHub step with `npm run postpublish -w create-talorys` at the
 repository root. An existing release is left unchanged.
 
 ## Real-account smoke test
+
+Build first with `npm run build`. CI only deploys when you manually run the workflow with `real_smoke` enabled. That run requests cleanup automatically. For local runs set `TALORYS_SMOKE_CLEANUP=1` to remove confirmed resources. Otherwise the script prints removal commands. After an interrupted deployment verify ownership of any unconfirmed resources before removing them. Failed cleanup returns a failure and keeps the local manifest. An R2 bucket must be empty before deletion.
 
 ```bash
 CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=… npm run test:smoke

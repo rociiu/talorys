@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import {
   Bell,
@@ -20,7 +20,7 @@ import {
 import { CommandPalette } from "./CommandPalette";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Logo } from "./Logo";
-import { NotificationCenter } from "./NotificationCenter";
+
 import { Drawer } from "./ui";
 import { useKeyboardOpenFlag } from "../hooks/keyboard";
 import { usePageTitle } from "../hooks/pageTitle";
@@ -29,6 +29,8 @@ import { useNotifications, useSettings } from "../hooks/queries";
 import { useFileCapability } from "../hooks/files";
 import { cn } from "../lib/utils";
 import { type MessageKey, useI18n } from "../lib/i18n";
+
+const NotificationCenter = lazy(() => import("./NotificationCenter").then((m) => ({ default: m.NotificationCenter })));
 
 type NavKey = Extract<MessageKey, `nav.${string}`>;
 
@@ -320,7 +322,7 @@ export function AppShell() {
       </Drawer>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
-      <NotificationCenter open={notifOpen} onClose={() => setNotifOpen(false)} />
+      {notifOpen && <Suspense fallback={null}><NotificationCenter open onClose={() => setNotifOpen(false)} /></Suspense>}
     </div>
   );
 }

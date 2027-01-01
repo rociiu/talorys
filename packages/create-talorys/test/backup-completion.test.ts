@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   BACKUP_EXIT_CODES,
+  FILE_LIMITS,
   FILE_BACKUP_FORMAT,
   FILE_BACKUP_MANIFEST_FILENAME,
   FILE_BACKUP_MULTIPART_VERSION,
@@ -333,6 +334,69 @@ describe("P1: CLI backup and restore completion semantics, exit codes, and multi
   const v2 = "22222222-2222-4222-8222-222222222222";
   const b1 = Buffer.from("First verified file content");
   const b2 = Buffer.from("Second verified file content");
+
+  it("renews the pin during a single long CLI download and stops after release", async () => {
+    const sb = makeSandbox();
+    const server = makeFakeFilesServer({ versions: [{ id: v1, fileId: f1, bytes: b1 }] });
+    const interval = FILE_LIMITS.exportPinTtlMs / 2;
+    const renew = vi.fn();
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      if (String(url).endsWith("/renew") && init?.method === "POST") {
+        renew();
+        return Response.json({});
+      }
+      if (String(url).includes("/objects/")) await vi.advanceTimersByTimeAsync(interval * 2);
+      return server.fetchMock(url, init);
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const result = await backupFilesCli(
+        { dir: sb.dir, targetDir: join(sb.root, "slow"), url: "https://demo.pages.dev", password: STRONG_PASSWORD, fetch },
+        new ScriptedUi([], false),
+      );
+      expect(result.status).toBe("complete");
+      expect(server.isPinReleased()).toBe(true);
+      expect(renew).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(interval);
+      expect(renew).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("streams large downloads without accumulating error listeners during backpressure", async () => {
+    const sb = makeSandbox();
+    const targetDir = join(sb.root, "stream");
+    const bytes = Buffer.alloc(4 * 1024 * 1024, 1);
+    const server = makeFakeFilesServer({ versions: [{ id: v1, fileId: f1, bytes }] });
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      if (!String(url).includes("/objects/")) return server.fetchMock(url, init);
+      let offset = 0;
+      return new Response(new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (offset >= bytes.length) return controller.close();
+          controller.enqueue(bytes.subarray(offset, offset + 65536));
+          offset += 65536;
+        },
+      }));
+    };
+    const warnings: string[] = [];
+    const onWarning = (error: Error) => {
+      if (error.name === "MaxListenersExceededWarning" && error.message.includes("WriteStream")) warnings.push(error.message);
+    };
+    process.on("warning", onWarning);
+    try {
+      const result = await backupFilesCli(
+        { dir: sb.dir, targetDir, url: "https://demo.pages.dev", password: STRONG_PASSWORD, fetch },
+        new ScriptedUi([], false),
+      );
+      expect(result.status).toBe("complete");
+      expect(sha256(readFileSync(join(targetDir, `${v1}.bin`)))).toBe(sha256(bytes));
+      expect(warnings).toEqual([]);
+    } finally {
+      process.off("warning", onWarning);
+    }
+  });
 
   it("keeps the last restorable snapshot through failed refreshes and commits a complete retry", async () => {
     const sb = makeSandbox();

@@ -51,6 +51,7 @@ export function TaskPlanCard({ plan: initial }: { plan: TaskPlanDraft }) {
   const [editing, setEditing] = useState<TaskPlanContent | null>(null);
   // Conversation refetches hand over a new object each time; only a real change (another tab
   // saved, confirmed or cancelled) replaces the draft and closes the editor.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A refetch with the same revision must preserve unsaved edits.
   useEffect(() => {
     setDraft(initial);
     setEditing(null);

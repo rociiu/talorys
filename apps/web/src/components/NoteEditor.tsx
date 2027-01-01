@@ -227,6 +227,7 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
   // Autosave shortly after typing stops.
   const saveRef = useRef(save);
   saveRef.current = save;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Every draft change resets the debounce timer.
   useEffect(() => {
     if (!canAutosave || save.isPending) return;
     const t = setTimeout(() => saveRef.current.mutate(undefined), autosaveDelay(saveFailures.current));
@@ -468,6 +469,7 @@ export function NoteEditor({ id, onBack }: { id: string; onBack: () => void }) {
           )}
           <div className="mt-7">
             {mode === "edit" ? (
+              // biome-ignore lint/a11y/useKeyWithClickEvents: The editor is already tabbable. Clicking its padding also focuses it.
               <div className="min-h-[55vh] cursor-text pb-[30vh]" onClick={(e) => e.target === e.currentTarget && editorRef.current?.focus()}>
                 <WriterEditor
                   ref={editorRef}

@@ -416,7 +416,7 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
   const [day, setDay] = useState(initial?.type === "monthly" ? initial.day : 1);
   const [minutes, setMinutes] = useState(initial?.type === "interval" ? initial.minutes : 60);
 
-  const schedule: ScheduleSpec =
+  const schedule = useMemo<ScheduleSpec>(() =>
     type === "once"
       ? { type, at }
       : type === "daily"
@@ -425,7 +425,7 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
           ? { type, days, time }
           : type === "monthly"
             ? { type, day, time }
-            : { type, minutes };
+            : { type, minutes }, [type, at, time, days, day, minutes]);
 
   const preview = useMemo(() => {
     const parsed = scheduleSpecSchema.safeParse(schedule);
@@ -447,8 +447,7 @@ function AutomationForm({ open, onClose, tz, automation }: { open: boolean; onCl
       };
     }
     return { valid: true as const, spec: parsed.data, error: null, runs };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(schedule), tz, i18n, t]);
+  }, [schedule, type, tz, i18n, t]);
 
   const reset = () => {
     setName("");

@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode, useSyncExternalStore } from "react";
 import type { Language } from "@talorys/shared";
-import { format, isLanguage, type MessageKey, type MessageParams, translate } from "./core";
+import { format, isLanguage, loadLanguage, type MessageKey, type MessageParams, translate } from "./core";
 
 export type { MessageKey, PlainMessageKey } from "./core";
 export type LanguagePreference = "system" | Language;
@@ -49,27 +49,39 @@ function create(preference: LanguagePreference): I18n {
 }
 
 let current: I18n | null = null;
+let languageRequest = 0;
 const listeners = new Set<() => void>();
 const onBrowserChange = () => applyLanguage("system");
 
-export function applyLanguage(preference: LanguagePreference): void {
+export async function applyLanguage(preference: LanguagePreference): Promise<void> {
   try {
     localStorage.setItem(KEY, preference);
   } catch {
     /* storage unavailable */
   }
-  if (current && current.preference === preference && preference !== "system") return;
-  current = create(preference);
-  if (typeof document !== "undefined") document.documentElement.lang = current.language;
+  const request = ++languageRequest;
+  let next = create(preference);
+  if (current?.preference === preference && current.language === next.language && current.locale === next.locale) return;
   if (typeof window !== "undefined") {
     window.removeEventListener("languagechange", onBrowserChange);
     if (preference === "system") window.addEventListener("languagechange", onBrowserChange);
   }
+  if (next.language !== "en") {
+    try {
+      await loadLanguage(next.language);
+    } catch {
+      // Keep English available offline and allow the next language selection to retry.
+      next = create("en");
+    }
+    if (request !== languageRequest) return;
+  }
+  current = next;
+  if (typeof document !== "undefined") document.documentElement.lang = current.language;
   for (const listener of listeners) listener();
 }
 
 /** Applies the last known language before first render, so the sign-in screen is translated too. */
-export function initLanguage(): void {
+export function initLanguage(): Promise<void> {
   let preference: LanguagePreference = "system";
   try {
     const stored = localStorage.getItem(KEY);
@@ -77,7 +89,7 @@ export function initLanguage(): void {
   } catch {
     /* ignore */
   }
-  applyLanguage(preference);
+  return applyLanguage(preference);
 }
 
 function subscribe(listener: () => void): () => void {
@@ -86,8 +98,11 @@ function subscribe(listener: () => void): () => void {
 }
 
 function snapshot(): I18n {
-  if (!current) initLanguage();
-  return current!;
+  if (!current) {
+    current = create("en");
+    void initLanguage();
+  }
+  return current;
 }
 
 /** The active language for code outside React. Components use `useI18n`, which also follows changes. */

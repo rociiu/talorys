@@ -4,6 +4,7 @@ import {
   FILE_BACKUP_MANIFEST_FILENAME,
   FILE_BACKUP_MULTIPART_VERSION,
   FILE_LIMITS,
+  startExportPinRenewal,
   canonicalPartRecordsJson,
   evaluateBackupCompletion,
   evaluateRestoreCompletion,
@@ -243,6 +244,7 @@ export interface ThreeStepUploadOptions {
   idempotencyKey?: string;
   onProgress?: (pct: number) => void;
   onSession?: (uploadId: string) => void;
+  onNewKey?: (key: string) => void;
   signal?: AbortSignal;
 }
 
@@ -256,7 +258,7 @@ export async function uploadFileThreeStep(opts: ThreeStepUploadOptions): Promise
     ? opts.file.type
     : "application/octet-stream";
 
-  const { upload } = await api<{ upload: FileUploadSession }>("/files/uploads", {
+  const reserve = (key: string) => api<{ upload: FileUploadSession }>("/files/uploads", {
     method: "POST",
     body: {
       idempotency_key: key,
@@ -270,6 +272,16 @@ export async function uploadFileThreeStep(opts: ThreeStepUploadOptions): Promise
     signal: opts.signal,
   });
 
+  let { upload } = await reserve(key);
+  // Only a confirmed terminal state permits a new key. A lost response may hide a completed upload.
+  if (upload.state === "failed" && upload.error_code === "FILES_REVISION_CONFLICT") {
+    throw new ApiError(409, "CONFLICT", "File changed before replacement.", undefined, "FILES_REVISION_CONFLICT");
+  }
+  if (upload.state === "expired" || upload.state === "cancelled" || upload.state === "failed") {
+    const fresh = crypto.randomUUID();
+    opts.onNewKey?.(fresh);
+    ({ upload } = await reserve(fresh));
+  }
   opts.onSession?.(upload.id);
 
   if (upload.state !== "stored" && upload.state !== "completed") {
@@ -692,6 +704,15 @@ export async function exportCompleteFilesBackup(opts: {
     }
   }
 
+  const stopRenewal = pinId ? startExportPinRenewal(async (signal) => {
+    try {
+      await api(`/files/backup/pins/${encodeURIComponent(pinId!)}/renew`, { method: "POST", body: {}, signal });
+      return 200;
+    } catch (error) {
+      if (error instanceof ApiError) return error.status;
+      throw error;
+    }
+  }, opts.signal) : undefined;
   try {
     if (metadataOnly && !(sessionInfo ?? legacyManifest)?.metadata_only) {
       throw new Error(i18nNow().t("settings.invalidJsonFile"));
@@ -914,6 +935,7 @@ export async function exportCompleteFilesBackup(opts: {
 
     return await transfer(manifest, readyVersions);
   } finally {
+    stopRenewal?.();
     if (pinId) {
       await api(`/files/backup/pins/${encodeURIComponent(pinId)}`, { method: "DELETE" }).catch(() => {});
     } else if (snapshotId && formatVersion === 2) {

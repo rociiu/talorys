@@ -13,7 +13,6 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { reloadForNewVersion } from "./lib/chunkErrors";
 
 initTheme();
-initLanguage();
 
 // A chunk from before an update is gone. If the reload is refused, the error reaches the boundary.
 window.addEventListener("vite:preloadError", (event) => {
@@ -30,6 +29,7 @@ const queryClient = new QueryClient({
   },
 });
 
+await initLanguage();
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>

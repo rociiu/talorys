@@ -63,7 +63,7 @@ export function FileUploader({ compact = false }: { compact?: boolean }) {
                     <X className="h-3.5 w-3.5" />
                   </button>
                 )}
-                {(item.status === "failed" || item.status === "cancelled") && (
+                {!item.revisionConflict && (item.status === "failed" || item.status === "cancelled") && (
                   <button
                     type="button"
                     onClick={() => retry(item.localId)}

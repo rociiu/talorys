@@ -213,6 +213,7 @@ export function Dialog({
     }
   }, [open]);
   return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: Native dialog Escape triggers onCancel.
     <dialog
       ref={ref}
       aria-labelledby={titleId}
@@ -290,6 +291,7 @@ export function Drawer({
         : "fixed inset-x-0 bottom-0 top-auto m-0 max-h-[85dvh] w-full max-w-none overflow-hidden rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)]";
   const anim = side === "right" ? "animate-slide-in-right" : side === "left" ? "animate-slide-in-left" : "animate-slide-up";
   return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: Native dialog Escape triggers onCancel.
     <dialog
       ref={ref}
       aria-labelledby={titleId}

@@ -167,6 +167,9 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
     `Cloudflare CLI detected (bundled Wrangler ${bundled}${global.length ? `; also found ${global.map((g) => `${g.name} ${g.version ?? ""}`.trim()).join(", ")}` : ""})`,
   );
 
+  if (opts.acceptR2Billing && opts.files === undefined && !opts.explicitEnableFiles) {
+    throw new CliError("Use --accept-r2-billing with --files or the enable files command.");
+  }
   const target = assertSafeTarget(dir);
   let manifest = target === "existing" ? readManifest(dir) : null;
   if (opts.mode === "update" && !manifest) {
@@ -244,11 +247,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
     );
   }
 
-  const requestFiles = explicitEnable
-    ? true
-    : opts.files === false
-      ? false
-      : Boolean(opts.files || opts.acceptR2Billing);
+  const requestFiles = explicitEnable || opts.files === true;
   let includeFiles = false;
   let billingAcknowledged = false;
   let acceptedDuringUpdate = false;

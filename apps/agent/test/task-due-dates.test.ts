@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { inAgent } from "./helpers";
 import { parseLocalDateTime } from "../src/services/time";
 import { ALL_TOOLS, ToolExecutor } from "../src/tools";
@@ -12,6 +12,29 @@ const impossibleDates = [
 ];
 
 describe("task due dates with explicit offsets", () => {
+  it("orders and filters task views by instant across UTC offsets", async () => {
+    await inAgent((agent) => {
+      const { tasks } = agent.services;
+      const q = crypto.randomUUID();
+      const dayEnd = "2026-06-16T00:00:00.000Z";
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2026-06-15T12:00:00Z"));
+        const late = tasks.create({ title: q, due_at: "2026-06-15T13:00:00+02:00" });
+        const today = tasks.create({ title: q, due_at: "2026-06-16T01:00:00+02:00" });
+        const future = tasks.create({ title: q, due_at: "2026-06-15T22:00:00-02:00" });
+        const ids = (view: "all" | "overdue" | "today" | "upcoming") =>
+          tasks.list({ q, view, dayEnd }).map((task) => task.id);
+        expect(ids("all")).toEqual([late.id, today.id, future.id]);
+        expect(ids("overdue")).toEqual([late.id]);
+        expect(ids("today")).toEqual([late.id, today.id]);
+        expect(ids("upcoming")).toEqual([future.id]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it.each(impossibleDates)("rejects %s without creating or changing a task", async (due) => {
     expect(parseLocalDateTime(due, "UTC")).toBeNull();
     await inAgent(async (agent) => {

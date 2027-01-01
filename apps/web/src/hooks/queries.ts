@@ -254,14 +254,17 @@ export function useAutomationRuns(id: string | null, status?: AutomationRun["sta
   return useInfiniteQuery({
     queryKey: [...keys.automations, id, "runs", status ?? "all"],
     enabled: !!id,
-    initialPageParam: undefined as string | undefined,
+    initialPageParam: undefined as Pick<AutomationRun, "started_at" | "id"> | undefined,
     queryFn: ({ pageParam }) => {
       const params = new URLSearchParams({ limit: "25" });
       if (status) params.set("status", status);
-      if (pageParam) params.set("before", pageParam);
+      if (pageParam) {
+        params.set("before", pageParam.started_at);
+        params.set("before_id", pageParam.id);
+      }
       return api<{ runs: AutomationRun[]; has_more: boolean }>(`/automations/${id}/runs?${params}`);
     },
-    getNextPageParam: (last) => (last.has_more ? last.runs[last.runs.length - 1]?.started_at : undefined),
+    getNextPageParam: (last) => (last.has_more ? last.runs.at(-1) : undefined),
   });
 }
 

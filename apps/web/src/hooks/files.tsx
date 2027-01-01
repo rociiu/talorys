@@ -28,7 +28,7 @@ import {
   type Folder,
   type ReverseFileLinksPage,
 } from "@talorys/shared";
-import { api, onUnauthorized } from "../lib/api";
+import { api, ApiError, onUnauthorized } from "../lib/api";
 import { uploadFileThreeStep } from "../lib/file-transfer";
 import { errorMessage } from "./toast";
 import { useI18n } from "../lib/i18n";
@@ -208,6 +208,7 @@ export interface QueuedUploadItem {
   progress: number;
   error: string | null;
   result: FileUploadCompleteResult | null;
+  revisionConflict?: boolean;
 }
 
 interface UploadQueueContextValue {
@@ -272,6 +273,9 @@ export function FileUploadProvider({ children }: { children: ReactNode }) {
         expectedFileRevision: item.expectedFileRevision,
         idempotencyKey: item.idempotencyKey,
         signal: controller.signal,
+        onNewKey: (idempotencyKey) => {
+          setItems((prev) => prev.map((x) => x.localId === item.localId ? { ...x, idempotencyKey, uploadId: null } : x));
+        },
         onSession: (uploadId) => {
           setItems((prev) => prev.map((x) => (x.localId === item.localId ? { ...x, uploadId } : x)));
         },
@@ -280,6 +284,7 @@ export function FileUploadProvider({ children }: { children: ReactNode }) {
         },
       })
         .then((result) => {
+          if (controllersRef.current.get(item.localId) !== controller) return;
           controllersRef.current.delete(item.localId);
           setItems((prev) => prev.map((x) => (x.localId === item.localId ? { ...x, status: "completed", progress: 100, result } : x)));
           void qc.invalidateQueries({ queryKey: fileKeys.all });
@@ -290,13 +295,17 @@ export function FileUploadProvider({ children }: { children: ReactNode }) {
           callbacksRef.current.delete(item.localId);
         })
         .catch((error: unknown) => {
+          if (controllersRef.current.get(item.localId) !== controller) return;
           controllersRef.current.delete(item.localId);
+          const revisionConflict = error instanceof ApiError && error.reason === "FILES_REVISION_CONFLICT";
+          if (revisionConflict) void qc.invalidateQueries({ queryKey: fileKeys.all });
           const aborted = error instanceof DOMException && error.name === "AbortError";
           setItems((prev) =>
             prev.map((x) =>
               x.localId === item.localId
                 ? {
                     ...x,
+                    revisionConflict,
                     status: aborted ? "cancelled" : "failed",
                     error: aborted ? null : errorMessage(error, t("files.uploadFailed")),
                   }
@@ -307,6 +316,7 @@ export function FileUploadProvider({ children }: { children: ReactNode }) {
     }
   }, [qc, t]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Queue mutations wake the pump, which reads the latest items through a ref.
   useEffect(() => {
     pump();
   }, [items, pump]);
@@ -383,8 +393,7 @@ export function FileUploadProvider({ children }: { children: ReactNode }) {
               status: "queued",
               error: null,
               progress: 0,
-              // Fresh idempotency key if cancelled or failed terminally.
-              idempotencyKey: x.status === "cancelled" ? crypto.randomUUID() : x.idempotencyKey,
+              uploadId: null,
             }
           : x,
       ),
@@ -392,6 +401,9 @@ export function FileUploadProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clearCompleted = useCallback(() => {
+    for (const item of itemsRef.current) {
+      if (item.status !== "queued" && item.status !== "uploading") callbacksRef.current.delete(item.localId);
+    }
     setItems((prev) => prev.filter((x) => x.status === "queued" || x.status === "uploading"));
   }, []);
 

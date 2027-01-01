@@ -85,7 +85,7 @@ export function generateAgentConfig(input: AgentConfigInput): Record<string, unk
       // Only a Yes adds a var, so a No install's config matches upstream exactly.
       ...(input.semanticDefault ? { TALORYS_SEMANTIC_DEFAULT: "on" } : {}),
     },
-    observability: { enabled: true },
+    observability: { enabled: true, traces: { enabled: false } },
   };
 }
 
