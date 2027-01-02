@@ -88,10 +88,15 @@ export function WebSearchCard({ settings }: { settings: Settings }) {
               {keyless && (
                 <Row
                   label={t("webSearch.optionalKeyLabel", { name: keyless.name })}
-                  hint={rich("webSearch.optionalKeyHint", {
-                    name: keyless.name,
-                    command: <code className="rounded bg-subtle px-1 font-mono">npx wrangler secret put {keyless.secret}</code>,
-                  })}
+                  hint={
+                    <>
+                      {rich("webSearch.optionalKeyHint", {
+                        name: keyless.name,
+                        command: <code className="rounded bg-subtle px-1 font-mono">npx wrangler secret put {keyless.secret}</code>,
+                      })}
+                      {keyless.id === "keenable" && <> {t("webSearch.keenableNote")}</>}
+                    </>
+                  }
                 />
               )}
               {missing.length > 0 && (

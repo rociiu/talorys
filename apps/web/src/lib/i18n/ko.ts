@@ -1280,6 +1280,7 @@ export const ko = {
   "webSearch.noKeyNeeded": "{name} (키 필요 없음)",
   "webSearch.optionalKeyLabel": "{name} API 키 (선택 사항)",
   "webSearch.optionalKeyHint": "{name}은(는) 키 없이도 작동합니다. 더 높은 한도를 사용하려면 Worker 시크릿으로 설정하세요: {command}.",
+  "webSearch.keenableNote": "Keenable은 받은 검색어를 기록합니다. 키가 없으면 한도가 IP 주소별로 적용되고 Worker는 외부로 나가는 주소를 공유하므로, 직접 사용한 양보다 더 일찍 한도에 도달할 수 있습니다.",
   "webSearch.beforeEachLabel": "검색 전 확인",
   "webSearch.beforeEachHint": "먼저 물어보기를 선택하면 모든 검색어가 승인 카드에 표시되며, 승인하기 전에는 전송되지 않습니다.",
   "webSearch.beforeEachSelectLabel": "웹 검색 전 동작",

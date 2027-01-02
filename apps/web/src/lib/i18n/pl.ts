@@ -1444,6 +1444,7 @@ export const pl = {
   "webSearch.noKeyNeeded": "{name} (klucz nie jest wymagany)",
   "webSearch.optionalKeyLabel": "Klucz API {name} (opcjonalny)",
   "webSearch.optionalKeyHint": "{name} działa bez klucza. Aby uzyskać wyższe limity, ustaw go jako sekret Workera: {command}.",
+  "webSearch.keenableNote": "Keenable zapisuje otrzymywane zapytania. Bez klucza limit jest liczony na adres IP, a Workery współdzielą adresy wychodzące, więc możesz osiągnąć go wcześniej, niż wynikałoby z Twojego użycia.",
   "webSearch.beforeEachLabel": "Przed każdym wyszukiwaniem",
   "webSearch.beforeEachHint": "Opcja pytania wyświetla każde zapytanie na karcie zatwierdzenia — nic nie jest wysyłane, dopóki go nie zatwierdzisz.",
   "webSearch.beforeEachSelectLabel": "Przed każdym wyszukiwaniem w sieci",

@@ -1287,6 +1287,7 @@ export const en = {
   "webSearch.noKeyNeeded": "{name} (no key needed)",
   "webSearch.optionalKeyLabel": "{name} API key (optional)",
   "webSearch.optionalKeyHint": "{name} works without a key. For higher limits, set one as a Worker secret: {command}.",
+  "webSearch.keenableNote": "Keenable logs the queries it receives. Without a key, its limit is per IP address, and Workers share outgoing addresses, so you can reach it sooner than your own use suggests.",
   "webSearch.beforeEachLabel": "Before each search",
   "webSearch.beforeEachHint": "Asking first shows every query on an approval card, and nothing is sent until you approve it.",
   "webSearch.beforeEachSelectLabel": "Before each web search",
