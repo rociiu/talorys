@@ -6,6 +6,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { createServer } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -70,17 +71,37 @@ try {
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const origin = `http://127.0.0.1:${server.address().port}`;
+  let tunnels = 0;
+  const proxy = createServer();
+  proxy.on("connect", (req, client, head) => {
+    assert.equal(req.url, new URL(origin).host);
+    assert.equal(req.headers.authorization, undefined);
+    tunnels++;
+    const upstream = connect(server.address().port, "127.0.0.1", () => {
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      upstream.write(head);
+      client.pipe(upstream).pipe(client);
+    });
+    client.on("close", () => upstream.destroy());
+  });
+  await new Promise(r => proxy.listen(0, "127.0.0.1", r));
+  proxy.unref();
+  server.unref();
   const statePath = join(work, "cf-state.json");
-  const run = (args) =>
+  const run = (args, binary = cli, authType = "api_token") =>
     new Promise((resolve) => {
       const child = (async () => {
         const { spawn } = await import("node:child_process");
-        const p = spawn(process.execPath, ["--import", pathToFileURL(join(pkgDir, "test/fake-worker-api.mjs")).href, cli, ...args], {
+        const p = spawn(process.execPath, ["--import", pathToFileURL(join(pkgDir, "test/fake-worker-api.mjs")).href, binary, ...args], {
           cwd: work,
           env: {
             ...process.env,
             TALORYS_WRANGLER_BIN: join(pkgDir, "test/fake-wrangler.mjs"),
             FAKE_CF_STATE: statePath,
+            FAKE_AUTH_TYPE: authType,
+            http_proxy: `http://127.0.0.1:${proxy.address().port}`,
+            no_proxy: authType === "api_key" ? "" : "127.0.0.1",
+            NO_PROXY: "",
             TALORYS_OWNER_PASSWORD: "packaged-Test-password-1",
             TALORYS_TEST_VERIFY_ORIGIN: origin,
             CI: "1",
@@ -104,7 +125,7 @@ try {
   assert.match(manifest.public_url, /^https:\/\/talorys-[a-z0-9]{8}-web\.pages\.dev$/);
 
   console.log("• Repeated install is idempotent");
-  const second = await run(["--yes", "--dir", "my-agent"]);
+  const second = await run(["--yes", "--dir", "my-agent"], cli, "oauth");
   assert.equal(second.code, 0, second.out);
   const state = JSON.parse(readFileSync(statePath, "utf8"));
   assert.equal(Object.keys(state.pages.acc1).length, 1);
@@ -112,8 +133,9 @@ try {
   assert.ok(!state.calls.some((c) => c.key.startsWith("r2 ")));
 
   console.log("• Plain update stays without Files; enable files adds R2; later update preserves it");
-  const plainUpdate = await run(["update", "--yes", "--dir", "my-agent"]);
+  const plainUpdate = await run(["update", "--yes", "--dir", "my-agent"], cli, "api_key");
   assert.equal(plainUpdate.code, 0, plainUpdate.out);
+  assert.ok(tunnels > 0, "packaged health verification used the local proxy");
   assert.ok(!JSON.parse(readFileSync(statePath, "utf8")).calls.some((c) => c.key.startsWith("r2 ")));
 
   const enable = await run(["enable", "files", "--yes", "--accept-r2-billing", "--dir", "my-agent"]);
@@ -134,7 +156,46 @@ try {
 
   console.log("• status command");
   const status = await run(["status", "--dir", "my-agent"]);
+  assert.equal(status.code, 0, status.out);
   assert.match(status.out, /Installation\s+[a-z0-9]{8}/);
+  if (process.argv.includes("--upgrades")) {
+    const { localUpgrade } = await import("../../../tests/smoke/local-upgrade.mjs");
+    for (const version of ["0.6.0", "0.5.0", "0.1.7"]) {
+      const previous = join(work, version);
+      mkdirSync(previous);
+      writeFileSync(join(previous, "package.json"), '{"private":true}');
+      npm(["install", "--omit=dev", "--no-audit", "--no-fund", "create-talorys@" + version], { cwd: previous, stdio: "inherit" });
+      const old = join(previous, "node_modules/create-talorys");
+      const dir = join(previous, "installation");
+      const initial = await run(["--yes", "--dir", dir], join(old, "dist/cli.js"));
+      assert.equal(initial.code, 0, initial.out);
+      const read = () => JSON.parse(readFileSync(join(dir, "talorys.json"), "utf8"));
+      const before = read();
+      assert.equal(before.deployment_version, version);
+      const snapshot = () => JSON.parse(readFileSync(statePath, "utf8"));
+      const original = snapshot();
+      const worker = original.workers.acc1[before.worker_name];
+      for (let i = 0; i < 2; i++) {
+        const result = await run(["update", "--yes", "--dir", dir]);
+        assert.equal(result.code, 0, result.out);
+        const after = read();
+        for (const key of ["account_id", "worker_name", "installation_id", "pages_project_name", "public_url", "agent_name", "timezone", "semantic"]) {
+          assert.equal(after[key], before[key], key);
+        }
+        const current = snapshot();
+        assert.deepEqual(Object.keys(current.workers.acc1), Object.keys(original.workers.acc1));
+        assert.deepEqual(Object.keys(current.pages.acc1), Object.keys(original.pages.acc1));
+        const deployedWorker = current.workers.acc1[before.worker_name];
+        assert.equal(after.worker_id, worker.id);
+        assert.equal(deployedWorker.preview_urls, false);
+        assert.equal(deployedWorker.workers_dev, false);
+        assert.deepEqual(deployedWorker.migrations, worker.migrations);
+        for (const [key, secret] of Object.entries(worker.secrets)) assert.deepEqual(deployedWorker.secrets[key], secret);
+      }
+      await localUpgrade(version, join(old, "templates/agent/worker.js"), join(dir, "agent/worker.js"), version === "0.5.0");
+    }
+  }
+  proxy.close();
   server.close();
   console.log("✓ Packaged CLI works outside the monorepo");
 } finally {

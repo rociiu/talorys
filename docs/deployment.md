@@ -203,6 +203,27 @@ device limit. Existing production keys should not be rotated for this test.
 and Durable Object class, appends (never edits) migrations, keeps secrets, and
 re-verifies. Schema migrations run transactionally inside the Durable Object.
 
+Version 1 manifests from 0.1.7, 0.5.0 and 0.6.0 need no edits. The installer
+matches the account, names, active installation ID, Durable Object binding
+and Pages URL. It records the immutable Worker ID on the first successful
+preflight. Keep the original directory, including `talorys.json`. Older
+installations without a recorded URL must have a unique matching Pages project
+and pages.dev domain. An ambiguous lookup stops the update.
+
+If the recorded Worker has public URLs, run `doctor` to inspect the problem.
+For a manifest with a pinned Worker ID, `update --disable-worker-urls` explicitly
+authorizes disabling **both** workers.dev and Preview URLs. This affects anyone
+using those URLs directly. The flag targets the subdomain settings only and the
+installer reads them back before uploading code. `--yes` alone never grants
+this permission. For an unpinned installation, use the dashboard procedure
+above. This check does not inspect independent custom routes or domains.
+
+Use one installer at a time per directory. A sibling `.talorys.lock` file
+prevents concurrent install, update and password reset operations. After a
+crash check the PID in the file and ensure the installer and its Wrangler
+children have exited before removing that lock. Separate directory copies
+cannot coordinate. See [troubleshooting](troubleshooting.md#installation).
+
 ## Files library (optional Cloudflare R2)
 
 Core installations and default unattended updates (`update --yes`) run on Cloudflare Workers Free with no R2 bucket or billing acknowledgment required.
@@ -223,7 +244,21 @@ OAuth login (default) uses Wrangler's standard scopes. API tokens need Workers
 Scripts:Edit, Cloudflare Pages:Edit, Workers AI:Read, and Account Settings:Read
 (add `Account › Workers R2 Storage › Edit` only when provisioning or updating
 optional Files storage).
-A Global API Key is never required.
+The installer uses [Wrangler’s selected credentials](https://developers.cloudflare.com/workers/wrangler/commands/general/#auth-token).
+The bundled CLI checks a complete `CLOUDFLARE_API_KEY` and `CLOUDFLARE_EMAIL`
+pair first, then `CLOUDFLARE_API_TOKEN`, then the stored OAuth session.
+Wrangler refreshes expired OAuth access tokens when possible. Use a scoped
+API token for automation. Existing global key users can keep using their key.
+The [Worker API](https://developers.cloudflare.com/api/workers/methods/create/)
+accepts both the key/email pair and bearer credentials. Avoid running
+`wrangler auth token` in a log or sharing its output.
+
+For proxy networks set `HTTPS_PROXY` or `HTTP_PROXY` and a comma-separated
+`NO_PROXY` list for direct connections. Lowercase equivalents are supported.
+Set [NODE_EXTRA_CA_CERTS](https://nodejs.org/download/release/v22.12.0/docs/api/cli.html#node_extra_ca_certsfile)
+to a trusted PEM file before launching Node if the organization uses a private
+CA. Certificate verification stays enabled. Worker API requests refuse
+redirects, and the installer uses request-specific proxy settings.
 
 ## Publishing the npm package (maintainers)
 
@@ -259,3 +294,26 @@ CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=… npm run test:smoke
 # add TALORYS_SMOKE_FILES=1 to also run `enable files --accept-r2-billing` and full R2 Files checks (acknowledges possible R2 charges)
 # add TALORYS_SMOKE_AI=1 to include one streamed Workers AI chat turn
 ```
+
+### Release upgrade tests
+
+Run `npm run build`, then `npm run test:pack -w create-talorys -- --upgrades`
+to install the three published releases and the candidate tarball in temporary
+directories. Cloudflare provisioning is simulated. The actual Worker bundles
+also run in local workerd with persistent SQLite and, for 0.6.0, local R2.
+
+For a disposable **live** deployment set the account ID and API token in
+the environment, then run the following in an isolated account.
+
+```bash
+TALORYS_SMOKE_FROM=0.6.0 TALORYS_SMOKE_CLEANUP=1 npm run test:smoke
+```
+
+Select `0.1.7` or `0.5.0` for an earlier release, or omit `TALORYS_SMOKE_FROM`
+to start with the candidate. The test installs the package, seeds data and
+an authenticated session, applies the packaged update twice, compares
+resource identities and records, and runs doctor. The test checks namespace
+metadata with the Cloudflare account API. Historical versions use their own
+deployment procedures. With explicit R2 billing consent, adding
+`TALORYS_SMOKE_FILES=1` to the 0.6.0 run also uploads a file before upgrading
+and downloads it after each update. Leave it unset for the default test.

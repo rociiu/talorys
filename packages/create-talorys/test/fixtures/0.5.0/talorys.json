@@ -1,0 +1,23 @@
+{
+  "manifest_version": 1,
+  "installation_id": "ckpvcbh2",
+  "account_id": "acc1",
+  "account_name": "Personal Account",
+  "worker_name": "talorys-ckpvcbh2-agent",
+  "pages_project_name": "talorys-ckpvcbh2-web",
+  "public_url": "https://talorys-ckpvcbh2-web.pages.dev",
+  "deployment_version": "0.5.0",
+  "agent_name": "Historical",
+  "timezone": "Asia/Shanghai",
+  "semantic": false,
+  "status": "deployed",
+  "steps": [
+    "scaffold",
+    "worker",
+    "secrets",
+    "pages",
+    "verified"
+  ],
+  "created_at": "2027-01-01T11:37:02.216Z",
+  "updated_at": "2027-01-01T11:37:02.694Z"
+}

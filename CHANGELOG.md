@@ -2,6 +2,13 @@
 
 All notable changes to Talorys are listed here. Versions match the `create-talorys` package.
 
+## Unreleased
+
+### Fixed
+
+- Create private agent Workers before the first upload, verify URL settings during installation and updates, and stop before accessing storage when authentication is incomplete (#134, #163).
+- Preserve Wrangler authentication and proxy settings, verify existing resources and credentials on upgrade, and prevent concurrent installer writes. Added read-only privacy diagnostics and opt-in URL recovery.
+
 ## 0.6.0 — 2026-12-25
 
 ### Added

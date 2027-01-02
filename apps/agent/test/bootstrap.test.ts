@@ -21,3 +21,10 @@ describe("backend during installation", () => {
     }
   });
 });
+
+it("accepts both standalone plaintext and installer hash configuration before storage lookup", async () => {
+  for (const secrets of [{ OWNER_PASSWORD: "valid-Owner-password-123" }, { OWNER_PASSWORD_HASH: "pbkdf2-sha256$100000$YWJj$ZGVm" }]) {
+    const env: Env = { ...secrets, SESSION_SECRET: "s".repeat(32), get TalorysAgent(): never { throw new Error("Reached configured storage"); } };
+    await expect(worker.fetch(new Request("https://example.org/api/auth/session"), env)).rejects.toThrow("Reached configured storage");
+  }
+});

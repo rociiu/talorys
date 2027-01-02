@@ -8,6 +8,27 @@ npx create-talorys@latest doctor
 
 ## Installation
 
+**The installer cannot confirm Worker privacy.** Verify the active Cloudflare
+account, proxy and trusted CA. Renew expired OAuth with `wrangler login` or
+check token permissions. Never paste credentials into an issue. For an
+enabled URL, open **Workers & Pages → your agent Worker → Settings → Domains
+& Routes** and disable workers.dev and Preview URLs. With a recorded Worker ID
+you can authorize this change using `npx create-talorys@latest update
+--disable-worker-urls`. Run `doctor` again. It only inspects the deployment.
+
+**Worker ID or Pages project differs.** Stop and check the account and original
+directory. Restore the matching manifest from backup. Do not remove its ID,
+delete the Worker or create a replacement. If a Pages create response was
+lost before recording the URL, confirm ownership and recover the original
+project details with the maintainer before uploading anything.
+
+**Setup interrupted or another operation is running.** Retry in the original
+directory. If a sibling lock remains, verify its PID and all related Wrangler
+processes have stopped before removing only that lock. Incomplete owner
+credentials cause a 503 until configured. The sign-in screen retries
+automatically and also offers Retry. If a required secret or half a Web Push
+key pair is missing from an existing deployment, restore it before updating.
+
 **The browser login does not open / times out.** Copy the URL Wrangler prints
 into a browser. In SSH or containers, set `CLOUDFLARE_API_TOKEN` instead.
 

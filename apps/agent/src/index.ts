@@ -1,5 +1,6 @@
 import { getAgentByName } from "agents";
-import { AGENT_INSTANCE_NAME, checkPasswordStrength, isPasswordHash } from "@talorys/shared";
+import { authConfigured } from "./auth/auth-service";
+import { AGENT_INSTANCE_NAME } from "@talorys/shared";
 import type { Env } from "./env";
 
 export { TalorysAgent } from "./agent/talorys-agent";
@@ -27,8 +28,7 @@ export default {
     }
     // The installer uploads code before provisioning credentials. Do not even
     // initialize the owner Durable Object during that interval.
-    if ((env.SESSION_SECRET?.length ?? 0) < 32 ||
-      (!isPasswordHash(env.OWNER_PASSWORD_HASH) && (!env.OWNER_PASSWORD || checkPasswordStrength(env.OWNER_PASSWORD) !== null))) {
+    if (!authConfigured({ sessionSecret: env.SESSION_SECRET, passwordHash: env.OWNER_PASSWORD_HASH, password: env.OWNER_PASSWORD })) {
       return Response.json(
         { error: { code: "NOT_CONFIGURED", message: "Owner credentials are not configured." } },
         { status: 503, headers: { "Cache-Control": "no-store" } },

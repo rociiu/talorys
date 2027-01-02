@@ -178,3 +178,107 @@ describe("private Worker lifecycle", () => {
     expect(sb.state().calls.map(c => c.key)).not.toContain(forbidden);
   });
 });
+
+describe("safe retries and upgrades", () => {
+  it("requires explicit consent and verifies URL remediation before deployment", async () => {
+    const sb = setup();
+    const first = await sb.run();
+    const update = () => install({ dir: sb.dir, yes: true, disableWorkerUrls: true, mode: "update" },
+      { ui: new ScriptedUi([], false), wrangler: sb.wrangler, fetch: fakeSite(), templates: sb.templates });
+    sb.update(s => {
+      s.workers.acc1![first.worker_name]!.workers_dev = true;
+      Object.assign(s, { ignoreRepair: true });
+    });
+    await expect(sb.run()).rejects.toThrow(/workers.dev/);
+    expect(sb.state().calls.map(c => c.key)).not.toContain("disable URLs");
+    await expect(update()).rejects.toThrow(/workers.dev/);
+    expect(sb.state().calls.filter(c => c.key === "deploy")).toHaveLength(1);
+    sb.update(s => { Object.assign(s, { ignoreRepair: false }); });
+    expect((await update()).worker_id).toEqual(first.worker_id);
+    const calls = sb.state().calls.map(c => c.key);
+    expect(calls.slice(calls.lastIndexOf("disable URLs") + 1, calls.lastIndexOf("disable URLs") + 3)).toEqual(["auth", "worker read"]);
+    expect(calls.filter(k => k === "worker create")).toHaveLength(1);
+  });
+
+  it("excludes concurrent installs and resets without replacing credentials", async () => {
+    const sb = setup();
+    const ongoing = sb.run();
+    await expect(sb.run()).rejects.toThrow(/still be running/);
+    await expect(resetPassword({ dir: sb.dir }, { ui: new ScriptedUi([], false), wrangler: sb.wrangler })).rejects.toThrow(/still be running/);
+    const first = await ongoing;
+    expect((await sb.run()).worker_id).toBe(first.worker_id);
+    expect(sb.state().calls.filter(c => c.key === "secret bulk")).toHaveLength(1);
+  });
+
+  it.each(["worker create", "deploy", "secret bulk", "pages deploy", "health"])("resumes after %s confirmation is lost", async step => {
+    const sb = setup();
+    const original = sb.wrangler;
+    if (step === "worker create") vi.spyOn(original, "createPrivateWorker").mockRejectedValueOnce(new Error("network"));
+    if (step === "health") {
+      await expect(install({ dir: sb.dir, yes: true, password: STRONG_PASSWORD, verifyTimeoutMs: 1 },
+        { ui: new ScriptedUi([], false), wrangler: original, fetch: fakeSite({ healthy: false }), templates: sb.templates })).rejects.toThrow();
+    } else {
+      if (step !== "worker create") {
+        const method = step === "deploy" ? "deployWorker" : step === "secret bulk" ? "putSecrets" : "deployPages";
+        const normal = original[method].bind(original);
+        vi.spyOn(original, method).mockImplementationOnce(async (...args: unknown[]) => {
+          await Reflect.apply(normal, original, args);
+          throw new Error("network");
+        });
+      }
+      await expect(sb.run()).rejects.toThrow(/network/);
+    }
+    const before = readManifest(sb.dir)!;
+    const after = await sb.run();
+    expect(after.installation_id).toBe(before.installation_id);
+    expect(Object.keys(sb.state().workers.acc1!)).toEqual([after.worker_name]);
+    expect(Object.keys(sb.state().pages.acc1!)).toEqual([after.pages_project_name]);
+    expect(sb.state().calls.filter(c => c.key === "secret bulk")).toHaveLength(1);
+  });
+
+  it.each(["secret list", "versions", "deployments", "pages project list", "deploy"])("stops on ambiguous %s during update", async key => {
+    const sb = setup();
+    const first = await sb.run();
+    const old = sb.state().workers.acc1![first.worker_name]!;
+    sb.update(s => { s.failNext[key] = "not found [code: 10007]"; });
+    await expect(sb.run()).rejects.toThrow();
+    expect(sb.state().workers.acc1![first.worker_name]).toEqual(old);
+    expect((await sb.run()).worker_id).toBe(first.worker_id);
+    expect(sb.state().workers.acc1![first.worker_name]!.secrets).toEqual(old.secrets);
+  });
+
+  it("blocks account, project, partial key pair and legacy installation mismatches", async () => {
+    const sb = setup();
+    const first = await sb.run();
+    await expect(install({ dir: sb.dir, accountId: "other", yes: true },
+      { ui: new ScriptedUi([], false), wrangler: sb.wrangler, templates: sb.templates })).rejects.toThrow(/Account differs/);
+    sb.update(s => { delete s.workers.acc1![first.worker_name]!.secrets.VAPID_PRIVATE_KEY; });
+    await expect(sb.run()).rejects.toThrow(/Incomplete Web Push/);
+    sb.update(s => { s.workers.acc1![first.worker_name]!.vars.TALORYS_INSTALLATION_ID = "other"; });
+    await expect(sb.run()).rejects.toThrow(/installation ID/);
+    sb.update(s => { delete s.pages.acc1![first.pages_project_name]; });
+    await expect(sb.run()).rejects.toThrow(/original Pages/);
+    expect(sb.state().calls.filter(c => c.key === "deploy")).toHaveLength(1);
+  });
+});
+
+it("never starts login from doctor or --yes, even with a terminal", async ({ onTestFinished }) => {
+  const sb = setup();
+  await sb.run();
+  sb.update(s => { s.loggedIn = false; });
+  vi.stubEnv("TALORYS_TEMPLATES_DIR", sb.templates);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  for (const command of ["doctor", "update"]) {
+    const code = await main([command, "--yes", "--dir", sb.dir], { wrangler: sb.wrangler, ui: new ScriptedUi([], true) });
+    expect(code).toBe(1);
+  }
+  expect(sb.state().calls.map(c => c.key)).not.toContain("login");
+});
+
+it("does not replace a partial owner credential set on an established deployment", async () => {
+  const sb = setup();
+  const first = await sb.run();
+  sb.update(s => { delete s.workers.acc1![first.worker_name]!.secrets.SESSION_SECRET; });
+  await expect(sb.run()).rejects.toThrow(/existing owner credentials/);
+  expect(sb.state().calls.filter(c => c.key === "secret bulk")).toHaveLength(1);
+});

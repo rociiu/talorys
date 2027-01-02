@@ -15,6 +15,8 @@
 // TALORYS_SMOKE_CLEANUP=1) are always printed.
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { packages, resourceSnapshot } from "./upgrade-cloud.mjs";
+import { seedUpgrade } from "./upgrade-data.mjs";
 import { cleanup, cleanupPlan } from "./cleanup.mjs";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,12 +31,13 @@ if (!CLOUDFLARE_API_TOKEN || !CLOUDFLARE_ACCOUNT_ID) {
 }
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const cli = join(root, "packages/create-talorys/dist/cli.js");
+const from = process.env.TALORYS_SMOKE_FROM;
 const work = mkdtempSync(join(tmpdir(), "talorys-smoke-"));
+const { candidate, initial } = packages(root, work, from);
 const installDir = join(work, "agent");
 const password = `Smoke-${randomBytes(9).toString("base64url")}`;
 
-function runCli(args, label) {
+function runCli(args, label, cli = candidate) {
   console.log(`• ${label}`);
   const res = spawnSync(process.execPath, [cli, ...args], {
     env: { ...process.env, TALORYS_OWNER_PASSWORD: password },
@@ -44,15 +47,15 @@ function runCli(args, label) {
 }
 
 async function smoke() {
-  // 1. Fresh installation without Files (default Workers Free plan mode)
-  runCli(["--yes", "--dir", installDir, "--account-id", CLOUDFLARE_ACCOUNT_ID, "--name", "Smoke"], "Fresh install without Files");
+  const releaseFiles = from === "0.6.0" && process.env.TALORYS_SMOKE_FILES === "1";
+  const filesArgs = releaseFiles ? ["--files", "--accept-r2-billing"] : [];
+  runCli(["--yes", "--dir", installDir, "--account-id", CLOUDFLARE_ACCOUNT_ID, "--name", "Smoke", ...filesArgs], releaseFiles ? "Released installer with Files" : "Fresh install without Files", initial);
   let manifest = JSON.parse(readFileSync(join(installDir, "talorys.json"), "utf8"));
-  assert.equal(manifest.files, undefined, "Fresh default install must not provision R2");
-  assert.ok(manifest.worker_id, "Fresh install must pin the private Worker identity");
-  runCli(["doctor", "--dir", installDir], "Check backend privacy and Pages connectivity");
-  runCli(["update", "--yes", "--dir", installDir], "Update private Worker");
-  const updated = JSON.parse(readFileSync(join(installDir, "talorys.json"), "utf8"));
-  assert.equal(updated.worker_id, manifest.worker_id, "Update must preserve the Worker identity");
+  if (releaseFiles) assert.equal(manifest.files?.provisioned, true);
+  else assert.equal(manifest.files, undefined, "Fresh default install must not provision R2");
+  if (from) assert.equal(manifest.deployment_version, from);
+  else assert.ok(manifest.worker_id, "Fresh install must pin the private Worker identity");
+  const resources = await resourceSnapshot(manifest, CLOUDFLARE_API_TOKEN);
   const base = manifest.public_url;
   console.log(`• Deployed at ${base}`);
 
@@ -89,18 +92,64 @@ async function smoke() {
   assert.equal(login.status, 200, "login failed");
   assert.match(login.headers.get("set-cookie") ?? "", /__Host-talorys_session=.*HttpOnly.*SameSite=Strict/i);
 
+  const upload = async (name, bytes, mimeType, extra = {}) => {
+    const initRes = await call("/api/files/uploads", {
+      method: "POST",
+      body: JSON.stringify({
+        idempotency_key: `smoke-${randomBytes(8).toString("hex")}`,
+        name,
+        size_bytes: bytes.byteLength,
+        mime_type: mimeType,
+        ...extra,
+      }),
+    });
+    assert.equal(initRes.status, 201, `upload init failed for ${name}`);
+    const { upload: sess } = await initRes.json();
+    const putRes = await putRaw(`/api/files/uploads/${sess.id}/content`, bytes);
+    assert.equal(putRes.status, 200, `upload content failed for ${name}`);
+    const compRes = await call(`/api/files/uploads/${sess.id}/complete`, { method: "POST", body: "{}" });
+    assert.equal(compRes.status, 200, `upload complete failed for ${name}`);
+    return compRes.json();
+  };
+
+
+  const mdText = "# Smoke Specification\n<!-- page: 1 -->\nThe launch code is SMOKE-R2-774.\n";
+  const mdBytes = Buffer.from(mdText, "utf8");
+  const earlier = releaseFiles ? await upload("smoke-spec.md", mdBytes, "text/markdown") : undefined;
+
+  const verify = await seedUpgrade(call, from ?? "candidate");
+  const originalCookie = cookie;
+  async function upgrade() {
+    runCli(["update", "--yes", "--dir", installDir], "Update private Worker");
+    const updated = JSON.parse(readFileSync(join(installDir, "talorys.json"), "utf8"));
+    assert.ok(updated.worker_id === resources.worker, "Worker identity changed");
+    assert.ok(JSON.stringify(await resourceSnapshot(updated, CLOUDFLARE_API_TOKEN)) === JSON.stringify(resources), "Deployment identity changed");
+    cookie = originalCookie;
+    await verify();
+    if (earlier) {
+      const download = await call(`/api/files/${earlier.file.id}/content`);
+      assert.equal(download.status, 200);
+      assert.deepEqual(Buffer.from(await download.arrayBuffer()), mdBytes);
+    }
+    assert.equal((await call("/api/auth/login", { method: "POST", body: JSON.stringify({ password }) })).status, 200);
+    cookie = originalCookie;
+    runCli(["doctor", "--dir", installDir], "Check backend privacy and Pages connectivity");
+  }
+  await upgrade();
+  await upgrade();
+
   // Without R2 configured, capability reports configured: false and non-file APIs work normally.
   const capBefore = await (await call("/api/files/capability")).json();
-  assert.equal(capBefore.configured, false, "Fresh install must report files.configured=false");
+  assert.equal(capBefore.configured, releaseFiles);
 
   const created = await (await call("/api/tasks", { method: "POST", body: JSON.stringify({ title: "Smoke test task" }) })).json();
   assert.equal(created.task.title, "Smoke test task");
   assert.equal((await call(`/api/tasks/${created.task.id}`, { method: "DELETE" })).status, 200);
-  console.log("✓ Auth, private API, non-Files default mode, and Durable Object storage work");
+  console.log("✓ Auth, private API, Files configuration and Durable Object storage work");
 
   if (process.env.TALORYS_SMOKE_FILES === "1") {
     // 2. Optional R2 provisioning via explicit consent (`enable files --accept-r2-billing`)
-    runCli(
+    if (!releaseFiles) runCli(
       ["enable", "files", "--yes", "--accept-r2-billing", "--dir", installDir, "--account-id", CLOUDFLARE_ACCOUNT_ID],
       "Enable optional R2 Files capability",
     );
@@ -121,30 +170,7 @@ async function smoke() {
     assert.equal(capAfter.configured, true, "Files capability must be configured after enable");
     assert.equal(capAfter.enabled, true, "Files capability must be enabled");
 
-    const upload = async (name, bytes, mimeType, extra = {}) => {
-      const initRes = await call("/api/files/uploads", {
-        method: "POST",
-        body: JSON.stringify({
-          idempotency_key: `smoke-${randomBytes(8).toString("hex")}`,
-          name,
-          size_bytes: bytes.byteLength,
-          mime_type: mimeType,
-          ...extra,
-        }),
-      });
-      assert.equal(initRes.status, 201, `upload init failed for ${name}`);
-      const { upload: sess } = await initRes.json();
-      const putRes = await putRaw(`/api/files/uploads/${sess.id}/content`, bytes);
-      assert.equal(putRes.status, 200, `upload content failed for ${name}`);
-      const compRes = await call(`/api/files/uploads/${sess.id}/complete`, { method: "POST", body: "{}" });
-      assert.equal(compRes.status, 200, `upload complete failed for ${name}`);
-      return compRes.json();
-    };
-
-    // 4. Authenticated file upload (Markdown)
-    const mdText = "# Smoke Specification\n<!-- page: 1 -->\nThe launch code is SMOKE-R2-774.\n";
-    const mdBytes = Buffer.from(mdText, "utf8");
-    const up1 = await upload("smoke-spec.md", mdBytes, "text/markdown");
+    const up1 = earlier ?? await upload("smoke-spec.md", mdBytes, "text/markdown");
     console.log("✓ Uploaded file to private R2 bucket");
 
     // 5. File download with byte-for-byte SHA-256 verification

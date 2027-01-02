@@ -2,15 +2,30 @@
 import { readFileSync, writeFileSync } from "node:fs";
 const original = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
-  const match = /^https:\/\/api.cloudflare.com\/client\/v4\/accounts\/([^/]+)\/workers\/workers(?:\/([^/]+))?$/.exec(String(url));
+  // status and doctor use the recorded Pages URL. Keep those requests local too.
+  if (process.env.TALORYS_TEST_VERIFY_ORIGIN && /^https:\/\/talorys-[a-z0-9]+-web\.pages\.dev\//.test(String(url))) {
+    return original(new URL(new URL(url).pathname, process.env.TALORYS_TEST_VERIFY_ORIGIN), init);
+  }
+  const repair = /^https:\/\/api.cloudflare.com\/client\/v4\/accounts\/([^/]+)\/workers\/scripts\/([^/]+)\/subdomain$/.exec(String(url));
+  const match = repair ?? /^https:\/\/api.cloudflare.com\/client\/v4\/accounts\/([^/]+)\/workers\/workers(?:\/([^/]+))?$/.exec(String(url));
   if (!match) return original(url, init);
-  if (init.headers.authorization !== "Bearer test-token" || init.redirect !== "error") throw new Error("Unexpected API request");
+  const valid = process.env.FAKE_AUTH_TYPE === "api_key"
+    ? init.headers["x-auth-key"] === "test-key" && init.headers["x-auth-email"] === "test@example.org"
+    : init.headers.authorization === "Bearer test-token";
+  if (!valid || init.redirect !== "error" || !init.dispatcher) throw new Error("Unexpected API request");
   const path = process.env.FAKE_CF_STATE;
   const state = JSON.parse(readFileSync(path, "utf8"));
   const account = match[1];
   const workers = state.workers[account] ??= {};
   const body = init.body && JSON.parse(init.body);
   const name = match[2] ?? body.name;
+  if (repair) {
+    if (body.enabled !== false || body.previews_enabled !== false || Object.keys(body).length !== 2) throw new Error("Invalid repair");
+    state.calls.push({ key: "disable URLs", args: [name], account });
+    if (!state.ignoreRepair) Object.assign(workers[name], { workers_dev: false, preview_urls: false });
+    writeFileSync(path, JSON.stringify(state));
+    return Response.json({ success: true, result: body });
+  }
   const create = init.method === "POST";
   state.calls.push({ key: create ? "worker create" : "worker read", args: [name], account });
   if (create) {

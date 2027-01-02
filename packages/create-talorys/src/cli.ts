@@ -31,6 +31,7 @@ Options
   --from <path>               Source folder for restore-files (default: ./talorys-files-backup)
   --url <url>                 Deployment URL override for backup-files / restore-files
   --allow-partial             Exit 0 instead of 2 when backup-files / restore-files finishes partially (warnings still shown)
+  --disable-worker-urls       Disable workers.dev and Preview URLs on the recorded Worker before update
   --account-id <id>           Cloudflare account to use
   --name <name>               Agent name (default: Talorys)
   --semantic / --no-semantic  Turn semantic recall on or off without asking (default No; update keeps the last answer)
@@ -105,7 +106,7 @@ async function doctor(dir: string, deps: Deps): Promise<number> {
     ui.outro(problems.length ? "Problems found." : "Environment OK.");
     return problems.length ? 1 : 0;
   }
-  const who = await ensureAuthenticated(deps);
+  const who = await ensureAuthenticated(deps, false);
   const account = who.accounts.find((a) => a.id === manifest.account_id);
   if (!account) {
     problems.push("The installation's Cloudflare account is not accessible with the current login.");
@@ -135,7 +136,7 @@ async function doctor(dir: string, deps: Deps): Promise<number> {
         filesBucket ??= (await wrangler.deployedFilesBucket(manifest.worker_name)) ?? undefined;
         ui.success(`Worker ${manifest.worker_name} exists`);
         const secrets = await wrangler.listSecrets(manifest.worker_name);
-        const missing = REQUIRED_SECRETS.filter((s) => !secrets.includes(s));
+        const missing = REQUIRED_SECRETS.filter((s) => !secrets.includes(s) && !(s === "OWNER_PASSWORD_HASH" && secrets.includes("OWNER_PASSWORD")));
         if (missing.length) {
           problems.push(`Missing secrets: ${missing.join(", ")} — re-run the installer to configure them.`);
           ui.error(problems.at(-1)!);
@@ -272,6 +273,7 @@ export async function main(argv = process.argv.slice(2), overrides: MainOverride
       semantic: { type: "boolean" },
       "no-semantic": { type: "boolean" },
       files: { type: "boolean" },
+      "disable-worker-urls": { type: "boolean" },
       "no-files": { type: "boolean" },
       "accept-r2-billing": { type: "boolean" },
       yes: { type: "boolean", short: "y" },
@@ -320,6 +322,7 @@ export async function main(argv = process.argv.slice(2), overrides: MainOverride
           {
             dir,
             yes: values.yes,
+            disableWorkerUrls: values["disable-worker-urls"],
             accountId: values["account-id"],
             agentName: values.name,
             semantic,
@@ -345,6 +348,7 @@ export async function main(argv = process.argv.slice(2), overrides: MainOverride
           {
             dir,
             yes: values.yes,
+            disableWorkerUrls: values["disable-worker-urls"],
             accountId: values["account-id"],
             agentName: values.name,
             semantic,
