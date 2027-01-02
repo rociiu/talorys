@@ -4,7 +4,7 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 
 export function packages(root, work, from) {
-  if (from && !["0.1.7", "0.5.0", "0.6.0"].includes(from)) throw new Error("Unsupported source release");
+  if (from && !["0.1.7", "0.1.8", "0.5.0", "0.6.0"].includes(from)) throw new Error("Unsupported source release");
   function npm(args, cwd) {
     const npmCli = process.env.npm_execpath;
     assert.ok(npmCli, "Run through npm run test:smoke");

@@ -23,7 +23,7 @@ npx create-talorys@latest
 | Create an empty Worker with both URL flags disabled and verify its identity and settings | Cloudflare Workers API via Wrangler credentials |
 | Deploy the private Worker (creates the SQLite DO on first deploy) | `wrangler deploy` |
 | Store `OWNER_PASSWORD_HASH`, `SESSION_SECRET`, Web Push keys (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`), `MCP_CREDENTIAL_KEY` and `EVENT_CREDENTIAL_KEY` via stdin | `wrangler secret bulk` |
-| Create/reconcile the Pages project and deploy it | `wrangler pages project create`, `wrangler pages deploy` |
+| Create/reconcile the Pages project and deploy it | Cloudflare Pages Projects API, `wrangler pages deploy` |
 | Verify through the public URL | `verify.ts` |
 
 ### First deployment and recovery
@@ -203,9 +203,9 @@ device limit. Existing production keys should not be rotated for this test.
 and Durable Object class, appends (never edits) migrations, keeps secrets, and
 re-verifies. Schema migrations run transactionally inside the Durable Object.
 
-Version 1 manifests from 0.1.7, 0.5.0 and 0.6.0 need no edits. The installer
+Version 1 manifests from 0.1.7, 0.1.8, 0.5.0 and 0.6.0 need no edits. The installer
 matches the account, names, active installation ID, Durable Object binding
-and Pages URL. It records the immutable Worker ID on the first successful
+and Pages URL. It records immutable Worker and Pages IDs on the first successful
 preflight. Keep the original directory, including `talorys.json`. Older
 installations without a recorded URL must have a unique matching Pages project
 and pages.dev domain. An ambiguous lookup stops the update.
@@ -218,11 +218,24 @@ installer reads them back before uploading code. `--yes` alone never grants
 this permission. For an unpinned installation, use the dashboard procedure
 above. This check does not inspect independent custom routes or domains.
 
-Use one installer at a time per directory. A sibling `.talorys.lock` file
-prevents concurrent install, update and password reset operations. After a
-crash check the PID in the file and ensure the installer and its Wrangler
-children have exited before removing that lock. Separate directory copies
-cannot coordinate. See [troubleshooting](troubleshooting.md#installation).
+Before creating a direct-upload Pages project, the installer saves a random
+`pages_creation_tag` and sends it as a production variable with the
+[create request](https://developers.cloudflare.com/api/resources/pages/subresources/projects/methods/create/).
+An interrupted request can be reconciled by reading the marker back. Once
+pinned, `pages_project_id` and the original pages.dev URL survive retries.
+Wrangler can replace the marker when it publishes the frontend. The installer
+[checks the project](https://developers.cloudflare.com/api/resources/pages/subresources/projects/methods/get/)
+before and after upload. A legacy deployment also needs the matching production
+AGENT binding. These checks cannot establish the history of an unpinned
+project or prevent an independent administrator changing it during upload.
+See [recovery instructions](troubleshooting.md#installation) for missing markers.
+
+Install, update, Files enablement and password reset share an exclusive sibling
+`.talorys.lock` directory. Paths through symbolic links resolve to the same lock.
+After a crash, check the PID in its marker and confirm the installer and Wrangler
+children have exited before removing only the stale lock. Older locks may be
+files. Independent installation directories and separate machines cannot
+coordinate through this lock.
 
 ## Files library (optional Cloudflare R2)
 
@@ -298,7 +311,7 @@ CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=… npm run test:smoke
 ### Release upgrade tests
 
 Run `npm run build`, then `npm run test:pack -w create-talorys -- --upgrades`
-to install the three published releases and the candidate tarball in temporary
+to install the four published releases and the candidate tarball in temporary
 directories. Cloudflare provisioning is simulated. The actual Worker bundles
 also run in local workerd with persistent SQLite and, for 0.6.0, local R2.
 
@@ -309,7 +322,7 @@ the environment, then run the following in an isolated account.
 TALORYS_SMOKE_FROM=0.6.0 TALORYS_SMOKE_CLEANUP=1 npm run test:smoke
 ```
 
-Select `0.1.7` or `0.5.0` for an earlier release, or omit `TALORYS_SMOKE_FROM`
+Select `0.1.7`, `0.1.8` or `0.5.0` for an earlier release, or omit `TALORYS_SMOKE_FROM`
 to start with the candidate. The test installs the package, seeds data and
 an authenticated session, applies the packaged update twice, compares
 resource identities and records, and runs doctor. The test checks namespace
@@ -317,3 +330,19 @@ metadata with the Cloudflare account API. Historical versions use their own
 deployment procedures. With explicit R2 billing consent, adding
 `TALORYS_SMOKE_FILES=1` to the 0.6.0 run also uploads a file before upgrading
 and downloads it after each update. Leave it unset for the default test.
+
+
+### Standalone release dependency check
+
+Before publishing, install the packed tarball in a new empty project with
+`npm install --omit=dev /path/to/create-talorys.tgz`, then run `npm ls ws` and
+`npm audit --omit=dev`. The repository override selects ws 8.23.4 for Miniflare.
+[npm overrides](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#overrides)
+only apply at the consumer root. Wrangler 4.171.0 and 4.177.0 contain bundled
+ws 8.23.1 code and depend on Miniflare releases that also pin 8.23.1.
+The four high-severity WebSocket denial-of-service advisories affect tooling.
+Normal installation does not start a dev server, profiler or log tail.
+Hold publication until a compatible Wrangler includes a patched implementation
+and resolves a patched Miniflare dependency (ws 8.23.4 or later). Inspect
+the Wrangler bundle independently of the audit and rerun the Node 22.12
+package and upgrade matrix.

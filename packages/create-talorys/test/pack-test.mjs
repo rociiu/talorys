@@ -160,7 +160,7 @@ try {
   assert.match(status.out, /Installation\s+[a-z0-9]{8}/);
   if (process.argv.includes("--upgrades")) {
     const { localUpgrade } = await import("../../../tests/smoke/local-upgrade.mjs");
-    for (const version of ["0.6.0", "0.5.0", "0.1.7"]) {
+    for (const version of ["0.6.0", "0.5.0", "0.1.8", "0.1.7"]) {
       const previous = join(work, version);
       mkdirSync(previous);
       writeFileSync(join(previous, "package.json"), '{"private":true}');
@@ -187,6 +187,7 @@ try {
         assert.deepEqual(Object.keys(current.pages.acc1), Object.keys(original.pages.acc1));
         const deployedWorker = current.workers.acc1[before.worker_name];
         assert.equal(after.worker_id, worker.id);
+        assert.equal(after.pages_project_id, original.pages.acc1[before.pages_project_name].id);
         assert.equal(deployedWorker.preview_urls, false);
         assert.equal(deployedWorker.workers_dev, false);
         assert.deepEqual(deployedWorker.migrations, worker.migrations);

@@ -206,7 +206,11 @@ describe("safe retries and upgrades", () => {
     await expect(sb.run()).rejects.toThrow(/still be running/);
     await expect(resetPassword({ dir: sb.dir }, { ui: new ScriptedUi([], false), wrangler: sb.wrangler })).rejects.toThrow(/still be running/);
     const first = await ongoing;
-    expect((await sb.run()).worker_id).toBe(first.worker_id);
+    const deps = { ui: new ScriptedUi([], false), wrangler: sb.wrangler, templates: sb.templates, fetch: fakeSite() };
+    const update = install({ dir: sb.dir, mode: "update", yes: true }, deps);
+    await expect(resetPassword({ dir: sb.dir }, deps)).rejects.toThrow(/still be running/);
+    await expect(install({ dir: sb.dir, mode: "update", files: true, explicitEnableFiles: true }, deps)).rejects.toThrow(/still be running/);
+    expect((await update).worker_id).toBe(first.worker_id);
     expect(sb.state().calls.filter(c => c.key === "secret bulk")).toHaveLength(1);
   });
 
@@ -281,4 +285,82 @@ it("does not replace a partial owner credential set on an established deployment
   sb.update(s => { delete s.workers.acc1![first.worker_name]!.secrets.SESSION_SECRET; });
   await expect(sb.run()).rejects.toThrow(/existing owner credentials/);
   expect(sb.state().calls.filter(c => c.key === "secret bulk")).toHaveLength(1);
+});
+
+describe("immutable Pages identity", () => {
+  it.each(["before", "lost response", "metadata unavailable"])("resumes creation after %s", async boundary => {
+    const sb = setup();
+    const request = sb.wrangler.pagesProject.bind(sb.wrangler);
+    let created = false;
+    const spy = vi.spyOn(sb.wrangler, "pagesProject").mockImplementation(async (name, create) => {
+      if (create) {
+        expect(readManifest(sb.dir)?.pages_creation_tag).toBe(create.tag);
+        if (boundary === "before") throw new Error("interrupted");
+        await request(name, create);
+        created = true;
+        if (boundary === "lost response") throw new Error("interrupted");
+        return request(name);
+      }
+      if (created) throw new Error("interrupted");
+      return request(name);
+    });
+    await expect(sb.run()).rejects.toThrow("interrupted");
+    spy.mockRestore();
+    const before = readManifest(sb.dir)!;
+    if (boundary === "metadata unavailable") expect(before.pages_project_id).toBeTruthy();
+    else expect(before.pages_creation_tag).toBeTruthy();
+    const after = await sb.run();
+    expect(after.pages_creation_tag).toBeUndefined();
+    expect(after.pages_project_id).toBe(sb.state().pages.acc1![after.pages_project_name]!.id);
+    expect(sb.state().calls.filter(c => c.key === "pages project create")).toHaveLength(1);
+    expect(sb.state().calls.filter(c => c.key === "secret bulk")).toHaveLength(1);
+  });
+
+  it("pins historical projects, rejects replacements in doctor and update, and never rewrites their URL", async ({ onTestFinished }) => {
+    const sb = setup();
+    const original = await sb.run();
+    const legacy = { ...original };
+    delete legacy.pages_project_id;
+    legacy.public_url = null;
+    writeManifest(sb.dir, legacy);
+    sb.update(s => { s.pages.acc1![original.pages_project_name]!.service = "another-worker"; });
+    await expect(sb.run()).rejects.toThrow(/original Pages/);
+    expect(readManifest(sb.dir)?.pages_project_id).toBeUndefined();
+    sb.update(s => { delete s.pages.acc1![original.pages_project_name]!.service; });
+    expect((await sb.run()).pages_project_id).toBe(original.pages_project_id);
+    sb.update(s => { s.pages.acc1![original.pages_project_name]!.id = "replacement"; });
+    await expect(sb.run()).rejects.toThrow(/original Pages/);
+    vi.stubEnv("TALORYS_TEMPLATES_DIR", sb.templates);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const ui = new ScriptedUi([], false);
+    expect(await main(["doctor", "--dir", sb.dir], { ui, wrangler: sb.wrangler, fetch: fakeSite() as unknown as typeof fetch })).toBe(1);
+    expect(ui.log.join(" ")).toContain("original Pages");
+    expect(readManifest(sb.dir)?.pages_project_id).toBe(original.pages_project_id);
+    expect(sb.state().pages.acc1![original.pages_project_name]!.deployments).toBe(2);
+  });
+
+  it("rejects missing permission and malformed project metadata before updating", async () => {
+    const sb = setup();
+    const first = await sb.run();
+    sb.update(s => { s.failNext["pages read"] = "403"; });
+    await expect(sb.run()).rejects.toThrow(/403/);
+    sb.update(s => { s.pages.acc1![first.pages_project_name]!.id = ""; });
+    await expect(sb.run()).rejects.toThrow(/Pages project identity/);
+    expect(sb.state().calls.filter(c => c.key === "deploy")).toHaveLength(1);
+  });
+
+  it("requires exact explicit confirmation when a pending marker is absent and refuses conflicting markers", async () => {
+    const sb = setup();
+    const first = await sb.run();
+    const pending = { ...first, public_url: null, pages_creation_tag: crypto.randomUUID() };
+    delete pending.pages_project_id;
+    writeManifest(sb.dir, pending);
+    const confirm = (id: string) => install({ dir: sb.dir, yes: true, confirmPagesId: id },
+      { ui: new ScriptedUi([], false), wrangler: sb.wrangler, fetch: fakeSite(), templates: sb.templates });
+    await expect(confirm(first.pages_project_id!)).rejects.toThrow(/ownership/);
+    sb.update(s => { delete s.pages.acc1![first.pages_project_name]!.tag; });
+    await expect(sb.run()).rejects.toThrow(/ownership/);
+    await expect(confirm("wrong")).rejects.toThrow(/ownership/);
+    expect((await confirm(first.pages_project_id!)).public_url).toBe(first.public_url);
+  });
 });

@@ -18,12 +18,21 @@ you can authorize this change using `npx create-talorys@latest update
 
 **Worker ID or Pages project differs.** Stop and check the account and original
 directory. Restore the matching manifest from backup. Do not remove its ID,
-delete the Worker or create a replacement. If a Pages create response was
-lost before recording the URL, confirm ownership and recover the original
-project details with the maintainer before uploading anything.
+delete the Worker or create a replacement. A matching name and URL cannot validate a
+replacement. Never remove identity fields or reset credentials to force an update.
+
+**Interrupted Pages creation.** Rerun the same command in the original directory.
+The installer verifies a pending marker against the selected Cloudflare account.
+If the marker is missing, check the creation time, project ID, account, name
+and pages.dev domain independently in Cloudflare against your original setup.
+Only when certain that this is your interrupted project, rerun the installation
+with `--confirm-pages-id <verified-id>`. This permits deploying over that project.
+`--yes` alone cannot authorize it. A conflicting marker or pinned ID cannot be
+overridden. If ownership remains unclear, stop and seek maintainer help.
+Keep the original Worker, Pages project, namespace, R2 bucket and secrets intact.
 
 **Setup interrupted or another operation is running.** Retry in the original
-directory. If a sibling lock remains, verify its PID and all related Wrangler
+directory. If a sibling lock remains, check the PID in its marker file and confirm all related Wrangler
 processes have stopped before removing only that lock. Incomplete owner
 credentials cause a 503 until configured. The sign-in screen retries
 automatically and also offers Retry. If a required secret or half a Web Push

@@ -6,6 +6,8 @@ All notable changes to Talorys are listed here. Versions match the `create-talor
 
 ### Fixed
 
+- Recover interrupted Pages creation with a remote marker, pin project IDs, verify production bindings and protect installation writes across symlink aliases. Expanded historical upgrade checks to include 0.1.8, stored credentials, messages and file links.
+
 - Create private agent Workers before the first upload, verify URL settings during installation and updates, and stop before accessing storage when authentication is incomplete (#134, #163).
 - Preserve Wrangler authentication and proxy settings, verify existing resources and credentials on upgrade, and prevent concurrent installer writes. Added read-only privacy diagnostics and opt-in URL recovery.
 

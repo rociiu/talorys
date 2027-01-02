@@ -126,7 +126,7 @@ switch (key) {
   case "pages project create": {
     const name = args[3];
     if (ps[name]) fail(`A project with this name already exists [code: 8000002]`);
-    ps[name] = { subdomain: `${name}${state.subdomainSuffix ?? ""}.pages.dev`, deployments: 0 };
+    ps[name] = { id: "project-" + name, subdomain: `${name}${state.subdomainSuffix ?? ""}.pages.dev`, deployments: 0 };
     console.log(`✨ Successfully created the '${name}' project.`);
     break;
   }

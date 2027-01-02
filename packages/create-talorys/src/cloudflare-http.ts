@@ -34,7 +34,7 @@ export function proxyOptions(init: RequestInit, dispatcher: EnvHttpProxyAgent): 
 
 // One dispatcher per control-plane request. Consume the body before closing it.
 // Node 22.12's built-in fetch accepts an Undici dispatcher but ignores proxy env by default.
-export async function requestJson(url: string, init: RequestInit, timeoutMs = 30_000) {
+export async function requestJson(url: string, init: RequestInit, timeoutMs = 30_000, resource: "Worker" | "Pages" = "Worker") {
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
   let dispatcher: EnvHttpProxyAgent | undefined;
@@ -44,14 +44,14 @@ export async function requestJson(url: string, init: RequestInit, timeoutMs = 30
     if (response.status === 401 || response.status === 403) {
       await response.body?.cancel();
       throw new CliError(
-        `Cloudflare refused the Worker request (HTTP ${response.status}).`,
-        response.status === 401 ? "Check your credentials or renew your Wrangler login." : "Check the selected account and Workers Scripts permissions.",
+        `Cloudflare refused the ${resource} request (HTTP ${response.status}).`,
+        response.status === 401 ? "Check your credentials or renew your Wrangler login." : resource === "Worker" ? "Check the selected account and Workers Scripts permissions." : "Check the selected account and Cloudflare Pages permissions.",
       );
     }
     return { response, data: await response.json() };
   } catch (e) {
     if (e instanceof CliError) throw e;
-    throw new CliError("Cannot confirm Worker privacy.", "Check your network, proxy, trusted CA and Wrangler login, then retry.");
+    throw new CliError(resource === "Worker" ? "Cannot confirm Worker privacy." : "Cannot confirm Pages project identity.", "Check your network, proxy, trusted CA and Wrangler login, then retry.");
   } finally {
     await dispatcher?.destroy().catch(() => undefined);
   }

@@ -19,6 +19,9 @@ export interface Manifest {
   /** Correlates a create response lost before worker_id could be persisted. */
   worker_creation_tag?: string;
   pages_project_name: string;
+  pages_project_id?: string;
+  /** Random correlation marker, persisted before POST and cleared when pinned. */
+  pages_creation_tag?: string;
   public_url: string | null;
   deployment_version: string | null;
   agent_name: string;
@@ -68,6 +71,10 @@ export function readManifest(dir: string): Manifest | null {
   ) {
     throw new CliError("Invalid Worker identity in talorys.json.");
   }
+  if (
+    (data.pages_project_id !== undefined && (typeof data.pages_project_id !== "string" || !/^[a-zA-Z0-9_-]+$/.test(data.pages_project_id) || !data.public_url)) ||
+    (data.pages_creation_tag !== undefined && (typeof data.pages_creation_tag !== "string" || !/^[a-f0-9-]{36}$/.test(data.pages_creation_tag) || data.public_url || data.pages_project_id))
+  ) throw new CliError("Invalid Pages identity in talorys.json.", "Restore this installation's original manifest.");
   // Older manifests omit Files. Reject inconsistent state before an update can
   // drop a binding or treat an unrelated bucket as an interrupted creation.
   const files = data.files;

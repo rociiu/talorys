@@ -21,7 +21,7 @@ export async function seedUpgrade(call, version) {
     rows.push({ path, key, input, id: row.id });
   }
   const settings = { agentName: "Upgrade test", theme: "dark", timezone: "Europe/Paris" };
-  if (version !== "0.1.7") settings.webSearch = { provider: "youcom", policy: "approve" };
+  if (!["0.1.7", "0.1.8"].includes(version)) settings.webSearch = { provider: "youcom", policy: "approve" };
   await json("settings", "PATCH", settings);
   return async () => {
     assert.equal((await json("auth/session")).authenticated, true, "Original session expired");

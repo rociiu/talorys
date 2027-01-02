@@ -41,6 +41,19 @@ Preview URLs before updating. Older installations without an ID can disable
 both in Cloudflare’s dashboard before the first update. See the
 [deployment guide](https://github.com/rociiu/talorys/blob/main/docs/deployment.md).
 
+Pages creation also records a recovery marker and pins the project ID alongside
+the original URL. Retry in the same directory. Legacy manifests pin identities
+after checking the account, deployment, service binding and domain. If a pending
+marker is missing, use `--confirm-pages-id <id>` only after independently
+verifying the interrupted project. Stop on any identity mismatch. Keep the
+manifest, credentials and Files bucket. A sibling lock prevents concurrent
+changes through local path aliases. Confirm the installer and Wrangler have
+exited before clearing a stale lock. Separate copies or machines are independent.
+
+**Release note.** The repository's ws override does not propagate to npm
+consumers. See the deployment guide for the outstanding Wrangler/Miniflare
+WebSocket dependency and standalone audit procedure.
+
 ## Commands
 
 | Command | Description |

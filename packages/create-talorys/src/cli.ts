@@ -1,3 +1,4 @@
+import { inspectPages } from "./pages";
 import { exitCodeForCompletion } from "@talorys/shared";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -31,6 +32,7 @@ Options
   --from <path>               Source folder for restore-files (default: ./talorys-files-backup)
   --url <url>                 Deployment URL override for backup-files / restore-files
   --allow-partial             Exit 0 instead of 2 when backup-files / restore-files finishes partially (warnings still shown)
+  --confirm-pages-id <id>   Confirm a verified interrupted Pages creation without a marker
   --disable-worker-urls       Disable workers.dev and Preview URLs on the recorded Worker before update
   --account-id <id>           Cloudflare account to use
   --name <name>               Agent name (default: Talorys)
@@ -148,11 +150,15 @@ async function doctor(dir: string, deps: Deps): Promise<number> {
       problems.push(`Worker ${manifest.worker_name} not found — re-run the installer to deploy it.`);
       ui.error(problems.at(-1)!);
     }
-    const projects = await wrangler.listPagesProjects();
-    if (projects.some((p) => p.name === manifest.pages_project_name)) ui.success(`Pages project ${manifest.pages_project_name} exists`);
-    else {
-      problems.push(`Pages project ${manifest.pages_project_name} not found — re-run the installer.`);
+    try {
+      const project = await inspectPages(wrangler, manifest);
+      if (!project || manifest.pages_creation_tag) throw new CliError("Pages creation pending. Resume the installation.");
+      ui.success(`Pages project ${manifest.pages_project_name} exists`);
+      if (!manifest.pages_project_id) ui.warn("Pages ID not yet pinned. Update to verify and record it.");
+    } catch (error) {
+      problems.push((error as Error).message);
       ui.error(problems.at(-1)!);
+      if (error instanceof CliError && error.hint) ui.info(error.hint);
     }
     if (filesBucket) {
       if (await wrangler.r2BucketExists(filesBucket)) {
@@ -273,6 +279,7 @@ export async function main(argv = process.argv.slice(2), overrides: MainOverride
       semantic: { type: "boolean" },
       "no-semantic": { type: "boolean" },
       files: { type: "boolean" },
+      "confirm-pages-id": { type: "string" },
       "disable-worker-urls": { type: "boolean" },
       "no-files": { type: "boolean" },
       "accept-r2-billing": { type: "boolean" },
@@ -322,6 +329,7 @@ export async function main(argv = process.argv.slice(2), overrides: MainOverride
           {
             dir,
             yes: values.yes,
+            confirmPagesId: values["confirm-pages-id"],
             disableWorkerUrls: values["disable-worker-urls"],
             accountId: values["account-id"],
             agentName: values.name,
@@ -348,6 +356,7 @@ export async function main(argv = process.argv.slice(2), overrides: MainOverride
           {
             dir,
             yes: values.yes,
+            confirmPagesId: values["confirm-pages-id"],
             disableWorkerUrls: values["disable-worker-urls"],
             accountId: values["account-id"],
             agentName: values.name,

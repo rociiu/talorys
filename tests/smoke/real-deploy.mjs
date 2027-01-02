@@ -56,6 +56,7 @@ async function smoke() {
   if (from) assert.equal(manifest.deployment_version, from);
   else assert.ok(manifest.worker_id, "Fresh install must pin the private Worker identity");
   const resources = await resourceSnapshot(manifest, CLOUDFLARE_API_TOKEN);
+  if (!from) assert.equal(manifest.pages_project_id, resources.project);
   const base = manifest.public_url;
   console.log(`• Deployed at ${base}`);
 
@@ -123,6 +124,7 @@ async function smoke() {
     runCli(["update", "--yes", "--dir", installDir], "Update private Worker");
     const updated = JSON.parse(readFileSync(join(installDir, "talorys.json"), "utf8"));
     assert.ok(updated.worker_id === resources.worker, "Worker identity changed");
+    assert.equal(updated.pages_project_id, resources.project);
     assert.ok(JSON.stringify(await resourceSnapshot(updated, CLOUDFLARE_API_TOKEN)) === JSON.stringify(resources), "Deployment identity changed");
     cookie = originalCookie;
     await verify();

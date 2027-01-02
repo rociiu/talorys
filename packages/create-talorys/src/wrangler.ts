@@ -267,12 +267,36 @@ export class Wrangler {
     }));
   }
 
-  async createPagesProject(name: string, cwd: string, compatibilityDate: string): Promise<void> {
-    await this.runOk(
-      "Creating the Pages project",
-      ["pages", "project", "create", name, "--production-branch", "main", "--compatibility-date", compatibilityDate],
-      { cwd },
-    );
+  async pagesProject(name: string, create?: { tag: string; compatibilityDate: string }) {
+    if (!this.accountId || !/^[a-z0-9-]+$/.test(name)) throw new CliError("Invalid Pages project or account.");
+    const base = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(this.accountId)}/pages/projects`;
+    const config = create && { compatibility_date: create.compatibilityDate };
+    const { response, data } = await requestJson(create ? base : base + "/" + name, {
+      method: create ? "POST" : "GET",
+      headers: { ...authHeaders(await this.authentication()), "content-type": "application/json" },
+      body: create && JSON.stringify({
+        name, production_branch: "main",
+        deployment_configs: {
+          production: { ...config, env_vars: { TALORYS_CREATION_TAG: { type: "plain_text", value: create.tag } } },
+          preview: config,
+        },
+      }),
+    }, 30_000, "Pages") as { response: Response; data: {
+      success: boolean; errors?: { code: number }[];
+      result?: { name: string; id: string; subdomain: string; deployment_configs?: { production?: {
+        env_vars?: { TALORYS_CREATION_TAG?: { value?: string } }; services?: { AGENT?: { service?: string } };
+      } } };
+    } };
+    if (!create && response.status === 404 && data?.success === false && Array.isArray(data.errors) &&
+      data.errors.length === 1 && data.errors[0]?.code === 8000007) return null;
+    const p = data?.result;
+    if (!response.ok || data?.success !== true || p?.name !== name || typeof p.id !== "string" ||
+      !/^[a-zA-Z0-9_-]+$/.test(p.id) || typeof p.subdomain !== "string" || !/^[a-z0-9-]+\.pages\.dev$/.test(p.subdomain)) {
+      throw new CliError(`Cannot confirm Pages project identity (HTTP ${response.status}).`, "Check Pages permissions and retry in the same directory.");
+    }
+    const production = p.deployment_configs?.production;
+    return { id: p.id, url: "https://" + p.subdomain, tag: production?.env_vars?.TALORYS_CREATION_TAG?.value,
+      service: production?.services?.AGENT?.service };
   }
 
   async deployPages(cwd: string, projectName: string, outputDir: string): Promise<{ deploymentUrl: string | null }> {

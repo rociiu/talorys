@@ -4,7 +4,8 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DEFAULT_MODEL } from "@talorys/shared/constants";
 import { CliError } from "./errors";
-import { COMPATIBILITY_DATE, detectTimezone, filesBucketName, generateInstallationId, type ResourceNames, resourceNames } from "./config";
+import { deployPages, reconcilePages } from "./pages";
+import { detectTimezone, filesBucketName, generateInstallationId, type ResourceNames, resourceNames } from "./config";
 import { type Manifest, markStep, readManifest, writeManifest } from "./manifest";
 import { checkNodeVersion, detectGlobalClis } from "./requirements";
 import { assertSafeTarget, readTemplateInfo, scaffoldProject, templatesDir } from "./scaffold";
@@ -19,6 +20,7 @@ export interface InstallOptions {
   dir: string;
   yes?: boolean;
   disableWorkerUrls?: boolean;
+  confirmPagesId?: string;
   accountId?: string;
   agentName?: string;
   /** Non-interactive password (TALORYS_OWNER_PASSWORD). Never logged. */
@@ -120,43 +122,6 @@ async function askPassword(ui: Ui, provided?: string): Promise<string> {
   }
 }
 
-async function confirmPages(wrangler: Wrangler, projectName: string, url: string) {
-  const project = (await wrangler.listPagesProjects()).find(p => p.name === projectName);
-  if (!project?.domains.some(d => `https://${d.replace(/^https?:\/\//, "")}` === url)) {
-    throw new CliError("Cannot confirm the original Pages project and URL. Check the account and talorys.json before updating.");
-  }
-}
-
-async function deployPages(deps: Deps, dir: string, manifest: Manifest): Promise<string> {
-  const { wrangler } = deps;
-  const { pages_project_name: projectName, public_url: original } = manifest;
-  const webDir = join(dir, "web");
-  if (original) {
-    await confirmPages(wrangler, projectName, original);
-    await wrangler.deployPages(webDir, projectName, "dist");
-    return original;
-  }
-  const projects = await wrangler.listPagesProjects();
-  if (projects.some(p => p.name === projectName)) {
-    throw new CliError("A Pages project exists without a confirmed URL in talorys.json.",
-      "Confirm ownership in Cloudflare and restore the original manifest before retrying. No existing Pages project was overwritten.");
-  }
-  await wrangler.createPagesProject(projectName, webDir, COMPATIBILITY_DATE);
-  const project = (await wrangler.listPagesProjects()).find(p => p.name === projectName);
-  const domain = project?.domains.find(d => d.endsWith(".pages.dev"));
-  if (!domain) {
-    throw new CliError(
-      "Cloudflare did not report a pages.dev domain for the project.",
-      `Check the "${projectName}" project in the Cloudflare dashboard, then re-run the installer.`,
-    );
-  }
-  const url = `https://${domain.replace(/^https?:\/\//, "")}`;
-  // Record ownership before uploading. A lost deploy response must reuse this exact project.
-  writeManifest(dir, { ...manifest, public_url: url });
-  await wrangler.deployPages(webDir, projectName, "dist");
-  return url;
-}
-
 export function formatChecks(checks: CheckResult[]): string {
   return checks.map((c) => `${c.ok ? "✓" : "✗"} ${c.name}: ${c.detail}`).join("\n");
 }
@@ -239,7 +204,8 @@ async function installLocked(opts: InstallOptions, deps: Deps): Promise<Manifest
     throw new CliError("Resource names differ from this installation. Restore the original talorys.json.");
   }
   const deployed = manifest?.status === "deployed" || !!manifest?.public_url || !!manifest?.steps.includes("pages");
-  if (manifest?.public_url) await confirmPages(wrangler, names.pagesProjectName, manifest.public_url);
+  if (!manifest && opts.confirmPagesId !== undefined) throw new CliError("No pending Pages creation in this directory.");
+  if (manifest) await reconcilePages(wrangler, dir, manifest, deployed, opts.confirmPagesId);
   const repair = opts.disableWorkerUrls ? (message: string) => {
     ui.warn(`${message} Disabling both URLs for ${names.workerName} as requested.`);
     return true;
@@ -257,14 +223,6 @@ async function installLocked(opts: InstallOptions, deps: Deps): Promise<Manifest
   // Settings can connect R2 without access to the owner's local talorys.json.
   if (workerExists && manifest) {
     const bucket = await wrangler.deployedFilesBucket(names.workerName, names.installationId);
-    // Legacy manifests can omit public_url. Only recover it after matching the
-    // active installation ID and its existing, uniquely named Pages project.
-    if (deployed && !manifest.public_url) {
-      const projects = (await wrangler.listPagesProjects()).filter(p => p.name === names.pagesProjectName);
-      const domains = projects[0]?.domains.filter(d => d.endsWith(".pages.dev"));
-      if (projects.length !== 1 || domains?.length !== 1) throw new CliError("Cannot verify the original Pages URL.");
-      manifest.public_url = "https://" + domains[0]!.replace(/^https?:\/\//, "");
-    }
     if (bucket && bucket !== (manifest.files?.bucket_name ?? filesBucketName(names.installationId))) {
       throw new CliError("The deployed FILES bucket does not match this installation. Check talorys.json before updating.");
     }
@@ -531,7 +489,7 @@ async function installLocked(opts: InstallOptions, deps: Deps): Promise<Manifest
     manifest = markStep(dir, manifest, "secrets");
 
     const beforePages = manifest;
-    const publicUrl = await ui.step("Deploying Cloudflare Pages", () => deployPages(deps, dir, beforePages), (url) => `Cloudflare Pages deployed (${url})`);
+    const publicUrl = await ui.step("Deploying Cloudflare Pages", () => deployPages(wrangler, dir, beforePages), (url) => `Cloudflare Pages deployed (${url})`);
     manifest = markStep(dir, { ...manifest, public_url: publicUrl }, "pages");
 
     const checks = await ui.step(
