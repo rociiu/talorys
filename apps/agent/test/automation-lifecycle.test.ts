@@ -85,21 +85,26 @@ describe("run now and run history", () => {
         schedule: { type: "daily", time: "09:00" }, enabled: true });
       const other = await s.automations.create({ name: "Other", kind: "reminder", message: "Water",
         schedule: { type: "daily", time: "10:00" }, enabled: true });
-      const first = await agent.runAutomationNow(a.id);
-      expect(first).toMatchObject({ automation_id: a.id, status: "success", result: "Reminder delivered" });
-      await expect(s.automations.runNow(a.id, async () => { throw new Error("boom"); })).resolves.toMatchObject({ status: "error", error: "boom" });
-      await agent.runAutomationNow(other.id);
+      try {
+        const first = await agent.runAutomationNow(a.id);
+        expect(first).toMatchObject({ automation_id: a.id, status: "success", result: "Reminder delivered" });
+        // workerd may return the same clock tick for both runs. Timestamp ties
+        // use UUID order, covered separately by automation-pagination.test.ts.
+        s.db.run("UPDATE tal_automation_runs SET started_at = ? WHERE id = ?", new Date(Date.parse(first.started_at) - 1000).toISOString(), first.id);
+        await expect(s.automations.runNow(a.id, async () => { throw new Error("boom"); })).resolves.toMatchObject({ status: "error", error: "boom" });
+        await agent.runAutomationNow(other.id);
 
-      const current = s.automations.get(a.id)!;
-      expect(current).toMatchObject({ run_count: 2, last_error: "boom", schedule_id: a.schedule_id, next_run: a.next_run });
+        const current = s.automations.get(a.id)!;
+        expect(current).toMatchObject({ run_count: 2, last_error: "boom", schedule_id: a.schedule_id, next_run: a.next_run });
 
-      const mine = s.automationsRepo.runs({ automationId: a.id });
-      expect(mine.map((r) => r.status)).toEqual(["error", "success"]);
-      expect(s.automationsRepo.runs({ automationId: a.id, status: "error" })).toHaveLength(1);
-      expect(s.automationsRepo.runs({ automationId: a.id, before: mine[0]!.started_at }).map((r) => r.id)).not.toContain(mine[0]!.id);
-
-      await s.automations.delete(a.id);
-      await s.automations.delete(other.id);
+        const mine = s.automationsRepo.runs({ automationId: a.id });
+        expect(mine.map((r) => r.status)).toEqual(["error", "success"]);
+        expect(s.automationsRepo.runs({ automationId: a.id, status: "error" })).toHaveLength(1);
+        expect(s.automationsRepo.runs({ automationId: a.id, before: mine[0]!.started_at }).map((r) => r.id)).toEqual([first.id]);
+      } finally {
+        await s.automations.delete(a.id);
+        await s.automations.delete(other.id);
+      }
     });
   });
 });
@@ -275,12 +280,12 @@ describe("run now concurrency and recovery", () => {
 
 it("repairs a failed registration without replaying a completed occurrence", async () => {
   await inAgent(async ({ services: s }) => {
-    const scheduled: Date[] = [];
+    const scheduled = new Map<string, Date>();
     let offline = false;
     const service = new AutomationService(s.automationsRepo, s.settings, s.activity, {
-      schedule: async (at) => {
+      schedule: async (at, automationId) => {
         if (offline) throw new Error("scheduler offline");
-        scheduled.push(at);
+        scheduled.set(automationId, at);
         return crypto.randomUUID();
       },
       cancel: async () => {},
@@ -293,9 +298,10 @@ it("repairs a failed registration without replaying a completed occurrence", asy
     const pending = service.get(a.id)!;
     expect(pending).toMatchObject({ run_count: 1, schedule_id: null });
     expect(Date.parse(pending.next_run!) - Date.now()).toBeGreaterThan(840_000);
+    scheduled.clear();
     offline = false;
     await service.reconcile();
-    expect(scheduled.at(-1)?.toISOString()).toBe(pending.next_run);
+    expect(scheduled.get(a.id)?.toISOString()).toBe(pending.next_run);
     await service.delete(a.id);
   });
 });

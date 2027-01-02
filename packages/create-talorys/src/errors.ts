@@ -27,6 +27,7 @@ export function sanitize(output: string, maxLines = 12): string {
     .replace(/\u001b\[[0-9;]*m/g, "")
     // Authorization headers, especially Digest, can contain several parameters.
     .replace(/(\bauthorization\s*:)[^\r\n]*/gi, "$1 [redacted]")
+    .replace(/(x-auth-(?:key|email)\s*:)[^\r\n]*/gi, "$1 [redacted]")
     .replace(SECRETISH, "$1$2: [redacted]")
     // Only token-like values (a digit or ./~+-= punctuation, or 20+ characters), so "Bearer authentication failed" stays readable.
     .replace(/\bbearer\s+([\w.~+/-]{8,}=*)/gi, (m, v: string) => (/[\d.~+/=-]/.test(v) || v.length >= 20 ? "Bearer [redacted]" : m))

@@ -14,7 +14,7 @@ export interface FakeState {
   loggedIn: boolean;
   accounts: { id: string; name: string }[];
   workers: Record<string, Record<string, { secrets: Record<string, { length: number; prefix: string }>; migrations: unknown[]; workers_dev: boolean; vars: Record<string, string>; r2_buckets?: { binding: string; bucket_name: string }[]; deploys: number; durableObjectData: string }>>;
-  pages: Record<string, Record<string, { subdomain: string; deployments: number }>>;
+  pages: Record<string, Record<string, { id?: string; tag?: string; service?: string; subdomain: string; deployments: number }>>;
   r2?: Record<string, Record<string, { created_at: string }>>;
   calls: { key: string; args: string[]; account: string }[];
   failNext: Record<string, string>;

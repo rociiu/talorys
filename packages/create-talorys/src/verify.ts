@@ -1,3 +1,6 @@
+import { EnvHttpProxyAgent } from "undici";
+import { proxyOptions } from "./cloudflare-http";
+
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface CheckResult {
@@ -47,17 +50,19 @@ export async function runChecks(baseUrl: string, fetchFn: FetchLike, deadline = 
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), remaining);
-    const get = (requestUrl: string) => fetchFn(requestUrl, {
+    let dispatcher: EnvHttpProxyAgent | undefined;
+    const get = (requestUrl: string) => fetchFn(requestUrl, proxyOptions({
       signal: controller.signal,
       redirect: "manual",
       headers: { "user-agent": "create-talorys-verify" },
-    });
+    }, dispatcher ??= new EnvHttpProxyAgent()));
     try {
       results.push({ name, ok: true, detail: await fn(get) });
     } catch (error) {
       results.push({ name, ok: false, detail: error instanceof Error ? error.message : String(error) });
     } finally {
       clearTimeout(timer);
+      await dispatcher?.destroy().catch(() => undefined);
     }
   };
 
@@ -70,6 +75,9 @@ export async function runChecks(baseUrl: string, fetchFn: FetchLike, deadline = 
   });
   await check("Authentication endpoint reachable", async (get) => {
     const res = await get(`${url}/api/auth/session`);
+    if (res.status === 503 && ((await res.json().catch(() => null)) as { error?: { code?: string } } | null)?.error?.code === "NOT_CONFIGURED") {
+      throw new Error("Owner secrets are not configured yet");
+    }
     if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as { authenticated?: boolean };
     if (data.authenticated !== false) throw new Error("Unexpected session state");

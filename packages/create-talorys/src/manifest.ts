@@ -14,7 +14,14 @@ export interface Manifest {
   account_id: string;
   account_name?: string;
   worker_name: string;
+  /** Immutable Cloudflare identity. Older installations pin it on their next update. */
+  worker_id?: string;
+  /** Correlates a create response lost before worker_id could be persisted. */
+  worker_creation_tag?: string;
   pages_project_name: string;
+  pages_project_id?: string;
+  /** Random correlation marker, persisted before POST and cleared when pinned. */
+  pages_creation_tag?: string;
   public_url: string | null;
   deployment_version: string | null;
   agent_name: string;
@@ -57,6 +64,17 @@ export function readManifest(dir: string): Manifest | null {
       throw new CliError(`${path} is missing "${key}".`, "Restore the file, or move it away to start a fresh installation.");
     }
   }
+  if (
+    (data.worker_id !== undefined && (typeof data.worker_id !== "string" || !data.worker_id.trim())) ||
+    (data.worker_creation_tag !== undefined && (typeof data.worker_creation_tag !== "string" || !data.worker_creation_tag.trim())) ||
+    (data.worker_id !== undefined && data.worker_creation_tag !== undefined)
+  ) {
+    throw new CliError("Invalid Worker identity in talorys.json.");
+  }
+  if (
+    (data.pages_project_id !== undefined && (typeof data.pages_project_id !== "string" || !/^[a-zA-Z0-9_-]+$/.test(data.pages_project_id) || !data.public_url)) ||
+    (data.pages_creation_tag !== undefined && (typeof data.pages_creation_tag !== "string" || !/^[a-f0-9-]{36}$/.test(data.pages_creation_tag) || data.public_url || data.pages_project_id))
+  ) throw new CliError("Invalid Pages identity in talorys.json.", "Restore this installation's original manifest.");
   // Older manifests omit Files. Reject inconsistent state before an update can
   // drop a binding or treat an unrelated bucket as an interrupted creation.
   const files = data.files;

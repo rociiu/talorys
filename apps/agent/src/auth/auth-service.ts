@@ -42,6 +42,14 @@ export interface AuthSecrets {
   sessionSecret?: string;
 }
 
+function passwordConfigured({ passwordHash, password }: AuthSecrets): boolean {
+  return isPasswordHash(passwordHash) || (!!password && checkPasswordStrength(password) === null);
+}
+
+export function authConfigured(secrets: AuthSecrets): boolean {
+  return (secrets.sessionSecret?.length ?? 0) >= 32 && passwordConfigured(secrets);
+}
+
 /**
  * Single-owner authentication.
  *
@@ -67,12 +75,11 @@ export class AuthService {
 
   /** A valid hash, or a plain password that passes the same strength check as the installer. */
   passwordConfigured(): boolean {
-    const { password } = this.secrets;
-    return this.secretHash() !== null || (!!password && checkPasswordStrength(password) === null);
+    return passwordConfigured(this.secrets);
   }
 
   isConfigured(): boolean {
-    return this.passwordConfigured() && (this.secrets.sessionSecret?.length ?? 0) >= 32;
+    return authConfigured(this.secrets);
   }
 
   private requireConfigured(): { sessionSecret: string } {

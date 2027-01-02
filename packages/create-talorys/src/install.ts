@@ -1,8 +1,11 @@
+import { exclusive } from "./lock";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DEFAULT_MODEL } from "@talorys/shared/constants";
 import { CliError } from "./errors";
-import { COMPATIBILITY_DATE, detectTimezone, filesBucketName, generateInstallationId, type ResourceNames, resourceNames } from "./config";
+import { deployPages, reconcilePages } from "./pages";
+import { detectTimezone, filesBucketName, generateInstallationId, type ResourceNames, resourceNames } from "./config";
 import { type Manifest, markStep, readManifest, writeManifest } from "./manifest";
 import { checkNodeVersion, detectGlobalClis } from "./requirements";
 import { assertSafeTarget, readTemplateInfo, scaffoldProject, templatesDir } from "./scaffold";
@@ -16,6 +19,8 @@ import type { Exec } from "./exec";
 export interface InstallOptions {
   dir: string;
   yes?: boolean;
+  disableWorkerUrls?: boolean;
+  confirmPagesId?: string;
   accountId?: string;
   agentName?: string;
   /** Non-interactive password (TALORYS_OWNER_PASSWORD). Never logged. */
@@ -43,13 +48,13 @@ export interface Deps {
 
 // ---------- Reusable steps ----------
 
-export async function ensureAuthenticated(deps: Deps): Promise<WhoAmI> {
+export async function ensureAuthenticated(deps: Deps, allowLogin = true): Promise<WhoAmI> {
   const { ui, wrangler } = deps;
   let who = await ui.step("Checking Cloudflare authentication", () => wrangler.whoami(), (w) =>
     w.loggedIn ? `Cloudflare authentication verified${w.email ? ` (${w.email})` : ""}` : "Not signed in to Cloudflare yet",
   );
   if (!who.loggedIn) {
-    if (!ui.interactive && !process.env.CLOUDFLARE_API_TOKEN) {
+    if (!allowLogin || !ui.interactive || process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_API_KEY) {
       throw new CliError("Not authenticated with Cloudflare.", "Run interactively to sign in through the browser, or set CLOUDFLARE_API_TOKEN.");
     }
     ui.info("Opening Cloudflare in your browser so you can authorize this installer…");
@@ -117,26 +122,6 @@ async function askPassword(ui: Ui, provided?: string): Promise<string> {
   }
 }
 
-export async function deployPages(deps: Deps, dir: string, projectName: string): Promise<string> {
-  const { wrangler } = deps;
-  const webDir = join(dir, "web");
-  let projects = await wrangler.listPagesProjects();
-  if (!projects.some((p) => p.name === projectName)) {
-    await wrangler.createPagesProject(projectName, webDir, COMPATIBILITY_DATE);
-    projects = await wrangler.listPagesProjects();
-  }
-  const project = projects.find((p) => p.name === projectName);
-  await wrangler.deployPages(webDir, projectName, "dist");
-  const domain = project?.domains.find((d) => d.endsWith(".pages.dev"));
-  if (!domain) {
-    throw new CliError(
-      "Cloudflare did not report a pages.dev domain for the project.",
-      `Check the "${projectName}" project in the Cloudflare dashboard, then re-run the installer.`,
-    );
-  }
-  return `https://${domain.replace(/^https?:\/\//, "")}`;
-}
-
 export function formatChecks(checks: CheckResult[]): string {
   return checks.map((c) => `${c.ok ? "✓" : "✗"} ${c.name}: ${c.detail}`).join("\n");
 }
@@ -149,6 +134,10 @@ export function formatChecks(checks: CheckResult[]): string {
  * re-prompting for a password that's already configured).
  */
 export async function install(opts: InstallOptions, deps: Deps): Promise<Manifest> {
+  return exclusive(opts.dir, () => installLocked(opts, deps));
+}
+
+async function installLocked(opts: InstallOptions, deps: Deps): Promise<Manifest> {
   const { ui, wrangler } = deps;
   const dir = resolve(opts.dir);
   const templates = deps.templates ?? templatesDir();
@@ -177,7 +166,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
   }
   if (manifest) ui.info(`Found installation ${manifest.installation_id} — ${opts.mode === "update" ? "updating" : "resuming"} safely. Existing data is never deleted.`);
 
-  const who = await ensureAuthenticated(deps);
+  const who = await ensureAuthenticated(deps, !opts.yes);
 
   const agentName =
     manifest?.agent_name ??
@@ -201,6 +190,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
           )
         : false);
 
+  if (manifest && opts.accountId && opts.accountId !== manifest.account_id) throw new CliError("Account differs from talorys.json.");
   const account = await chooseAccount(ui, who.accounts, manifest?.account_id ?? opts.accountId);
   wrangler.accountId = account.id;
   ui.success(`Using Cloudflare account ${account.name}`);
@@ -209,11 +199,30 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
     ? { installationId: manifest.installation_id, workerName: manifest.worker_name, pagesProjectName: manifest.pages_project_name }
     : await ui.step("Reserving resource names", () => allocateNames(wrangler), (n) => `Resource names reserved (${n.installationId})`);
 
-  // Which secrets still need to be created? Never overwrite an existing owner password.
-  const workerExists = manifest ? await wrangler.workerExists(names.workerName) : false;
+  const expected = resourceNames(names.installationId);
+  if (names.workerName !== expected.workerName || names.pagesProjectName !== expected.pagesProjectName) {
+    throw new CliError("Resource names differ from this installation. Restore the original talorys.json.");
+  }
+  const deployed = manifest?.status === "deployed" || !!manifest?.public_url || !!manifest?.steps.includes("pages");
+  if (!manifest && opts.confirmPagesId !== undefined) throw new CliError("No pending Pages creation in this directory.");
+  if (manifest) await reconcilePages(wrangler, dir, manifest, deployed, opts.confirmPagesId);
+  const repair = opts.disableWorkerUrls ? (message: string) => {
+    ui.warn(`${message} Disabling both URLs for ${names.workerName} as requested.`);
+    return true;
+  } : undefined;
+  const existingId = manifest ? await wrangler.privateWorker(names.workerName, manifest.worker_id, manifest.worker_creation_tag, repair) : null;
+  const workerExists = existingId !== null && await wrangler.hasDeployment(names.workerName);
+  if (manifest && existingId && !manifest.worker_id && !manifest.worker_creation_tag && !workerExists) {
+    throw new CliError("Cannot verify ownership of an unrecorded empty Worker. Check the installation before retrying.");
+  }
+  if ((deployed || manifest?.deployment_version || manifest?.steps.includes("worker")) && !workerExists) throw new CliError("The recorded deployment is missing. Check the installation before retrying.");
+  if (manifest && existingId) {
+    manifest.worker_id = existingId;
+    delete manifest.worker_creation_tag;
+  }
   // Settings can connect R2 without access to the owner's local talorys.json.
   if (workerExists && manifest) {
-    const bucket = await wrangler.deployedFilesBucket(names.workerName);
+    const bucket = await wrangler.deployedFilesBucket(names.workerName, names.installationId);
     if (bucket && bucket !== (manifest.files?.bucket_name ?? filesBucketName(names.installationId))) {
       throw new CliError("The deployed FILES bucket does not match this installation. Check talorys.json before updating.");
     }
@@ -224,7 +233,13 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
     }
   }
   const existingSecrets = workerExists ? await wrangler.listSecrets(names.workerName) : [];
-  const missingSecrets = REQUIRED_SECRETS.filter((s) => !existingSecrets.includes(s));
+  const missingSecrets = REQUIRED_SECRETS.filter((s) => !existingSecrets.includes(s) && !(s === PASSWORD_SECRET && existingSecrets.includes("OWNER_PASSWORD")));
+  if ((deployed || manifest?.steps.includes("secrets")) && missingSecrets.length) {
+    throw new CliError("Cannot verify existing owner credentials. Check the Worker secrets before retrying.");
+  }
+  if (PUSH_SECRETS.filter(s => existingSecrets.includes(s)).length === 1) {
+    throw new CliError("Incomplete Web Push key pair. Restore the missing key before updating.");
+  }
   // Existing push keys are kept: replacing them would silently disconnect every subscribed device.
   const needsPushKeys = PUSH_SECRETS.some((s) => !existingSecrets.includes(s));
   // Likewise the MCP credential key: replacing it would make every stored MCP token unreadable.
@@ -420,6 +435,26 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
         : `Workers AI configured (${DEFAULT_MODEL}${available === null ? ", availability not verifiable with this login" : ""})`,
     );
 
+    if (!manifest.worker_id) {
+      const creationTag = (manifest.worker_creation_tag ??= `talorys-${randomUUID()}`);
+      writeManifest(dir, manifest);
+      manifest.worker_id = await ui.step(
+        "Creating private agent Worker",
+        () => wrangler.createPrivateWorker(names.workerName, creationTag),
+        () => "Private agent Worker created (workers.dev and Preview URLs disabled)",
+      );
+      delete manifest.worker_creation_tag;
+      writeManifest(dir, manifest);
+    }
+    const workerId = manifest.worker_id;
+    const verifyPrivacy = (phase: string) =>
+      ui.step(
+        `Verifying Worker privacy (${phase})`,
+        () => wrangler.privateWorker(names.workerName, workerId),
+        () => `Worker privacy verified (${phase})`,
+      );
+    await verifyPrivacy("before deployment");
+
     // The first deploy creates the SQLite Durable Object namespace via the v1 migration.
     // Later deploys keep it (migrations are append-only), so data survives upgrades.
     await ui.step(
@@ -427,6 +462,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
       () => wrangler.deployWorker(join(dir, "agent", "wrangler.jsonc")),
       () => "Agent backend deployed (private Worker + SQLite Durable Object)",
     );
+    await verifyPrivacy("after deployment");
     manifest = markStep(dir, { ...manifest, deployment_version: template.version }, "worker");
 
     const pushKeys = needsPushKeys ? await generatePushKeys() : {};
@@ -437,8 +473,9 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
     };
     if (missingSecrets.length > 0) {
       await ui.step("Configuring authentication", async () => {
-        const secrets = await buildOwnerSecrets(password ?? "", { includeSessionSecret: missingSecrets.includes(SESSION_SECRET) });
-        if (!missingSecrets.includes(PASSWORD_SECRET)) delete secrets[PASSWORD_SECRET];
+        const secrets = password !== null
+          ? await buildOwnerSecrets(password, { includeSessionSecret: missingSecrets.includes(SESSION_SECRET) })
+          : { [SESSION_SECRET]: generateSessionSecret() };
         await wrangler.putSecrets(names.workerName, { ...secrets, ...extraSecrets });
       }, () => "Authentication configured (password hashed locally; secrets stored as Cloudflare secrets)");
     } else {
@@ -448,9 +485,11 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
           () => `${[needsPushKeys && "Push notification keys", needsMcpKey && "MCP credential key", needsEventKey && "Event signing-secret key"].filter(Boolean).join(", ")} created (stored as Cloudflare secrets)`);
       }
     }
+    await verifyPrivacy("before Pages");
     manifest = markStep(dir, manifest, "secrets");
 
-    const publicUrl = await ui.step("Deploying Cloudflare Pages", () => deployPages(deps, dir, names.pagesProjectName), (url) => `Cloudflare Pages deployed (${url})`);
+    const beforePages = manifest;
+    const publicUrl = await ui.step("Deploying Cloudflare Pages", () => deployPages(wrangler, dir, beforePages), (url) => `Cloudflare Pages deployed (${url})`);
     manifest = markStep(dir, { ...manifest, public_url: publicUrl }, "pages");
 
     const checks = await ui.step(
@@ -499,6 +538,10 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Manifes
 // ---------- Password reset ----------
 
 export async function resetPassword(opts: { dir: string; password?: string }, deps: Deps): Promise<void> {
+  return exclusive(opts.dir, () => resetLocked(opts, deps));
+}
+
+async function resetLocked(opts: { dir: string; password?: string }, deps: Deps): Promise<void> {
   const { ui, wrangler } = deps;
   const dir = resolve(opts.dir);
   const manifest = existsSync(dir) ? readManifest(dir) : null;
@@ -507,9 +550,14 @@ export async function resetPassword(opts: { dir: string; password?: string }, de
   const who = await ensureAuthenticated(deps);
   const account = await chooseAccount(ui, who.accounts, manifest.account_id);
   wrangler.accountId = account.id;
-  if (!(await wrangler.workerExists(manifest.worker_name))) {
+  const workerId = await wrangler.privateWorker(manifest.worker_name, manifest.worker_id, manifest.worker_creation_tag);
+  if (!workerId) {
     throw new CliError(`The Worker ${manifest.worker_name} was not found in ${account.name}.`, "Run `npx create-talorys@latest` to finish installation.");
   }
+  if (!(await wrangler.hasDeployment(manifest.worker_name))) {
+    throw new CliError(`The Worker ${manifest.worker_name} has no deployment yet.`, "Run `npx create-talorys@latest` to finish installation.");
+  }
+  await wrangler.deployedFilesBucket(manifest.worker_name, manifest.installation_id);
   const password = await askPassword(ui, opts.password);
   await ui.step("Updating owner password", async () => {
     const secrets = await buildOwnerSecrets(password, { includeSessionSecret: false });

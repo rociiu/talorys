@@ -1,0 +1,23 @@
+{
+  "manifest_version": 1,
+  "installation_id": "qewzhh14",
+  "account_id": "acc1",
+  "account_name": "Personal Account",
+  "worker_name": "talorys-qewzhh14-agent",
+  "pages_project_name": "talorys-qewzhh14-web",
+  "public_url": "https://talorys-qewzhh14-web.pages.dev",
+  "deployment_version": "0.1.8",
+  "agent_name": "Historical",
+  "timezone": "Asia/Shanghai",
+  "semantic": false,
+  "status": "deployed",
+  "steps": [
+    "scaffold",
+    "worker",
+    "secrets",
+    "pages",
+    "verified"
+  ],
+  "created_at": "2027-01-02T11:17:48.406Z",
+  "updated_at": "2027-01-02T11:17:48.693Z"
+}

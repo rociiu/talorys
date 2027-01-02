@@ -22,6 +22,38 @@ It ships its own Wrangler and prebuilt artifacts, so no build tools are needed.
 | **Memory** | **Automations** |
 | ![Memory](https://raw.githubusercontent.com/rociiu/talorys/main/docs/screenshots/memory.png) | ![Automations](https://raw.githubusercontent.com/rociiu/talorys/main/docs/screenshots/automations.png) |
 
+## Cloudflare access and recovery
+
+Use Node.js 22.12 or later. The bundled Wrangler supports browser OAuth,
+`CLOUDFLARE_API_TOKEN`, and existing global API key/email pairs
+(`CLOUDFLARE_API_KEY` and `CLOUDFLARE_EMAIL`). Prefer a scoped token with
+Workers Scripts and Pages edit access, Workers AI read and Account Settings
+read. R2 edit access is only needed for optional Files. Proxy networks can
+use `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and lowercase equivalents.
+Set `NODE_EXTRA_CA_CERTS` before startup if a private CA is required.
+
+The installer creates an empty private Worker, verifies its ID and URL
+settings around deployment, and records its ID in `talorys.json`. Checks
+sample configuration at each step. Keep this file when upgrading or resuming
+an interrupted setup. Run `doctor` to inspect URL settings. For a pinned
+Worker, `update --disable-worker-urls` explicitly disables workers.dev and
+Preview URLs before updating. Older installations without an ID can disable
+both in Cloudflare’s dashboard before the first update. See the
+[deployment guide](https://github.com/rociiu/talorys/blob/main/docs/deployment.md).
+
+Pages creation also records a recovery marker and pins the project ID alongside
+the original URL. Retry in the same directory. Legacy manifests pin identities
+after checking the account, deployment, service binding and domain. If a pending
+marker is missing, use `--confirm-pages-id <id>` only after independently
+verifying the interrupted project. Stop on any identity mismatch. Keep the
+manifest, credentials and Files bucket. A sibling lock prevents concurrent
+changes through local path aliases. Confirm the installer and Wrangler have
+exited before clearing a stale lock. Separate copies or machines are independent.
+
+**Release note.** The repository's ws override does not propagate to npm
+consumers. See the deployment guide for the outstanding Wrangler/Miniflare
+WebSocket dependency and standalone audit procedure.
+
 ## Commands
 
 | Command | Description |

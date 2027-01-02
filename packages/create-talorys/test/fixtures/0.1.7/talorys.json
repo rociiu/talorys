@@ -1,0 +1,23 @@
+{
+  "manifest_version": 1,
+  "installation_id": "jpdaat2k",
+  "account_id": "acc1",
+  "account_name": "Personal Account",
+  "worker_name": "talorys-jpdaat2k-agent",
+  "pages_project_name": "talorys-jpdaat2k-web",
+  "public_url": "https://talorys-jpdaat2k-web.pages.dev",
+  "deployment_version": "0.1.7",
+  "agent_name": "Historical",
+  "timezone": "Asia/Shanghai",
+  "semantic": false,
+  "status": "deployed",
+  "steps": [
+    "scaffold",
+    "worker",
+    "secrets",
+    "pages",
+    "verified"
+  ],
+  "created_at": "2027-01-01T11:36:59.278Z",
+  "updated_at": "2027-01-01T11:36:59.763Z"
+}

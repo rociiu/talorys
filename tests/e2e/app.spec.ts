@@ -633,3 +633,15 @@ test.describe("Talorys owner experience", () => {
     expect(width).toBeLessThanOrEqual(page.viewportSize()!.width);
   });
 });
+
+test("incomplete setup shows instructions and recovers without reloading", async ({ page }) => {
+  await page.route("**/api/auth/session", route => route.fulfill({
+    status: 503, json: { error: { code: "NOT_CONFIGURED", message: "Setup incomplete" } },
+  }));
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("create-talorys");
+  await expect(page.getByPlaceholder("Owner password")).toHaveCount(0);
+  await page.unroute("**/api/auth/session");
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByPlaceholder("Owner password")).toBeVisible();
+});

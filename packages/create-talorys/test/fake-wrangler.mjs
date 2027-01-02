@@ -56,6 +56,9 @@ async function readStdin() {
 }
 
 switch (key) {
+  case "auth":
+    console.log(JSON.stringify(process.env.FAKE_AUTH_TYPE === "api_key" ? { type: "api_key", key: "test-key", email: "test@example.org" } : { type: process.env.FAKE_AUTH_TYPE ?? "api_token", token: "test-token" }));
+    break;
   case "--version":
     console.log("4.149.0 (fake)");
     break;
@@ -69,13 +72,15 @@ switch (key) {
   case "deployments": {
     const name = flag("--name");
     if (!ws[name]) fail(`This Worker does not exist on your account. [code: 10007]`);
-    console.log(JSON.stringify(args[1] === "status" ? { versions: [{ version_id: "active" }] } : [{ id: "dep" }]));
+    console.log(JSON.stringify(args[1] === "status" ? { versions: [{ version_id: "active" }] } : ws[name].deploys ? [{ id: "dep" }] : []));
     break;
   }
   case "versions": {
     const worker = ws[flag("--name")];
     if (!worker || args[1] !== "view" || args[2] !== "active") fail("Unexpected version lookup");
     const bindings = (worker.r2_buckets ?? []).map((b) => ({ name: b.binding, type: "r2_bucket", bucket_name: b.bucket_name }));
+    bindings.push({ name: "TALORYS_INSTALLATION_ID", type: "plain_text", text: worker.vars.TALORYS_INSTALLATION_ID },
+      { name: "TalorysAgent", type: "durable_object_namespace" });
     console.log(JSON.stringify({ resources: { bindings } }));
     break;
   }
@@ -102,6 +107,8 @@ switch (key) {
       fail("Migrations must be append-only");
     }
     ws[cfg.name] = {
+      id: existing?.id ?? "id-" + cfg.name,
+      preview_urls: cfg.preview_urls,
       secrets: existing?.secrets ?? {},
       migrations: cfg.migrations,
       workers_dev: cfg.workers_dev,
@@ -119,7 +126,7 @@ switch (key) {
   case "pages project create": {
     const name = args[3];
     if (ps[name]) fail(`A project with this name already exists [code: 8000002]`);
-    ps[name] = { subdomain: `${name}${state.subdomainSuffix ?? ""}.pages.dev`, deployments: 0 };
+    ps[name] = { id: "project-" + name, subdomain: `${name}${state.subdomainSuffix ?? ""}.pages.dev`, deployments: 0 };
     console.log(`✨ Successfully created the '${name}' project.`);
     break;
   }

@@ -31,7 +31,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     queryKey: ["session"],
     queryFn: ({ signal }) => api<SessionState>("/auth/session", { signal }).then((s) => themeCoordinator.reconcileFetchedSession(s)),
     staleTime: 60_000,
-    retry: 1,
+    retry: (count, error) => count < 1 && !(error instanceof ApiError && error.code === "NOT_CONFIGURED"),
+    refetchInterval: ({ state }) => state.error instanceof ApiError && state.error.code === "NOT_CONFIGURED" ? 10_000 : false,
   });
 
   // A failed session refresh unmounts AppShell, but does not end the session.

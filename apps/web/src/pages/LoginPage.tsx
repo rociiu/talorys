@@ -67,6 +67,7 @@ export function LoginPage({ configured }: { configured: boolean }) {
         {!configured ? (
           <div role="alert" className="rounded-lg border border-border bg-surface p-4 text-sm leading-6 text-fg-muted">
             {rich("login.notConfigured", { command: <CopyCode>npx create-talorys@latest</CopyCode> })}
+            <Button className="mt-3" onClick={() => void qc.refetchQueries({ queryKey: ["session"] })}>{t("common.retry")}</Button>
           </div>
         ) : (
           <form onSubmit={submit} className="space-y-3" noValidate>
