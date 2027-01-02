@@ -6,8 +6,7 @@ import { join, resolve } from "node:path";
 import { randomBytes, pbkdf2Sync, createECDH } from "node:crypto";
 import assert from "node:assert/strict";
 import { seedUpgrade } from "./upgrade-data.mjs";
-const require = createRequire(import.meta.url);
-const { Miniflare, convertV4MiniflareOptions } = createRequire(require.resolve("wrangler/package.json"))("miniflare");
+const { Miniflare, convertV4MiniflareOptions } = createRequire(import.meta.url)("miniflare");
 
 export async function localUpgrade(version, oldBundle, candidate, override = false) {
   const store = mkdtempSync(join(tmpdir(), "talorys-sqlite-"));

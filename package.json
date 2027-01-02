@@ -28,6 +28,7 @@
     "screenshots": "node scripts/screenshots.mjs"
   },
   "devDependencies": {
+    "miniflare": "5.20261201.0-beta",
     "@biomejs/biome": "^2.5.15",
     "concurrently": "^10.0.6",
     "vitest": "^4.1.12",
@@ -35,6 +36,7 @@
     "@playwright/test": "^1.64.0"
   },
   "overrides": {
+    "miniflare": { "ws": "8.23.4" },
     "tsup": {
       "esbuild": "^0.28.1"
     }
